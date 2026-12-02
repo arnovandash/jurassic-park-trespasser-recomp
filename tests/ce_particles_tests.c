@@ -163,10 +163,10 @@ int main(void) {
     setvbuf(stdout, NULL, _IONBF, 0);
     test_profile_activate();
 #ifdef _WIN32
-    window = (uint8_t*)VirtualAlloc((void*)(uintptr_t)(0x10000000u + GUEST_BASE), GUEST_SIZE, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
+    window = (uint8_t*)VirtualAlloc((void*)((uintptr_t)RECOMP_MEM_BASE + GUEST_BASE), GUEST_SIZE, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
     if (!window) return 2;
 #else
-    window = (uint8_t*)mmap((void*)(uintptr_t)(0x10000000u + GUEST_BASE), GUEST_SIZE, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED, -1, 0);
+    window = (uint8_t*)mmap((void*)((uintptr_t)RECOMP_MEM_BASE + GUEST_BASE), GUEST_SIZE, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED, -1, 0);
     if (window == MAP_FAILED) return 2;
 #endif
     (void)window;

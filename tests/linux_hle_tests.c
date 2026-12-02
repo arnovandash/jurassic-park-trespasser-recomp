@@ -65,7 +65,7 @@ static uint32_t api(const char* dll, const char* name, int argc, ...) {
     return thunk ? call_n(thunk, argc, args) : 0xBAD1BAD1u;
 }
 
-#define K32(name, argc, ...) api("KERNEL32.dll", #name, argc, ##__VA_ARGS__)
+#define K32(name, ...) api("KERNEL32.dll", #name, __VA_ARGS__)
 
 static uint32_t put_string(uint32_t where, const char* text) {
     gp_copy_out(where, text, (uint32_t)strlen(text) + 1);
@@ -421,7 +421,7 @@ static void test_modules_and_missing(void) {
     CHECK(hle_find("kernel32.dll", "CreateFileA") != NULL && hle_find("USER32.DLL", "DialogBoxParamA") == NULL, "the table lists only what is implemented");
 }
 
-#define CRT(name, argc, ...) api("msvcrt.dll", #name, argc, ##__VA_ARGS__)
+#define CRT(name, ...) api("msvcrt.dll", #name, __VA_ARGS__)
 
 static uint32_t read_u32(uint32_t va) {
     uint32_t v = 0;

@@ -1,6 +1,11 @@
 /* Differential cases and benchmarks of src/host/geometry_kernels.c, included by water_tests.c. */
 
+#if defined(__x86_64__) || defined(__i386__) || defined(_M_IX86) || defined(_M_X64)
+#define GEOMETRY_CASES_X86 1
 #include <immintrin.h>
+#else
+#define GEOMETRY_CASES_X86 0
+#endif
 
 #define GEOMETRY_SCALE 0x00647A30u
 
@@ -94,6 +99,7 @@ static double geometry_median(double* ns) {
 
 /* The part of the transform a cache of converted meshes would avoid: points split into x, y, z and widened. It runs here
  * with nothing to overlap, so it bounds the saving from above. */
+#if GEOMETRY_CASES_X86
 __attribute__((target("avx"))) static double load_alone(const uint8_t* in, uint32_t n) {
     __m256d keep = _mm256_setzero_pd();
     for (uint32_t i = 0; i + 4 <= n; i += 4) {
@@ -109,11 +115,16 @@ __attribute__((target("avx"))) static double load_alone(const uint8_t* in, uint3
     }
     return _mm256_cvtsd_f64(keep);
 }
+#endif
 
 static void points_load_benchmark(uint32_t count) {
     static volatile double sink;
     double ns[BENCH_RUNS];
     const int calls = 4000;
+#if !GEOMETRY_CASES_X86
+    (void)sink, (void)ns, (void)calls, (void)count;
+    return;
+#else
     if (geometry_kernels_best_level() != GEOMETRY_AVX) return;
     for (int run = 0; run < BENCH_RUNS; run++) {
         const double t0 = seconds();
@@ -122,6 +133,7 @@ static void points_load_benchmark(uint32_t count) {
     }
     (void)sink;
     printf(" (AVX load and convert alone %.0f)", geometry_median(ns));
+#endif
 }
 
 static void points_benchmark(void) {
@@ -282,7 +294,12 @@ static int terrain_cases(unsigned long per_kind) {
     geometry_kernels_stats(&other);
     printf("terrain vertex cases: %llu native, %llu returned to the lifted loop, %llu vertices\n", st.terrain_native,
            st.terrain_lifted, st.terrain_vertices);
+#if GEOMETRY_CASES_X86
     return st.terrain_native && st.terrain_lifted && other.terrain_native == st.terrain_native;
+#else
+    /* The native terrain loop is x86 only (src/host/geometry_kernels.c): elsewhere every call returns to the lifted loop. */
+    return !st.terrain_native && st.terrain_lifted && !other.terrain_native;
+#endif
 }
 
 static uint32_t g_terrain_marked;
