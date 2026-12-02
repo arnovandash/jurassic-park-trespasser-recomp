@@ -16,6 +16,7 @@ int lx_overlay_frame_counter_on(void);
 void lx_overlay_frame_presented(uint64_t now_ms);
 /* The text of the counter ("FPS: 59.9"); 0 while it is off or no rate is measured yet. */
 int lx_overlay_frame_counter_text(char* out, unsigned capacity);
+int lx_overlay_fps(double* out_fps);
 void lx_overlay_notice(const char* text, uint64_t now_ms);
 /* The guest picture's rectangle inside the next composed frame (the card and the hint sit in it); 0 for the whole frame. */
 void lx_overlay_set_picture(int x, int y, int w, int h);

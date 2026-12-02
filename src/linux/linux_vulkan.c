@@ -104,6 +104,11 @@ const char* lx_vk_graphics_notice(void) { return g_vk.notice; }
 
 int lx_vk_active(void) { return g_vk.active; }
 
+void lx_vk_target_size(uint32_t* w, uint32_t* h) {
+    if (w) *w = (g_vk.active && g_vk.renderer) ? g_vk.rt_w : 0;
+    if (h) *h = (g_vk.active && g_vk.renderer) ? g_vk.rt_h : 0;
+}
+
 const jpt_renderer_decision_t* lx_vk_decision(void) { return &g_vk.decision; }
 
 static jpt_size_t render_box(uint32_t width, uint32_t height) {

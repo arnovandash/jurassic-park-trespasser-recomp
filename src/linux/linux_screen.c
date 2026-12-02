@@ -14,6 +14,8 @@
 #include "linux_settings.h"
 #include "linux_spine.h"
 #include "linux_video_subtitles.h"
+#include "linux_vulkan.h"
+#include "window_title.h"
 
 #define DEFAULT_W 640
 #define DEFAULT_H 480
@@ -25,6 +27,38 @@ static int s_pres_ready, s_open;
 static unsigned s_frames, s_frame_limit, s_generation;
 static lx_frame_hook_fn s_hook;
 static void* s_hook_user;
+static char s_base_title[128] = "Trespasser";
+static char s_shown_title[256];
+
+static int is_sdl_backend(void) {
+    return lx_window_backend()->name && !strcmp(lx_window_backend()->name, "SDL3");
+}
+
+static void refresh_title(void) {
+    char text[sizeof s_shown_title];
+    title_content_t content;
+    const jpt_config_t* settings;
+    uint32_t rw = 0, rh = 0;
+    if (!s_open || !is_sdl_backend()) return;
+    settings = lx_settings_current();
+    memset(&content, 0, sizeof content);
+    content.base = s_base_title[0] ? s_base_title : "Trespasser";
+    content.show_resolution = settings->show_resolution_title;
+    lx_vk_target_size(&rw, &rh);
+    if (rw > 0 && rh > 0) {
+        content.width = (int)rw;
+        content.height = (int)rh;
+    } else {
+        lx_screen_window_client(&content.width, &content.height);
+    }
+    content.show_fps = lx_overlay_frame_counter_on();
+    content.fps_ready = lx_overlay_fps(&content.fps);
+    title_compose(&content, text, sizeof text);
+    if (!strcmp(text, s_shown_title)) return;
+    strncpy(s_shown_title, text, sizeof s_shown_title - 1);
+    s_shown_title[sizeof s_shown_title - 1] = 0;
+    lx_window_backend()->set_title(lx_window_backend(), s_shown_title);
+}
 
 static void ensure_presentation(void) {
     if (s_pres_ready) return;
@@ -40,6 +74,8 @@ void lx_screen_reset(void) {
     s_open = 0;
     s_frames = s_frame_limit = s_generation = 0;
     s_hook = NULL, s_hook_user = NULL;
+    strcpy(s_base_title, "Trespasser");
+    s_shown_title[0] = 0;
 }
 
 lx_display_mode_t lx_screen_mode(void) { return s_mode; }
@@ -86,10 +122,17 @@ void lx_screen_window_close(void) {
     if (!s_open) return;
     lx_window_backend()->close(lx_window_backend());
     s_open = 0;
+    s_shown_title[0] = 0;
 }
 
 void lx_screen_set_title(const char* title) {
-    if (s_open) lx_window_backend()->set_title(lx_window_backend(), title);
+    if (title && *title) {
+        strncpy(s_base_title, title, sizeof s_base_title - 1);
+        s_base_title[sizeof s_base_title - 1] = 0;
+    }
+    if (!s_open) return;
+    if (is_sdl_backend()) refresh_title();
+    else lx_window_backend()->set_title(lx_window_backend(), title);
 }
 
 void lx_screen_set_visible(int visible) {
@@ -116,6 +159,7 @@ void lx_screen_set_client_size(int w, int h) {
 
 static void frame_presented(int width, int height, const char* kind) {
     if (++s_frames == 1) lx_log("Linux presentation", "first frame %dx%d %s presented", width, height, kind);
+    refresh_title();
     if (lx_quick_pending()) lx_quick_pump(lx_quick_guest_ops());
     if (s_hook) {
         lx_crash_present_stage(LX_PRESENT_FRAME_HOOK);

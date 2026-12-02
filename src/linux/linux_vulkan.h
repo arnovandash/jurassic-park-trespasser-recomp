@@ -17,6 +17,7 @@ void lx_vk_configure(const jpt_config_t* cfg, const char* cache_dir);
 void lx_vk_set_cli_overrides(const char* renderer_opt, const char* gpu_opt);
 void lx_vk_set_env_renderer(const char* renderer_env);
 int lx_vk_active(void);
+void lx_vk_target_size(uint32_t* w, uint32_t* h);
 const jpt_renderer_decision_t* lx_vk_decision(void);
 /* Why the game runs with the Software renderer although the settings asked for another (or auto found no usable GPU): one
  * line for the player, "" when nothing fell back. The saved setting is never changed. */

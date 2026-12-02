@@ -52,6 +52,11 @@ int lx_overlay_frame_counter_text(char* out, unsigned capacity) {
     return 1;
 }
 
+int lx_overlay_fps(double* out_fps) {
+    if (out_fps) *out_fps = O.fps_ready ? O.fps.fps : 0.0;
+    return O.fps_ready;
+}
+
 void lx_overlay_notice(const char* text, uint64_t now_ms) {
     if (!text || !*text) return;
     strncpy(O.notice, text, sizeof O.notice - 1);
