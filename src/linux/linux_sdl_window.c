@@ -5,6 +5,7 @@
 #include <string.h>
 
 #include <SDL3/SDL.h>
+#include <SDL3/SDL_vulkan.h>
 
 #include "jpt_app_identity.h"
 #include "jpt_monitors.h"
@@ -135,7 +136,17 @@ static int sdl_open(lx_window_backend_t* b, const lx_window_desc_t* d) {
     }
     if (d->resizable) flags |= SDL_WINDOW_RESIZABLE;
     if (d->fullscreen) flags |= SDL_WINDOW_FULLSCREEN;
-    if (want_vk) flags |= SDL_WINDOW_VULKAN;
+    if (want_vk) {
+#ifdef __APPLE__
+        if (!SDL_Vulkan_LoadLibrary(NULL)) {
+            if (!SDL_Vulkan_LoadLibrary("/opt/homebrew/lib/libvulkan.1.dylib") &&
+                !SDL_Vulkan_LoadLibrary("/usr/local/lib/libvulkan.1.dylib")) {
+                SDL_Vulkan_LoadLibrary("/opt/homebrew/lib/libMoltenVK.dylib");
+            }
+        }
+#endif
+        flags |= SDL_WINDOW_VULKAN;
+    }
     display = display_of(d->monitor);
     if (d->monitor > 0) lx_log("Linux presentation", "Monitor %d: %s", d->monitor, display ? "found" : "not found, the window system chooses");
     s.window = create_window(d, flags, display);
