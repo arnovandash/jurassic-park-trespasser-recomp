@@ -1,6 +1,11 @@
 #include "target_sync.h"
 
+#if defined(__x86_64__) || defined(__i386__) || defined(_M_IX86) || defined(_M_X64)
+#define JPT_SSE2 1
 #include <emmintrin.h>
+#else
+#define JPT_SSE2 0
+#endif
 #include <string.h>
 
 void tsync_attach(tsync_t* t) {
@@ -157,6 +162,7 @@ static const uint16_t* copy_row(const uint8_t* copy, long pitch, long y) {
 
 static void fill16(uint16_t* p, size_t n, uint16_t value) {
     size_t i = 0;
+#if JPT_SSE2
     if (n >= 16) {
         const __m128i v = _mm_set1_epi16((short)value);
         for (; ((uintptr_t)(p + i) & 15u) && i < n; i++) p[i] = value;
@@ -165,6 +171,7 @@ static void fill16(uint16_t* p, size_t n, uint16_t value) {
             _mm_store_si128((__m128i*)(p + i + 8), v);
         }
     }
+#endif
     for (; i < n; i++) p[i] = value;
 }
 

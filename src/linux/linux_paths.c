@@ -5,6 +5,9 @@
 #include <string.h>
 
 #include <unistd.h>
+#ifdef __APPLE__
+#include <mach-o/dyld.h>
+#endif
 
 #include "jpt_fs.h"
 #include "jpt_port.h"
@@ -91,9 +94,14 @@ int lx_paths_prepare(lx_paths_t* p, char* err, size_t err_len) {
 int lx_relaunch(int argc, char** argv, const char* extra_arg) {
     const char* command[256];
     char self[LX_PATH_MAX];
-    ssize_t n = readlink("/proc/self/exe", self, sizeof self - 1);
     int count;
+#ifdef __APPLE__
+    uint32_t sz = sizeof self;
+    if (_NSGetExecutablePath(self, &sz) != 0) self[0] = 0;
+#else
+    ssize_t n = readlink("/proc/self/exe", self, sizeof self - 1);
     self[n > 0 ? n : 0] = 0;
+#endif
     count = jpt_port_relaunch(getenv("APPIMAGE"), self, argc, (const char* const*)argv, extra_arg, command, 256);
     if (count < 0) return 0;
     execv(command[0], (char* const*)command);

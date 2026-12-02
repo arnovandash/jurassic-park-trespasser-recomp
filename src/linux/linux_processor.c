@@ -3,7 +3,11 @@
  * PentiumPro-compatible, required to start), the clock in MHz at +0x10 and the processor name at +0x14. */
 #include "linux_processor.h"
 
+#if defined(__x86_64__) || defined(__i386__)
 #include <cpuid.h>
+#elif defined(__APPLE__)
+#include <sys/sysctl.h>
+#endif
 #include <stdio.h>
 #include <string.h>
 
@@ -15,8 +19,9 @@
 #define FLAG_PPRO_CLASS 0x10000000u
 #define FLAG_PPRO_COMPATIBLE 0x20000000u
 #define NAME_OFFSET 0x14
-#define NAME_MAX 0x40
+#define CPU_NAME_MAX 0x40
 
+#if defined(__x86_64__) || defined(__i386__)
 typedef struct {
     unsigned edx_bit;
     uint32_t flag;
@@ -65,7 +70,7 @@ static uint32_t family_code(unsigned vendor, unsigned family) {
 static uint64_t p_bGetProcessorInfo(const uint32_t* a, void* u) {
     uint32_t rec[RECORD_DWORDS];
     unsigned eax = 0, ebx = 0, ecx = 0, edx = 0, vendor = 3, family;
-    char name[NAME_MAX];
+    char name[CPU_NAME_MAX];
     uint32_t flags = 0;
     (void)u;
     memset(rec, 0, sizeof rec);
@@ -93,6 +98,31 @@ static uint64_t p_bGetProcessorInfo(const uint32_t* a, void* u) {
            (unsigned)rec[4]);
     return gp_copy_out(a[0], rec, sizeof rec) ? 1 : 0;
 }
+#else
+static uint64_t p_bGetProcessorInfo(const uint32_t* a, void* u) {
+    uint32_t rec[RECORD_DWORDS];
+    char name[CPU_NAME_MAX];
+    uint32_t flags = FLAG_CPUID | FLAG_PPRO_CLASS | FLAG_PPRO_COMPATIBLE | 0x00000018u;
+    (void)u;
+    memset(rec, 0, sizeof rec);
+    snprintf(name, sizeof name, "Apple Silicon");
+#ifdef __APPLE__
+    {
+        size_t len = sizeof name;
+        if (sysctlbyname("machdep.cpu.brand_string", name, &len, NULL, 0) != 0 || !name[0])
+            snprintf(name, sizeof name, "Apple Silicon");
+        name[sizeof name - 1] = 0;
+    }
+#endif
+    rec[0] = rec[1] = 0x6Du;
+    rec[2] = 0;
+    rec[3] = flags;
+    rec[4] = 3000;
+    memcpy((char*)rec + NAME_OFFSET, name, strlen(name) + 1);
+    lx_log("hle", "macOS HLE: Processor.dll record synthesized (%s, flags 0x%08X, %u MHz)", name, flags, (unsigned)rec[4]);
+    return gp_copy_out(a[0], rec, sizeof rec) ? 1 : 0;
+}
+#endif
 
 static const hle_entry_t k_table[] = { { "processor.dll", "bGetProcessorInfo", p_bGetProcessorInfo, 1, HT_CDECL } };
 

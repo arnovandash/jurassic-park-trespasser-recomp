@@ -1,13 +1,21 @@
 #include "linux_crash.h"
 
 #include <execinfo.h>
+#ifdef __APPLE__
+#include <mach-o/dyld.h>
+#include <mach-o/getsect.h>
+#include <pthread.h>
+#else
 #include <link.h>
+#include <sys/syscall.h>
+#endif
 #include <signal.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/mman.h>
-#include <sys/syscall.h>
+#ifndef __APPLE__
 #include <ucontext.h>
+#endif
 #include <unistd.h>
 
 #include "engine_mode.h"
@@ -100,7 +108,15 @@ static int build_report(out_t* o, int signo, int code, void* fault_address, void
         engine_heaps_guard((uint32_t)((uintptr_t)fault_address - (uintptr_t)gm_base())))
         put_str(o, "  GUARD_PAGE_HIT: past an engine heap that was not asked for the room, a bug of the port\n");
     put_str(o, "  host thread        ");
+#ifdef __APPLE__
+    {
+        uint64_t tid = 0;
+        pthread_threadid_np(NULL, &tid);
+        put_dec(o, (int64_t)tid);
+    }
+#else
     put_dec(o, syscall(SYS_gettid));
+#endif
     put_str(o, "\n  guest thread       ");
     put_hex(o, t_guest_id);
     put_str(o, t_guest_id ? " (entry " : " (main, entry ");
@@ -131,9 +147,19 @@ static void write_all(int fd, const char* p, int n) {
 }
 
 static int readable(uintptr_t address, size_t bytes) {
+#ifdef __APPLE__
+    size_t hp = (size_t)sysconf(_SC_PAGESIZE);
+    char vec[STACK_SCAN_BYTES / PAGE + 2];
+    uintptr_t first;
+    if (hp < PAGE) hp = PAGE;
+    first = address & ~(uintptr_t)(hp - 1);
+    if ((address + bytes - first + hp - 1) / hp > sizeof vec) return 0;
+    return mincore((const void*)first, address + bytes - first, vec) == 0;
+#else
     unsigned char vec[STACK_SCAN_BYTES / PAGE + 2];
     uintptr_t first = address & ~(uintptr_t)(PAGE - 1);
     return mincore((void*)first, address + bytes - first, vec) == 0;
+#endif
 }
 
 /* The words on the stack that point into the executable's code, as addresses a symbolizer can resolve. */
@@ -179,12 +205,36 @@ int lx_crash_report(int fd, int signo, void* fault_address, void* host_rip) {
 static void on_signal(int signo, siginfo_t* info, void* context) {
     const ucontext_t* uc = (const ucontext_t*)context;
     int fds[2] = { 2, lx_log_fd() };
+#if defined(__APPLE__) && defined(__aarch64__)
+    void* rip = uc ? (void*)(uintptr_t)uc->uc_mcontext->__ss.__pc : NULL;
+    uintptr_t sp = uc ? (uintptr_t)uc->uc_mcontext->__ss.__sp : 0;
+#elif defined(__APPLE__) && defined(__x86_64__)
+    void* rip = uc ? (void*)(uintptr_t)uc->uc_mcontext->__ss.__rip : NULL;
+    uintptr_t sp = uc ? (uintptr_t)uc->uc_mcontext->__ss.__rsp : 0;
+#else
     void* rip = uc ? (void*)uc->uc_mcontext.gregs[GREG_RIP] : NULL;
     uintptr_t sp = uc ? (uintptr_t)uc->uc_mcontext.gregs[GREG_RSP] : 0;
+#endif
     emit_report(fds, 2, signo, info ? info->si_code : 0, info ? info->si_addr : NULL, rip, sp);
     if (signo == SIGABRT) raise(signo);
 }
 
+#ifdef __APPLE__
+static void init_load_bounds(void) {
+    const struct mach_header_64* hdr = (const struct mach_header_64*)_dyld_get_image_header(0);
+    intptr_t slide = _dyld_get_image_vmaddr_slide(0);
+    unsigned long size = 0;
+    const uint8_t* text = hdr ? getsectiondata(hdr, "__TEXT", "__text", &size) : NULL;
+    s_load_base = (uintptr_t)hdr;
+    if (text && size) {
+        s_text_lo = (uintptr_t)text;
+        s_text_hi = s_text_lo + (uintptr_t)size;
+    } else if (hdr) {
+        s_text_lo = (uintptr_t)hdr;
+        s_text_hi = (uintptr_t)hdr + (uintptr_t)slide;
+    }
+}
+#else
 static int load_base_cb(struct dl_phdr_info* info, size_t size, void* data) {
     (void)size;
     (void)data;
@@ -198,13 +248,18 @@ static int load_base_cb(struct dl_phdr_info* info, size_t size, void* data) {
     }
     return 1;
 }
+#endif
 
 void lx_crash_install(void) {
     static const int signals[] = { SIGSEGV, SIGBUS, SIGILL, SIGFPE, SIGABRT };
     void* warm[4];
     stack_t alt;
     struct sigaction sa;
+#ifdef __APPLE__
+    init_load_bounds();
+#else
     dl_iterate_phdr(load_base_cb, NULL);
+#endif
     backtrace(warm, 4);
     alt.ss_sp = malloc(ALT_STACK_BYTES);
     alt.ss_size = ALT_STACK_BYTES;

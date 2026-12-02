@@ -583,7 +583,11 @@ static uint64_t k_GetSystemInfo(const uint32_t* a, void* u) {
 
 static uint64_t k_GlobalMemoryStatus(const uint32_t* a, void* u) {
     uint32_t m[8] = { 32 };
+#ifdef _SC_AVPHYS_PAGES
     long pages = sysconf(_SC_PHYS_PAGES), avail = sysconf(_SC_AVPHYS_PAGES), size = sysconf(_SC_PAGESIZE);
+#else
+    long pages = sysconf(_SC_PHYS_PAGES), avail = pages > 0 ? pages / 2 : 0, size = sysconf(_SC_PAGESIZE);
+#endif
     uint64_t total = pages > 0 && size > 0 ? (uint64_t)pages * (uint64_t)size : 0x40000000ull;
     uint64_t free_bytes = avail > 0 && size > 0 ? (uint64_t)avail * (uint64_t)size : total / 2;
     (void)u;

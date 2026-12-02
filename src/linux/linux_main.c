@@ -11,6 +11,9 @@
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
+#ifdef __APPLE__
+#include <mach-o/dyld.h>
+#endif
 
 #include "guest_memory.h"
 #include "guest_ptr.h"
@@ -18,6 +21,7 @@
 #include "jpt_app_identity.h"
 #include "jpt_build_info.h"
 #include "jpt_config.h"
+#include "jpt_custom_level.h"
 #include "jpt_fs.h"
 #include "jpt_game_version.h"
 #include "jpt_user_data.h"
@@ -377,8 +381,16 @@ int main(int argc, char** argv) {
     if (o.analyze || o.analyze_all) return fprintf(stderr, "trespasser_recomp: this build has no launcher to analyze a custom level\n"), EXIT_SETUP;
 #endif
     jpt_app_identity_apply(JPT_BUILD_VERSION);
+#ifdef __APPLE__
+    {
+        uint32_t sz = sizeof exe;
+        if (_NSGetExecutablePath(exe, &sz) != 0) exe[0] = 0;
+        (void)n;
+    }
+#else
     n = readlink("/proc/self/exe", exe, sizeof exe - 1);
     exe[n > 0 ? n : 0] = 0;
+#endif
     if (!lx_paths_resolve(&paths, exe, o.game, o.user_root, o.log_dir, err, sizeof err) || !lx_paths_prepare(&paths, err, sizeof err)) {
         fprintf(stderr, "trespasser_recomp: %s\n", err);
         return EXIT_SETUP;

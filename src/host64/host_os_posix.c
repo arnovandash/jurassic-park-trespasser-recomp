@@ -42,9 +42,50 @@ static void* map_aligned(size_t size, int flags) {
     return (void*)aligned;
 }
 
+static size_t host_page_size(void) {
+    static size_t s_hp;
+    if (!s_hp) {
+        long p = sysconf(_SC_PAGESIZE);
+        s_hp = (p > (long)PAGE) ? (size_t)p : PAGE;
+    }
+    return s_hp;
+}
+
+static void host_page_bounds(const uint8_t* at, size_t size, size_t* out_lo, size_t* out_hi) {
+    size_t hp = host_page_size();
+    size_t off = (size_t)(at - s_base);
+    size_t lo = off & ~(hp - 1);
+    size_t hi = (off + size + hp - 1) & ~(hp - 1);
+    if (hi > s_size) hi = s_size;
+    *out_lo = lo;
+    *out_hi = hi;
+}
+
+static int sync_host_prot(const uint8_t* at, size_t size) {
+    size_t hp = host_page_size();
+    size_t lo, hi;
+    if (!s_base || !s_state || !size) return 1;
+    host_page_bounds(at, size, &lo, &hi);
+    for (size_t pos = lo; pos < hi; pos += hp) {
+        size_t end = pos + hp;
+        if (end > s_size) end = s_size;
+        size_t first = pos / PAGE;
+        size_t last = (end - 1) / PAGE;
+        int max_prot = HOS_PROT_NONE;
+        for (size_t p = first; p <= last; p++) {
+            if (s_state[p] > max_prot) max_prot = s_state[p];
+        }
+        if (mprotect(s_base + pos, end - pos, posix_prot(max_prot)) != 0) return 0;
+    }
+    return 1;
+}
+
 uint8_t* hos_reserve(uint64_t preferred_base, size_t size, int require) {
     void* p = MAP_FAILED;
-    int flags = MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE;
+    int flags = MAP_PRIVATE | MAP_ANONYMOUS;
+#ifdef MAP_NORESERVE
+    flags |= MAP_NORESERVE;
+#endif
     if (s_base) return NULL;
     if (preferred_base) {
 #ifdef MAP_FIXED_NOREPLACE
@@ -77,16 +118,47 @@ void hos_release(uint8_t* base, size_t size) {
 }
 
 int hos_commit(uint8_t* at, size_t size, int prot) {
-    if (mprotect(at, size, posix_prot(prot)) != 0) return 0;
+    if (!size) return 1;
+    if (host_page_size() == PAGE) {
+        if (mprotect(at, size, posix_prot(prot)) != 0) return 0;
+        set_state(at, size, (uint8_t)prot);
+        return 1;
+    }
     set_state(at, size, (uint8_t)prot);
-    return 1;
+    return sync_host_prot(at, size);
 }
 
 int hos_decommit(uint8_t* at, size_t size) {
-    if (madvise(at, size, MADV_DONTNEED) != 0) return 0;
-    if (mprotect(at, size, PROT_NONE) != 0) return 0;
-    set_state(at, size, HOS_PROT_NONE);
-    return 1;
+    size_t hp = host_page_size();
+    if (!size) return 1;
+#ifndef __APPLE__
+    if (hp == PAGE) {
+        if (madvise(at, size, MADV_DONTNEED) != 0) return 0;
+        if (mprotect(at, size, PROT_NONE) != 0) return 0;
+        set_state(at, size, HOS_PROT_NONE);
+        return 1;
+    }
+#endif
+    {
+        size_t lo, hi;
+        host_page_bounds(at, size, &lo, &hi);
+        if (mprotect(s_base + lo, hi - lo, PROT_READ | PROT_WRITE) != 0) return 0;
+        memset(at, 0, size);
+        set_state(at, size, HOS_PROT_NONE);
+        if (!sync_host_prot(at, size)) return 0;
+        for (size_t pos = lo; pos < hi; pos += hp) {
+            size_t end = pos + hp;
+            if (end > s_size) end = s_size;
+            size_t first = pos / PAGE;
+            size_t last = (end - 1) / PAGE;
+            int any = 0;
+            for (size_t p = first; p <= last; p++) {
+                if (s_state[p] != HOS_PROT_NONE) { any = 1; break; }
+            }
+            if (!any) madvise(s_base + pos, end - pos, MADV_DONTNEED);
+        }
+        return 1;
+    }
 }
 
 int hos_protect(uint8_t* at, size_t size, int prot) { return hos_commit(at, size, prot); }
