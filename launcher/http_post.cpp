@@ -321,9 +321,17 @@ public:
             sigset_t pipe;
             sigemptyset(&pipe);
             sigaddset(&pipe, SIGPIPE);
+#ifdef __APPLE__
+            sigset_t pending;
+            int sig = 0;
+            while (sigpending(&pending) == 0 && sigismember(&pending, SIGPIPE) == 1) {
+                if (sigwait(&pipe, &sig) != 0) break;
+            }
+#else
             const timespec none{0, 0};
             while (sigtimedwait(&pipe, nullptr, &none) > 0) {
             }
+#endif
         }
         pthread_sigmask(SIG_SETMASK, &previous_, nullptr);
     }
@@ -421,8 +429,25 @@ private:
         if (getaddrinfo(host.c_str(), std::to_string(port).c_str(), &hints, &found) != 0 || !found) return HttpFailure::kUnreachable;
         HttpFailure failure = HttpFailure::kUnreachable;
         for (addrinfo* candidate = found; candidate && fd_ < 0; candidate = candidate->ai_next) {
+#if defined(SOCK_CLOEXEC) && defined(SOCK_NONBLOCK)
             const int fd = ::socket(candidate->ai_family, candidate->ai_socktype | SOCK_CLOEXEC | SOCK_NONBLOCK, candidate->ai_protocol);
             if (fd < 0) continue;
+#else
+            const int fd = ::socket(candidate->ai_family, candidate->ai_socktype, candidate->ai_protocol);
+            if (fd < 0) continue;
+            fcntl(fd, F_SETFD, FD_CLOEXEC);
+            const int fl = fcntl(fd, F_GETFL, 0);
+            if (fl < 0 || fcntl(fd, F_SETFL, fl | O_NONBLOCK) < 0) {
+                close(fd);
+                continue;
+            }
+#endif
+#ifdef SO_NOSIGPIPE
+            {
+                const int one = 1;
+                setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &one, sizeof one);
+            }
+#endif
             if (connect(fd, candidate->ai_addr, candidate->ai_addrlen) == 0) {
                 fd_ = fd;
                 break;

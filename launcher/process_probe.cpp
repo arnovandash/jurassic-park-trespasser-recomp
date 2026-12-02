@@ -15,6 +15,10 @@
 #include <tlhelp32.h>
 #else
 #include <unistd.h>
+#ifdef __APPLE__
+#include <mach-o/dyld.h>
+#include <vector>
+#endif
 #endif
 
 namespace jpt {
@@ -108,9 +112,19 @@ OtherInstances FindOtherInstances(const std::filesystem::path& executable) {
 }
 #else
 std::filesystem::path CurrentExecutablePath() {
+#ifdef __APPLE__
+    uint32_t size = 1024;
+    std::vector<char> buf(size);
+    if (_NSGetExecutablePath(buf.data(), &size) != 0) {
+        buf.resize(size);
+        if (_NSGetExecutablePath(buf.data(), &size) != 0) return std::filesystem::path();
+    }
+    return std::filesystem::path(buf.data());
+#else
     std::error_code ec;
     std::filesystem::path path = std::filesystem::read_symlink("/proc/self/exe", ec);
     return ec ? std::filesystem::path() : path;
+#endif
 }
 
 OtherInstances FindOtherInstances(const std::filesystem::path&) { return {}; }

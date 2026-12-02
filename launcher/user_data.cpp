@@ -12,6 +12,9 @@
 #include <windows.h>
 #else
 #include <unistd.h>
+#ifdef __APPLE__
+#include <mach-o/dyld.h>
+#endif
 #endif
 
 #include "jpt_config.h"
@@ -308,8 +311,14 @@ fs::path PortFolder() {
     // An AppImage runs from a read-only mount that is gone once it exits: its user_data goes beside the AppImage file.
     char self[JPT_PORT_PATH_MAX] = {};
     char folder[JPT_PORT_PATH_MAX];
+#ifdef __APPLE__
+    uint32_t sz = sizeof self;
+    const bool ok = _NSGetExecutablePath(self, &sz) == 0;
+    if (jpt_port_folder(ok ? self : "", std::getenv("APPIMAGE"), folder, sizeof folder)) {
+#else
     const ssize_t length = readlink("/proc/self/exe", self, sizeof self - 1);
     if (jpt_port_folder(length > 0 ? self : "", std::getenv("APPIMAGE"), folder, sizeof folder)) {
+#endif
         return fs::path(folder);
     }
     return fs::current_path();
