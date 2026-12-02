@@ -1,6 +1,11 @@
 #include "target_sync.h"
 
+#if defined(__x86_64__) || defined(__i386__) || defined(_M_IX86) || defined(_M_X64)
+#define JPT_SSE2 1
 #include <emmintrin.h>
+#else
+#define JPT_SSE2 0
+#endif
 #include <math.h>
 #include <string.h>
 
@@ -158,6 +163,7 @@ static const uint16_t* copy_row(const uint8_t* copy, long pitch, long y) {
 
 static void fill16(uint16_t* p, size_t n, uint16_t value) {
     size_t i = 0;
+#if JPT_SSE2
     if (n >= 16) {
         const __m128i v = _mm_set1_epi16((short)value);
         for (; ((uintptr_t)(p + i) & 15u) && i < n; i++) p[i] = value;
@@ -166,6 +172,7 @@ static void fill16(uint16_t* p, size_t n, uint16_t value) {
             _mm_store_si128((__m128i*)(p + i + 8), v);
         }
     }
+#endif
     for (; i < n; i++) p[i] = value;
 }
 
@@ -297,16 +304,18 @@ static int shape_row(const tsync_shape_t* s, long y, long* left, long* right) {
 }
 
 static void depth_row(uint16_t* out, size_t n, float start, float step, float low, float high) {
+    size_t i = 0;
+#if JPT_SSE2
     const __m128 lo = _mm_set1_ps(low), hi = _mm_set1_ps(high), d0 = _mm_set1_ps(start), dx = _mm_set1_ps(step);
     const __m128i up = _mm_set1_epi32((1 << DEPTH_CODE_SHIFT) - 1 - DEPTH_CODE_BASE), half = _mm_set1_epi32(32768);
     const __m128i flip = _mm_set1_epi16((short)-32768);
-    size_t i = 0;
     for (; i + 4 <= n; i += 4) {
         const __m128 at = _mm_cvtepi32_ps(_mm_setr_epi32((int)i, (int)i + 1, (int)i + 2, (int)i + 3));
         const __m128 d = _mm_min_ps(_mm_max_ps(_mm_add_ps(d0, _mm_mul_ps(dx, at)), lo), hi);
         const __m128i code = _mm_sub_epi32(_mm_srai_epi32(_mm_add_epi32(_mm_castps_si128(d), up), DEPTH_CODE_SHIFT), half);
         _mm_storel_epi64((__m128i*)(void*)(out + i), _mm_xor_si128(_mm_packs_epi32(code, code), flip));
     }
+#endif
     for (; i < n; i++) {
         float d = start + step * (float)i;
         if (!(d > low)) d = low;
@@ -612,18 +621,22 @@ unsigned tsync_tile_bands(const d3dt_rect_t* r, unsigned n, d3dt_rect_t* bands) 
 
 /* The first and last pixel of a row that differ from value; 0 when none does. */
 static int value_span(const uint16_t* row, unsigned count, uint16_t value, unsigned* first, unsigned* end) {
-    const __m128i v = _mm_set1_epi16((short)value);
     unsigned a = 0, b = count;
+#if JPT_SSE2
+    const __m128i v = _mm_set1_epi16((short)value);
 #define SAME8(p) _mm_cmpeq_epi16(_mm_loadu_si128((const __m128i*)(const void*)(p)), v)
     while (a + 32 <= count &&
            _mm_movemask_epi8(_mm_and_si128(_mm_and_si128(SAME8(row + a), SAME8(row + a + 8)),
                                            _mm_and_si128(SAME8(row + a + 16), SAME8(row + a + 24)))) == 0xFFFF)
         a += 32;
     while (a + 8 <= count && _mm_movemask_epi8(SAME8(row + a)) == 0xFFFF) a += 8;
+#endif
     while (a < count && row[a] == value) a++;
     if (a == count) return 0;
+#if JPT_SSE2
     while (b >= a + 8 && _mm_movemask_epi8(SAME8(row + b - 8)) == 0xFFFF) b -= 8;
 #undef SAME8
+#endif
     while (b > a && row[b - 1] == value) b--;
     *first = a;
     *end = b;

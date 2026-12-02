@@ -1,6 +1,11 @@
 #include "text_layer.h"
 
+#if defined(__x86_64__) || defined(__i386__) || defined(_M_IX86) || defined(_M_X64)
+#define JPT_SSE2 1
 #include <emmintrin.h>
+#else
+#define JPT_SSE2 0
+#endif
 #include <stdlib.h>
 #include <string.h>
 
@@ -171,11 +176,13 @@ static void settle(void) {
                 end = hit ? (size_t)(hit - claimed) : n;
                 memset(claimed + x, 0, end - x);
                 for (; x + 8 <= end; x += 8) {
+#if JPT_SSE2
                     const __m128i px = _mm_loadu_si128((const __m128i*)(const void*)(row + x));
                     if (_mm_movemask_epi8(_mm_cmpeq_epi16(px, _mm_set1_epi16((short)TL_MARKER))) == 0xFFFF) {
                         _mm_storeu_si128((__m128i*)(void*)(row + x), _mm_loadu_si128((const __m128i*)(const void*)(saved + x)));
                         continue;
                     }
+#endif
                     for (size_t k = x; k < x + 8; k++) {
                         if (row[k] == TL_MARKER) {
                             row[k] = saved[k];

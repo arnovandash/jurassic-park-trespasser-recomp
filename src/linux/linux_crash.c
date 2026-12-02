@@ -12,6 +12,15 @@
 #include <windows.h>
 
 #include "crash_dump.h"
+#elif defined(__APPLE__)
+#include <execinfo.h>
+#include <mach-o/dyld.h>
+#include <mach-o/getsect.h>
+#include <mach/mach.h>
+#include <mach/mach_vm.h>
+#include <pthread.h>
+#include <sys/mman.h>
+#include <unistd.h>
 #else
 #include <execinfo.h>
 #include <link.h>
@@ -118,6 +127,33 @@ static void put_fault_mapping(out_t* o, uintptr_t addr) {
 }
 
 static uint64_t host_thread_id(void) { return GetCurrentThreadId(); }
+#elif defined(__APPLE__)
+/* The Mach region holding fault_address and its protection, in the /proc/self/maps style (a Mach trap, safe in the handler). */
+static void put_fault_mapping(out_t* o, uintptr_t addr) {
+    mach_vm_address_t lo = addr;
+    mach_vm_size_t size = 0;
+    vm_region_basic_info_data_64_t info;
+    mach_msg_type_number_t count = VM_REGION_BASIC_INFO_COUNT_64;
+    mach_port_t object = MACH_PORT_NULL;
+    if (!addr) return;
+    if (mach_vm_region(mach_task_self(), &lo, &size, VM_REGION_BASIC_INFO_64, (vm_region_info_t)&info, &count, &object) != KERN_SUCCESS ||
+        (uint64_t)addr < lo || (uint64_t)addr >= lo + size)
+        return;
+    put_str(o, "  fault mapping      ");
+    put_hex(o, lo);
+    put_str(o, "-");
+    put_hex(o, lo + size);
+    put_str(o, (info.protection & VM_PROT_READ) ? " r" : " -");
+    put_str(o, (info.protection & VM_PROT_WRITE) ? "w" : "-");
+    put_str(o, (info.protection & VM_PROT_EXECUTE) ? "x" : "-");
+    put_str(o, info.shared ? "s\n" : "p\n");
+}
+
+static uint64_t host_thread_id(void) {
+    uint64_t tid = 0;
+    pthread_threadid_np(NULL, &tid);
+    return tid;
+}
 #else
 static uint64_t host_thread_id(void) { return (uint64_t)syscall(SYS_gettid); }
 
@@ -251,6 +287,17 @@ static int readable(uintptr_t address, size_t bytes) {
     }
     return 1;
 }
+#elif defined(__APPLE__)
+/* mincore works on host pages, 16 KB on Apple Silicon. */
+static int readable(uintptr_t address, size_t bytes) {
+    size_t hp = (size_t)sysconf(_SC_PAGESIZE);
+    char vec[STACK_SCAN_BYTES / PAGE + 2];
+    uintptr_t first;
+    if (hp < PAGE) hp = PAGE;
+    first = address & ~(uintptr_t)(hp - 1);
+    if ((address + bytes - first + hp - 1) / hp > sizeof vec) return 0;
+    return mincore((const void*)first, address + bytes - first, vec) == 0;
+}
 #else
 static int readable(uintptr_t address, size_t bytes) {
     unsigned char vec[STACK_SCAN_BYTES / PAGE + 2];
@@ -380,12 +427,32 @@ void lx_crash_install(void) {
 static void on_signal(int signo, siginfo_t* info, void* context) {
     const ucontext_t* uc = (const ucontext_t*)context;
     int fds[2] = { 2, lx_log_fd() };
+#if defined(__APPLE__) && defined(__aarch64__)
+    void* rip = uc ? (void*)(uintptr_t)uc->uc_mcontext->__ss.__pc : NULL;
+    uintptr_t sp = uc ? (uintptr_t)uc->uc_mcontext->__ss.__sp : 0;
+#elif defined(__APPLE__)
+    void* rip = uc ? (void*)(uintptr_t)uc->uc_mcontext->__ss.__rip : NULL;
+    uintptr_t sp = uc ? (uintptr_t)uc->uc_mcontext->__ss.__rsp : 0;
+#else
     void* rip = uc ? (void*)uc->uc_mcontext.gregs[GREG_RIP] : NULL;
     uintptr_t sp = uc ? (uintptr_t)uc->uc_mcontext.gregs[GREG_RSP] : 0;
+#endif
     emit_report(fds, 2, signo, info ? info->si_code : 0, info ? info->si_addr : NULL, rip, sp);
     if (signo == SIGABRT) raise(signo);
 }
 
+#ifdef __APPLE__
+static void init_load_bounds(void) {
+    const struct mach_header_64* hdr = (const struct mach_header_64*)_dyld_get_image_header(0);
+    unsigned long size = 0;
+    const uint8_t* text = hdr ? getsectiondata(hdr, "__TEXT", "__text", &size) : NULL;
+    s_load_base = (uintptr_t)hdr;
+    if (text && size) {
+        s_text_lo = (uintptr_t)text;
+        s_text_hi = s_text_lo + (uintptr_t)size;
+    }
+}
+#else
 static int load_base_cb(struct dl_phdr_info* info, size_t size, void* data) {
     (void)size;
     (void)data;
@@ -399,13 +466,18 @@ static int load_base_cb(struct dl_phdr_info* info, size_t size, void* data) {
     }
     return 1;
 }
+#endif
 
 void lx_crash_install(void) {
     static const int signals[] = { SIGSEGV, SIGBUS, SIGILL, SIGFPE, SIGABRT };
     void* warm[4];
     stack_t alt;
     struct sigaction sa;
+#ifdef __APPLE__
+    init_load_bounds();
+#else
     dl_iterate_phdr(load_base_cb, NULL);
+#endif
     backtrace(warm, 4);
     alt.ss_sp = malloc(ALT_STACK_BYTES);
     alt.ss_size = ALT_STACK_BYTES;

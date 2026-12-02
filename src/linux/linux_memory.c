@@ -10,6 +10,9 @@
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
 #include <psapi.h>
+#elif defined(__APPLE__)
+#include <mach/mach.h>
+#include <sys/sysctl.h>
 #endif
 
 #define SAMPLE_MS 1000.0
@@ -33,7 +36,7 @@ uint64_t lx_memory_budget_now(uint64_t ram_total, int low) {
     return low ? LX_CACHE_BUDGET_FLOOR : lx_memory_cache_budget(ram_total);
 }
 
-#if !defined(_WIN32)
+#if !defined(_WIN32) && !defined(__APPLE__)
 /* "Key:   1234 kB" lines of a /proc file; returns how many of the keys were found. */
 static int read_kb(const char* path, const char* const* keys, uint64_t* out, int n) {
     char line[256];
@@ -70,6 +73,25 @@ static int read_system(lx_memory_t* m) {
     if (!GlobalMemoryStatusEx(&ms)) return 0;
     m->ram_total = ms.ullTotalPhys;
     m->ram_available = ms.ullAvailPhys;
+    return 1;
+#elif defined(__APPLE__)
+    /* No /proc: the process from task_info (its physical footprint is what macOS charges it, the counterpart of private),
+     * RAM from hw.memsize and the VM statistics (free, inactive and purgeable pages: what can be had without swapping). */
+    task_vm_info_data_t vm;
+    mach_msg_type_number_t count = TASK_VM_INFO_COUNT;
+    vm_statistics64_data_t st;
+    mach_msg_type_number_t st_count = HOST_VM_INFO64_COUNT;
+    uint64_t total = 0;
+    size_t len = sizeof total;
+    if (task_info(mach_task_self(), TASK_VM_INFO, (task_info_t)&vm, &count) == KERN_SUCCESS) {
+        m->process = vm.resident_size;
+        m->process_peak = vm.resident_size_peak;
+        m->process_private = vm.phys_footprint;
+    }
+    if (sysctlbyname("hw.memsize", &total, &len, NULL, 0) != 0 || !total) return 0;
+    if (host_statistics64(mach_host_self(), HOST_VM_INFO64, (host_info64_t)&st, &st_count) != KERN_SUCCESS) return 0;
+    m->ram_total = total;
+    m->ram_available = ((uint64_t)st.free_count + st.inactive_count + st.purgeable_count) * (uint64_t)vm_kernel_page_size;
     return 1;
 #else
     static const char* const k_ram[] = { "MemTotal", "MemAvailable" };

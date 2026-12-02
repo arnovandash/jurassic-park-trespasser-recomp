@@ -84,8 +84,14 @@ void jpt_pacer_sleep_ns(int64_t ns) {
         struct timespec ts;
         ts.tv_sec = (time_t)(ns / 1000000000LL);
         ts.tv_nsec = (long)(ns % 1000000000LL);
+#ifdef __APPLE__
+        /* macOS has no clock_nanosleep; a relative nanosleep is the same wait. */
+        while (nanosleep(&ts, &ts) == -1 && errno == EINTR) {
+        }
+#else
         while (clock_nanosleep(CLOCK_MONOTONIC, 0, &ts, &ts) == EINTR) {
         }
+#endif
     }
 #endif
 }
