@@ -5,13 +5,18 @@
 #include <time.h>
 #include <unistd.h>
 #include <sys/stat.h>
+#ifdef __APPLE__
+#include <mach-o/dyld.h>
+#endif
 
 #include "frontend_hd.h"
 #include "frontend_platform.h"
 #include "gamepad.h"
 #include "guest_abi.h"
+#include "guest_memory.h"
 #include "guest_va.h"
 #include "host_input.h"
+#include "host_policy.h"
 #include "jpt_sync.h"
 #include "linux_hle.h"
 #include "linux_log.h"
@@ -25,6 +30,12 @@
 #define RASTER_PITCH 0x14u
 #define RASTER_BITS 0x18u
 #define PICTURE_MAX 16384
+#define RASTER_BLT_VA GVA(0x004128A0)
+#define BUTTON_HIT_TEST_VA GVA(0x00403520)
+#define CTRL_RECT 0x10u
+#define BUTTON_STYLE 0x28u
+#define BUTTON_MASKED 1u
+#define BUTTON_PICTURE 0x2Cu
 
 static struct {
     int enabled, hd;
@@ -38,7 +49,7 @@ static struct {
     int* column;
     size_t column_capacity;
     lx_frontend_stats_t stats;
-    recomp_func_t centre_lifted;
+    recomp_func_t centre_lifted, blt_lifted, button_hit_lifted;
 } S = { .enabled = 1 };
 
 /* ---- what the shared front end asks of the host ---- */
@@ -118,7 +129,11 @@ int fe_host_file_stamp(const char* path, uint64_t* stamp, uint64_t* size) {
     struct stat st;
     if (!guest_host_path(path, host, sizeof host)) snprintf(host, sizeof host, "%s", path);
     if (stat(host, &st) != 0) return 0;
+#ifdef __APPLE__
+    *stamp = (uint64_t)st.st_mtimespec.tv_sec * 1000000000ull + (uint64_t)st.st_mtimespec.tv_nsec;
+#else
     *stamp = (uint64_t)st.st_mtim.tv_sec * 1000000000ull + (uint64_t)st.st_mtim.tv_nsec;
+#endif
     *size = (uint64_t)st.st_size;
     return 1;
 }
@@ -127,10 +142,15 @@ const char* fe_host_user_folder(void) { return "D:\\"; }
 
 int fe_host_exe_dir(char* out, size_t cap) {
     char path[MAX_PATH];
-    ssize_t n = readlink("/proc/self/exe", path, sizeof path - 1);
     char* slash;
+#ifdef __APPLE__
+    uint32_t sz = sizeof path;
+    if (_NSGetExecutablePath(path, &sz) != 0) return 0;
+#else
+    ssize_t n = readlink("/proc/self/exe", path, sizeof path - 1);
     if (n <= 0) return 0;
     path[n] = 0;
+#endif
     slash = strrchr(path, '/');
     if (!slash) return 0;
     slash[1] = 0;
@@ -165,9 +185,55 @@ static void centre_window(void) {
     frontend_hd_window_centred(window);
 }
 
+/* Reads past a picture are cut off here: fe_controls_rect can enlarge a control's rect past its picture, and the
+ * game sizes the source rect from the control's rect. */
+static void raster_blt(void) {
+    uint32_t source = MEM32(g_esp + 4), rect = MEM32(g_esp + 8);
+    if (g_alias_entry) {
+        S.blt_lifted();
+        return;
+    }
+    if (source && rect && gm_ptr_checked(source, RASTER_H + 4, 0) && gm_ptr_checked(rect, 16, 0)) {
+        int32_t orig[4], clipped[4];
+        for (int i = 0; i < 4; i++) orig[i] = clipped[i] = (int32_t)MEM32(rect + 4u * (uint32_t)i);
+        if (!raster_source_clip(clipped, (int32_t)MEM32(source + RASTER_W), (int32_t)MEM32(source + RASTER_H))) {
+            g_eax = 0;
+            g_esp += 4;
+            return;
+        }
+        if (memcmp(orig, clipped, sizeof orig) != 0 && gm_ptr_checked(rect, 16, 1)) {
+            for (int i = 0; i < 4; i++) MEM32(rect + 4u * (uint32_t)i) = (uint32_t)clipped[i];
+            S.blt_lifted();
+            for (int i = 0; i < 4; i++) MEM32(rect + 4u * (uint32_t)i) = (uint32_t)orig[i];
+            return;
+        }
+    }
+    S.blt_lifted();
+}
+
+static void button_hit_test(void) {
+    uint32_t button = g_ecx;
+    if (button && gm_ptr_checked(button, BUTTON_PICTURE + 4, 0)) {
+        uint32_t picture = MEM32(button + BUTTON_PICTURE);
+        if ((MEM8(button + BUTTON_STYLE) & BUTTON_MASKED) && picture && gm_ptr_checked(picture, RASTER_H + 4, 0)) {
+            int32_t rect[4], point[2] = { (int32_t)MEM32(g_esp + 4), (int32_t)MEM32(g_esp + 8) };
+            for (int i = 0; i < 4; i++) rect[i] = (int32_t)MEM32(button + CTRL_RECT + 4u * (uint32_t)i);
+            if (button_picture_point(rect, (int32_t)MEM32(picture + RASTER_W), (int32_t)MEM32(picture + RASTER_H), point)) {
+                MEM32(g_esp + 4) = (uint32_t)point[0];
+                MEM32(g_esp + 8) = (uint32_t)point[1];
+            }
+        }
+    }
+    S.button_hit_lifted();
+}
+
 int lx_frontend_install(void) {
+    int ok;
     loading_hd_install();
-    return guest_override_install(GVA(0x00411EA0), centre_window, &S.centre_lifted);
+    ok = guest_override_install(GVA(0x00411EA0), centre_window, &S.centre_lifted);
+    ok = guest_override_install(RASTER_BLT_VA, raster_blt, &S.blt_lifted) && ok;
+    ok = guest_override_install(BUTTON_HIT_TEST_VA, button_hit_test, &S.button_hit_lifted) && ok;
+    return ok;
 }
 
 void lx_frontend_reset(void) {
