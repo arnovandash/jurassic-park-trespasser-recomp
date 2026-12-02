@@ -24,7 +24,7 @@ foreach(pair repository:REPOSITORY asset_prefix:ASSET_PREFIX windows_suffix:WIND
 endforeach()
 file(CONFIGURE OUTPUT ${CMAKE_BINARY_DIR}/generated/jpt_release.h CONTENT "${JPT_RELEASE_DEFINES}" @ONLY)
 
-if(UNIX AND NOT APPLE)
+if(UNIX)
   include(cmake/JptLinux.cmake)
   return()
 endif()
