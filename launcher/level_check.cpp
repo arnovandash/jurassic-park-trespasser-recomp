@@ -72,7 +72,7 @@ std::string Stamp(const fs::path& file) {
     std::error_code ec;
     const uintmax_t size = fs::file_size(file, ec);
     if (ec) return "none";
-    return std::to_string(size) + "@" + std::to_string(fs::last_write_time(file, ec).time_since_epoch().count());
+    return std::to_string(size) + "@" + std::to_string(static_cast<long long>(fs::last_write_time(file, ec).time_since_epoch().count()));
 }
 
 std::string Clean(std::string text) {

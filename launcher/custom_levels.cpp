@@ -44,7 +44,7 @@ constexpr uint64_t kTextLimit = 8ull << 20;
 constexpr uint64_t kRecordLimit = 16ull << 20;
 constexpr uint64_t kMapPictureLimit = 64ull << 20;
 // The game opens files by ANSI paths of at most 259 characters.
-constexpr size_t kHostPathLimit = 250;
+[[maybe_unused]] constexpr size_t kHostPathLimit = 250;
 constexpr size_t kRefusedMax = 512;
 // "-99" after a package's name that is taken.
 [[maybe_unused]] constexpr size_t kSuffixRoom = 3;

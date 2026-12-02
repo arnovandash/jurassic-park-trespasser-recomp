@@ -23,6 +23,9 @@
 #include <shellapi.h>
 #else
 #include <cerrno>
+#ifdef __APPLE__
+#include <mach-o/dyld.h>
+#endif
 #include <csignal>
 #include <fcntl.h>
 #include <spawn.h>
@@ -250,6 +253,17 @@ std::vector<std::string> CurrentProcessArguments() {
 }
 
 std::filesystem::path CurrentExecutablePath() {
+#ifdef __APPLE__
+  uint32_t size = 1024;
+  std::vector<char> buffer(size);
+  if (_NSGetExecutablePath(buffer.data(), &size) != 0) {
+    buffer.resize(size);
+    if (_NSGetExecutablePath(buffer.data(), &size) != 0) {
+      return {};
+    }
+  }
+  return std::filesystem::path(buffer.data());
+#else
   std::vector<char> buffer(1024);
   for (;;) {
     const ssize_t length = readlink("/proc/self/exe", buffer.data(), buffer.size());
@@ -261,6 +275,7 @@ std::filesystem::path CurrentExecutablePath() {
     }
     buffer.resize(buffer.size() * 2);
   }
+#endif
 }
 
 static bool IsTypeTwoAppImage(const std::filesystem::path& file) {

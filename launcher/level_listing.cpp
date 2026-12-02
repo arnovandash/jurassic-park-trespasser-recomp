@@ -53,7 +53,7 @@ std::vector<std::string> FileLines(const fs::path& root, const std::function<boo
         std::error_code size_ec, time_ec;
         const uintmax_t size = it->file_size(size_ec);
         const auto time = it->last_write_time(time_ec);
-        lines.push_back(relative + "|" + std::to_string(size_ec ? 0 : size) + "|" + std::to_string(time_ec ? 0 : time.time_since_epoch().count()));
+        lines.push_back(relative + "|" + std::to_string(size_ec ? 0 : size) + "|" + std::to_string(time_ec ? 0LL : static_cast<long long>(time.time_since_epoch().count())));
     }
     if (ec) lines.push_back("unlisted|" + std::to_string(ec.value()));
     std::sort(lines.begin(), lines.end());
@@ -158,7 +158,7 @@ static std::vector<std::string> LinkedLines(const PackageLink& link) {
             std::error_code size_ec, time_ec;
             const uintmax_t size = fs::file_size(path, size_ec);
             const auto time = fs::last_write_time(path, time_ec);
-            lines.push_back(part + "|" + std::to_string(size_ec ? 0 : size) + "|" + std::to_string(time_ec ? 0 : time.time_since_epoch().count()));
+            lines.push_back(part + "|" + std::to_string(size_ec ? 0 : size) + "|" + std::to_string(time_ec ? 0LL : static_cast<long long>(time.time_since_epoch().count())));
         } else if (fs::is_directory(status)) {
             for (const std::string& line : FileLines(path, {})) lines.push_back(part + "/" + line);
         } else {
