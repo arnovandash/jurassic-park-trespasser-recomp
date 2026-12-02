@@ -376,7 +376,7 @@ static void write_rows(uintptr_t bits, long pitch, int width, int rows) {
 static void test_water_identity(void) {
     enum { W = 256, H = 256, PITCH = 512 };
     const uintptr_t source = 0x20000000u, drawn_bits = 0x30000000u, ordinary_source = 0x20100000u, ordinary_bits = 0x30100000u;
-    int drawn_surface, source_surface, other_drawn, other_source;
+    int drawn_surface = 0, source_surface = 0, other_drawn = 0, other_source = 0;
     const fx_water_link_t* link;
     fx_water_reset();
     write_rows(source, PITCH, W, H);
@@ -399,7 +399,7 @@ static void test_water_identity(void) {
     CHECK(fx_water_loaded(&drawn_surface, &source_surface, source, PITCH, W, H, 2) && fx_water_link(&drawn_surface));
     /* two water surfaces, each with its own source */
     {
-        int second_drawn, second_source;
+        int second_drawn = 0, second_source = 0;
         const uintptr_t second = 0x21000000u;
         write_rows(second, 128, 64, 64);
         CHECK(fx_water_loaded(&second_drawn, &second_source, second, 128, 64, 64, 2));
@@ -414,7 +414,7 @@ static void test_water_identity(void) {
 
 /* Surfaces share pages: a neighbour of the water's memory is not water. */
 static void test_water_neighbour(void) {
-    int drawn_surface, source_surface;
+    int drawn_surface = 0, source_surface = 0;
     const uintptr_t page = 0x40000000u, water = page + 0x100, neighbour = page + 0x800;
     fx_water_reset();
     write_rows(water, 64, 32, 8); /* 8 rows of 64 bytes: [page + 0x100, page + 0x300) */

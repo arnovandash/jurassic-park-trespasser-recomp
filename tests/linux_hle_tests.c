@@ -58,7 +58,7 @@ static uint32_t api(const char* dll, const char* name, int argc, ...) {
     return thunk ? call_n(thunk, argc, args) : 0xBAD1BAD1u;
 }
 
-#define K32(name, argc, ...) api("KERNEL32.dll", #name, argc, ##__VA_ARGS__)
+#define K32(name, ...) api("KERNEL32.dll", #name, __VA_ARGS__)
 
 static uint32_t put_string(uint32_t where, const char* text) {
     gp_copy_out(where, text, (uint32_t)strlen(text) + 1);

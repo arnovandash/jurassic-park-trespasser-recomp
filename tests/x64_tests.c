@@ -19,9 +19,15 @@
 
 #ifdef _WIN32
 #define jpt_stricmp _stricmp
+static uint32_t host_page_bytes(void) { return 0x1000u; }
 #else
 #include <strings.h>
+#include <unistd.h>
 #define jpt_stricmp strcasecmp
+static uint32_t host_page_bytes(void) {
+    long p = sysconf(_SC_PAGESIZE);
+    return p > 0x1000 ? (uint32_t)p : 0x1000u;
+}
 #endif
 
 static int file_exists(const char* path) {
@@ -62,17 +68,17 @@ static void test_window(void) {
 }
 
 static void test_conversion(void) {
-    uint32_t va;
+    uint32_t va, hp = host_page_bytes();
     int local = 0;
     unsigned bad;
     uint8_t* p;
     printf("[va] conversion and bounds\n");
-    va = gm_alloc_pages(0x20000000u, 0x3000, "test");
+    va = gm_alloc_pages(0x20000000u, 3 * hp, "test");
     CHECK(va == 0x20000000u);
     p = (uint8_t*)gm_ptr(va, 16);
     CHECK(p == gm_base() + va);
     CHECK(gm_va(p) == va);
-    CHECK(gm_va(p + 0x2FFF) == va + 0x2FFF);
+    CHECK(gm_va(p + 3 * hp - 1) == va + 3 * hp - 1);
     CHECK(gm_va(NULL) == 0);
     bad = gm_bad_va_count();
     CHECK(gm_va(&local) == 0);
@@ -82,21 +88,21 @@ static void test_conversion(void) {
     CHECK(gm_ptr(GM_NULL_GUARD_END, 4) != NULL);
     CHECK(gm_ptr(0xFFFFFFFCu, 4) != NULL);
     CHECK(gm_ptr(0xFFFFFFFDu, 4) == NULL);
-    CHECK(gm_ptr_checked(va, 0x3000, 1) != NULL);
-    CHECK(gm_ptr_checked(va, 0x3001, 0) == NULL);
-    CHECK(gm_ptr_checked(va + 0x3000, 1, 0) == NULL);
+    CHECK(gm_ptr_checked(va, 3 * hp, 1) != NULL);
+    CHECK(gm_ptr_checked(va, 3 * hp + 1, 0) == NULL);
+    CHECK(gm_ptr_checked(va + 3 * hp, 1, 0) == NULL);
     p[0] = 0x5A;
     CHECK(*(uint8_t*)gm_ptr(va, 1) == 0x5A);
-    CHECK(gm_protect(va, 0x1000, GM_PROT_R));
+    CHECK(gm_protect(va, hp, GM_PROT_R));
     CHECK(gm_ptr_checked(va, 4, 0) != NULL);
     CHECK(gm_ptr_checked(va, 4, 1) == NULL);
     CHECK(faults_on_write(p));
-    CHECK(gm_protect(va, 0x1000, GM_PROT_RW));
+    CHECK(gm_protect(va, hp, GM_PROT_RW));
     CHECK(!faults_on_write(p));
-    CHECK(gm_decommit(va + 0x1000, 0x1000));
-    CHECK(faults_on_read(p + 0x1000));
-    CHECK(gm_commit(va + 0x1000, 0x1000, GM_PROT_RW));
-    CHECK(p[0x1000] == 0);
+    CHECK(gm_decommit(va + hp, hp));
+    CHECK(faults_on_read(p + hp));
+    CHECK(gm_commit(va + hp, hp, GM_PROT_RW));
+    CHECK(p[hp] == 0);
     CHECK(gm_contains(p, 16));
     CHECK(!gm_contains(&local, 1));
 }

@@ -16,6 +16,45 @@
 #include "linux_shutdown.h"
 #include "linux_win32_harness.h"
 
+#ifdef __APPLE__
+typedef struct {
+    pthread_mutex_t mu;
+    pthread_cond_t cv;
+    unsigned count, trip, gen;
+} jpt_barrier_t;
+static int jpt_barrier_init(jpt_barrier_t* b, const void* attr, unsigned count) {
+    (void)attr;
+    pthread_mutex_init(&b->mu, NULL);
+    pthread_cond_init(&b->cv, NULL);
+    b->count = 0;
+    b->trip = count;
+    b->gen = 0;
+    return 0;
+}
+static int jpt_barrier_wait(jpt_barrier_t* b) {
+    pthread_mutex_lock(&b->mu);
+    unsigned g = b->gen;
+    if (++b->count >= b->trip) {
+        b->count = 0;
+        b->gen++;
+        pthread_cond_broadcast(&b->cv);
+    } else {
+        while (g == b->gen) pthread_cond_wait(&b->cv, &b->mu);
+    }
+    pthread_mutex_unlock(&b->mu);
+    return 0;
+}
+static int jpt_barrier_destroy(jpt_barrier_t* b) {
+    pthread_cond_destroy(&b->cv);
+    pthread_mutex_destroy(&b->mu);
+    return 0;
+}
+#define pthread_barrier_t jpt_barrier_t
+#define pthread_barrier_init jpt_barrier_init
+#define pthread_barrier_wait jpt_barrier_wait
+#define pthread_barrier_destroy jpt_barrier_destroy
+#endif
+
 enum { MENU_FRAMES = 300, NEW_GAME_X = 310, NEW_GAME_Y = 105, LEVEL_FRAME = 700, STORM_THREADS = 4, STORM_CYCLES = 1000 };
 
 static void test_state_machine(void) {

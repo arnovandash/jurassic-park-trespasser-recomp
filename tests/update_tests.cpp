@@ -752,7 +752,7 @@ void TestPortContract() {
   }
 }
 
-#if !defined(_WIN32)
+#if defined(__linux__)
 // A type 2 AppImage as its runtime begins: an ELF program with 'A' 'I' 2 at offset 8, bytes the kernel ignores when it
 // starts the program, followed by the file system (here a marker).
 std::string AppImageLike(const std::string& marker) {
@@ -843,7 +843,7 @@ int main() {
   TestUrlPolicy();
   TestPaths();
   TestPortContract();
-#if !defined(_WIN32)
+#if defined(__linux__)
   TestAppImageUpdate();
 #endif
   std::printf("%d checks, %d failures\n", g_checks, g_failures);

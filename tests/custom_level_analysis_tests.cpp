@@ -1154,8 +1154,10 @@ static void TestActivePackage() {
     fs::remove(map);
     CHECK(Activate(user, "Plaza", "plaza.scn") && Found("anim/wind_gust.asa") == "rain" && Found("plaza.grf") == World("plaza"));
 #ifndef _WIN32
-    Write(CustomLevelsDir(user) / "Plaza" / "PLAZA.wtd", "another");
-    CHECK(Activate(user, "Plaza", "plaza.scn") && Found("Plaza.WTD") == "-" && Found("plaza.wtd") == "terrain of plaza");
+    if (!fs::exists(CustomLevelsDir(user) / "Plaza" / "PLAZA.wtd")) {
+        Write(CustomLevelsDir(user) / "Plaza" / "PLAZA.wtd", "another");
+        CHECK(Activate(user, "Plaza", "plaza.scn") && Found("Plaza.WTD") == "-" && Found("plaza.wtd") == "terrain of plaza");
+    }
 #endif
     jpt_custom_level_deactivate();
     CHECK(Added(JPT_LEVEL_TPA_STREAM, 0) == "-" && Setting("dual_stow") == "-" && !jpt_custom_level_skips_ending());

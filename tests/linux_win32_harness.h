@@ -82,9 +82,9 @@ HARNESS_FN uint32_t api(const char* dll, const char* name, int argc, ...) {
     return thunk ? call_n(thunk, argc, args) : 0xBAD1BAD1u;
 }
 
-#define U32(name, argc, ...) api("user32.dll", #name, argc, ##__VA_ARGS__)
-#define G32(name, argc, ...) api("gdi32.dll", #name, argc, ##__VA_ARGS__)
-#define DDC(name, argc, ...) api("ddraw.dll", #name, argc, ##__VA_ARGS__)
+#define U32(name, ...) api("user32.dll", #name, __VA_ARGS__)
+#define G32(name, ...) api("gdi32.dll", #name, __VA_ARGS__)
+#define DDC(name, ...) api("ddraw.dll", #name, __VA_ARGS__)
 
 /* A COM method called through the guest object's vtable, the way the guest calls it: this first, then the arguments. */
 HARNESS_FN uint32_t com(uint32_t object, int index, int argc, ...) {

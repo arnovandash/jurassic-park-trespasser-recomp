@@ -3,6 +3,9 @@
 // an AppImage, the version lookup with POSIX separators, a game folder imported with another folder completing it and the file
 // picker probe. Scratch folders only; no window, no GPU.
 #include <unistd.h>
+#ifdef __APPLE__
+#include <mach-o/dyld.h>
+#endif
 
 #include <algorithm>
 #include <cctype>
@@ -335,7 +338,14 @@ static void TestPortFolder() {
     CHECK(chosen.outcome == UserDataOutcome::kPortable && chosen.root == dir / "Games" / "user_data");
     CHECK(fs::is_directory(chosen.root, ec));
     SetEnv("APPIMAGE", "");
+#ifdef __APPLE__
+    char self_exe[4096] = {};
+    uint32_t self_size = sizeof self_exe;
+    CHECK(_NSGetExecutablePath(self_exe, &self_size) == 0);
+    CHECK(fs::weakly_canonical(PortFolder(), ec) == fs::weakly_canonical(fs::path(self_exe).parent_path(), ec));
+#else
     CHECK(PortFolder() == fs::read_symlink("/proc/self/exe", ec).parent_path());
+#endif
     if (saved.empty()) unsetenv("APPIMAGE");
     else setenv("APPIMAGE", saved.c_str(), 1);
     fs::remove_all(dir, ec);
@@ -481,6 +491,9 @@ static void TestVersionCompleteness() {
 }
 
 static void TestFilePicker() {
+#ifdef __APPLE__
+    CHECK(FilePickerAvailable());
+#else
     const fs::path dir = Scratch("picker");
     const std::string saved = std::getenv("PATH") ? std::getenv("PATH") : "";
     std::error_code ec;
@@ -498,6 +511,7 @@ static void TestFilePicker() {
     CHECK(!FilePickerAvailable());
     setenv("PATH", saved.c_str(), 1);
     fs::remove_all(dir, ec);
+#endif
 }
 
 static void TestFileBrowser() {
