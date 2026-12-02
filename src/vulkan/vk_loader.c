@@ -56,7 +56,13 @@ int jpt_vk_loader_open(jpt_vk_loader_t* l, int use_sdl_video, char* err, size_t 
     memset(l, 0, sizeof *l);
 
     if (use_sdl_video) {
-        if (!SDL_Vulkan_LoadLibrary(NULL)) {
+        int ok = SDL_Vulkan_LoadLibrary(NULL);
+#ifdef __APPLE__
+        if (!ok) ok = SDL_Vulkan_LoadLibrary("/opt/homebrew/lib/libvulkan.1.dylib");
+        if (!ok) ok = SDL_Vulkan_LoadLibrary("/usr/local/lib/libvulkan.1.dylib");
+        if (!ok) ok = SDL_Vulkan_LoadLibrary("/opt/homebrew/lib/libMoltenVK.dylib");
+#endif
+        if (!ok) {
             snprintf(err, err_cap, "SDL_Vulkan_LoadLibrary failed: %s", SDL_GetError());
             return 0;
         }
@@ -73,6 +79,11 @@ int jpt_vk_loader_open(jpt_vk_loader_t* l, int use_sdl_video, char* err, size_t 
         SDL_SharedObject* obj = NULL;
 #ifdef _WIN32
         obj = SDL_LoadObject("vulkan-1.dll");
+#elif defined(__APPLE__)
+        obj = SDL_LoadObject("libvulkan.1.dylib");
+        if (!obj) obj = SDL_LoadObject("libvulkan.dylib");
+        if (!obj) obj = SDL_LoadObject("/opt/homebrew/lib/libvulkan.1.dylib");
+        if (!obj) obj = SDL_LoadObject("libMoltenVK.dylib");
 #else
         obj = SDL_LoadObject("libvulkan.so.1");
         if (!obj) obj = SDL_LoadObject("libvulkan.so");

@@ -334,6 +334,12 @@ static VkResult create_instance(jpt_vk_context_t* ctx, int windowed, int want_va
     memset(&ci, 0, sizeof ci);
     ci.sType = VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO;
     ci.pApplicationInfo = &app;
+#ifdef VK_KHR_PORTABILITY_ENUMERATION_EXTENSION_NAME
+    if (avail_exts && has_instance_ext(avail_exts, ext_count, VK_KHR_PORTABILITY_ENUMERATION_EXTENSION_NAME) && req_ext_count < 32) {
+        req_exts[req_ext_count++] = VK_KHR_PORTABILITY_ENUMERATION_EXTENSION_NAME;
+        ci.flags |= VK_INSTANCE_CREATE_ENUMERATE_PORTABILITY_BIT_KHR;
+    }
+#endif
     ci.enabledExtensionCount = req_ext_count;
     ci.ppEnabledExtensionNames = req_ext_count ? req_exts : NULL;
     ci.enabledLayerCount = req_layer_count;
@@ -595,8 +601,10 @@ int jpt_vk_context_init(jpt_vk_context_t* ctx, const jpt_vk_context_desc_t* desc
         float prio = 1.0f;
         VkDeviceQueueCreateInfo qci[2];
         uint32_t qci_count = 1;
-        const char* dev_exts[2];
+        const char* dev_exts[4];
         uint32_t dev_ext_count = 0;
+        uint32_t pd_ext_count = 0;
+        VkExtensionProperties* pd_exts = NULL;
         VkDeviceCreateInfo dci;
         VkPhysicalDeviceDescriptorIndexingFeatures indexing;
         const int bindless = desc->want_bindless && bindless_supported(ctx, ctx->instance_api, &indexing);
@@ -616,6 +624,14 @@ int jpt_vk_context_init(jpt_vk_context_t* ctx, const jpt_vk_context_desc_t* desc
         }
 
         if (!ctx->headless) dev_exts[dev_ext_count++] = VK_KHR_SWAPCHAIN_EXTENSION_NAME;
+        if (ctx->vk.vkEnumerateDeviceExtensionProperties &&
+            ctx->vk.vkEnumerateDeviceExtensionProperties(ctx->physical_device, NULL, &pd_ext_count, NULL) == VK_SUCCESS && pd_ext_count > 0) {
+            pd_exts = (VkExtensionProperties*)calloc(pd_ext_count, sizeof *pd_exts);
+            if (pd_exts && ctx->vk.vkEnumerateDeviceExtensionProperties(ctx->physical_device, NULL, &pd_ext_count, pd_exts) == VK_SUCCESS) {
+                if (has_device_ext(pd_exts, pd_ext_count, "VK_KHR_portability_subset"))
+                    dev_exts[dev_ext_count++] = "VK_KHR_portability_subset";
+            }
+        }
 
         memset(&ctx->enabled_features, 0, sizeof ctx->enabled_features);
         if (ctx->gpu.has_anisotropy) ctx->enabled_features.samplerAnisotropy = VK_TRUE;
@@ -633,6 +649,7 @@ int jpt_vk_context_init(jpt_vk_context_t* ctx, const jpt_vk_context_desc_t* desc
         if (bindless) dci.pNext = &indexing;
 
         vr = ctx->vk.vkCreateDevice(ctx->physical_device, &dci, NULL, &ctx->device);
+        free(pd_exts);
         if (vr != VK_SUCCESS) {
             set_error(ctx, "vkCreateDevice on '%s' failed: %s (%d)", ctx->gpu.label, jpt_vk_result_str(vr), (int)vr);
             jpt_vk_context_shutdown(ctx);
