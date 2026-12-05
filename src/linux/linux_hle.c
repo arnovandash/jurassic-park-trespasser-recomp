@@ -1,5 +1,7 @@
 #include "l10n.h"
 #include "linux_hle.h"
+#include "linux_d3d.h"
+#include "menu_audio_policy.h"
 #include "missing_textures.h"
 #include "jpt_content_exclusion.h"
 #include "jpt_custom_level.h"
@@ -167,7 +169,7 @@ static const char* cstr(uint32_t va) { return va ? gp_string(va, 1024) : NULL; }
 
 /* ---- time, sleep, errors ---- */
 
-static uint64_t k_GetTickCount(const uint32_t* a, void* u) { (void)a; (void)u; return jpt_time_ms(); }
+static uint64_t k_GetTickCount(const uint32_t* a, void* u) { (void)a; (void)u; return lx_d3d_upload_tick(jpt_time_ms()); }
 static uint64_t k_GetLastError(const uint32_t* a, void* u) { (void)a; (void)u; return t_last_error; }
 
 static uint64_t k_Sleep(const uint32_t* a, void* u) {
@@ -803,6 +805,19 @@ static uint32_t open_memory(const char* name, uint8_t* bytes, size_t size) {
     return INVALID_HANDLE;
 }
 
+/* The menus read <Installed Directory>\menu.tpa, which is the saves drive here: the game's own data file answers for it. */
+static int resolve_menu_audio(const char* name, char* host, size_t cap, int* overlaid) {
+    static int logged;
+    char data[JPT_PATH_MAX];
+    if (!menu_audio_source(name, "D:\\", "C:", data, sizeof data)) return 0;
+    if (!resolve_read(data, host, cap, overlaid)) {
+        if (!logged) logged = 1, lx_log("menu-audio", "%s is missing: the menus stay silent", data);
+        return 0;
+    }
+    if (!logged) logged = 1, lx_log("menu-audio", "original selection sound restored: menu.tpa served from %s", host);
+    return 1;
+}
+
 static uint64_t k_CreateFileA(const uint32_t* a, void* u) {
     const char* name = cstr(a[0]);
     uint32_t access = a[1], disposition = a[4];
@@ -816,7 +831,7 @@ static uint64_t k_CreateFileA(const uint32_t* a, void* u) {
         size_t size = 0;
         uint8_t* set = jpt_custom_level_active() ? jpt_level_world_take_set(name, &size) : NULL;
         if (set) return open_memory(name, set, size);
-        if (!resolve_read(name, host, sizeof host, &overlaid)) {
+        if (!resolve_read(name, host, sizeof host, &overlaid) && !resolve_menu_audio(name, host, sizeof host, &overlaid)) {
             uint8_t* picture = NULL;
             missing_texture_attempt(name, &picture, &size);
             return picture ? open_memory(name, picture, size) : INVALID_HANDLE;
@@ -1315,11 +1330,19 @@ const hle_entry_t* hle_find(const char* dll, const char* name) {
 
 static void stream_log(const char* line) { lx_log("Linux STREAM", "%s", line); }
 
+static char s_guest_arguments[260];
+
+void hle_set_guest_arguments(const char* arguments) {
+    snprintf(s_guest_arguments, sizeof s_guest_arguments, "%s", arguments ? arguments : "");
+}
+
 void hle_init(jpt_vpath_t* vpath, uint32_t image_base, const char* exe_guest_path) {
+    char command_line[sizeof s_guest_arguments + 32];
     s_vpath = vpath;
     s_image_base = image_base;
     s_run++;
-    hle_msvcrt_init("C:\\trespass.exe");
+    snprintf(command_line, sizeof command_line, "C:\\trespass.exe%s%s", s_guest_arguments[0] ? " " : "", s_guest_arguments);
+    hle_msvcrt_init(command_line);
     lx_screen_reset();
     hle_user32_init();
     hle_gdi32_init();
@@ -1396,13 +1419,13 @@ unsigned hle_stubbed_count(void) { return s_stubbed; }
 
 static uint64_t diagnostic_stub(const uint32_t* args, void* user) {
     (void)args;
-    lx_log("hle", "Linux HLE diagnostic stub returned 0: %s (guest EIP 0x%08X)", (const char*)user, lx_guest_eip());
+    lx_log("hle", "HLE diagnostic stub returned 0: %s (guest EIP 0x%08X)", (const char*)user, lx_guest_eip());
     return 0;
 }
 
 static uint64_t missing_import(const uint32_t* args, void* user) {
     (void)args;
-    lx_log("hle", "Linux HLE missing: %s (guest EIP 0x%08X)", (const char*)user, lx_guest_eip());
+    lx_log("hle", "HLE missing: %s (guest EIP 0x%08X)", (const char*)user, lx_guest_eip());
     if (s_exit_handler) s_exit_handler(HLE_EXIT_MISSING);
     else exit(HLE_EXIT_MISSING);
     return 0;

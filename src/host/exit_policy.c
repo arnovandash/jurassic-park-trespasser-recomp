@@ -10,6 +10,7 @@
 #include "gamepad.h"
 #include "audio/audio_host.h"
 #include "platform.h"
+#include "jpt_exit_policy.h"
 
 #include <stdio.h>
 #include <string.h>
@@ -34,17 +35,14 @@ static const char* quit_route(void) {
 }
 
 int host_exit_code_for_guest_return(int code) {
-    if (code == 1) {
+    if (code == 1)
         host_log("exit", "WinMain returned 1, the game's success value: normal exit (quit through %s)", quit_route());
-        return 0;
-    }
-    if (code == 0) {
+    else if (code == 0)
         host_log("exit", "WinMain returned 0: the game did not finish starting up, or start-up was cancelled "
                  "(see the lines above)");
-        return HOST_EXIT_GAME_FAILED;
-    }
-    host_log("exit", "WinMain returned %d, which the game never uses", code);
-    return HOST_EXIT_GUEST_ERROR;
+    else
+        host_log("exit", "WinMain returned %d, which the game never uses", code);
+    return jpt_exit_code_for_guest_exit(code, 1);
 }
 
 void shim_CreateThread(void) {

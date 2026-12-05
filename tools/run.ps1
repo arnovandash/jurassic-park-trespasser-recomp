@@ -2,7 +2,7 @@
 .SYNOPSIS
   Starts the game from the current build: the launcher first, then the game. Builds nothing.
 .DESCRIPTION
-  Runs build\cmake\msvc-x86\trespasser_recomp.exe (RelWithDebInfo, the development configuration of tools\build.ps1) from the
+  Runs build\cmake\clangcl-x64\bin\trespasser_recomp.exe (RelWithDebInfo, the development configuration of tools\build.ps1) from the
   repository root. It does not lift, configure, compile or clean, and it never starts a build: when the executable is
   missing it says so. The executable numbers its own log, build\logs\trespasser_recomp_NNN.log. Saves, settings, downloads
   and mods are kept in build\user_data, as with tools\build.ps1 -Run.
@@ -21,7 +21,7 @@ param(
 
 $ErrorActionPreference = 'Stop'
 $root = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
-$exe = Join-Path $root 'build\cmake\msvc-x86\trespasser_recomp.exe'
+$exe = Join-Path $root 'build\cmake\clangcl-x64\bin\trespasser_recomp.exe'
 
 if (-not (Test-Path -LiteralPath $exe)) {
     Write-Host 'error: trespasser_recomp.exe has not been built yet.' -ForegroundColor Red

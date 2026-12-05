@@ -33,26 +33,15 @@ if(NOT MSVC)
   message(FATAL_ERROR "pcrecomp's native32 runtime is MSVC x86 inline assembly: build with cl (see tools/build.ps1)")
 endif()
 
-# x64 (tools/build.ps1 -Arch x64): only the 64-bit host groundwork, which cannot run the game yet
-# (docs/X64_MIGRATION.md). The playable host below stays 32-bit.
+# x64 (tools/build.ps1 -Arch x64): the native Windows AMD64 host, the same 64-bit host as Linux (docs/X64_MIGRATION.md).
+# The Windows x86 host below (native32) stays the default.
 if(CMAKE_SIZEOF_VOID_P EQUAL 8)
-  set(PCRECOMP "${CMAKE_SOURCE_DIR}/external/pcrecomp" CACHE PATH "pcrecomp checkout (tools/fetch_pcrecomp.py)")
-  add_library(host64 STATIC src/host64/guest_memory.c src/host64/guest_ptr.c src/host64/guest_thunks.c src/host64/host_os_win.c)
-  target_include_directories(host64 PUBLIC src/host64 ${PCRECOMP}/runtime/win32hle)
-  target_compile_options(host64 PRIVATE /W3)
-  target_compile_definitions(host64 PRIVATE _CRT_SECURE_NO_WARNINGS)
-  add_executable(trespasser_x64_probe src/host64/probe_main.c)
-  target_link_libraries(trespasser_x64_probe PRIVATE host64)
-  target_compile_options(trespasser_x64_probe PRIVATE /W3)
-  target_compile_definitions(trespasser_x64_probe PRIVATE _CRT_SECURE_NO_WARNINGS
-    TRESPASSER_DEFAULT_GAME_DIR="${CMAKE_SOURCE_DIR}/game")
-  add_executable(x64_tests EXCLUDE_FROM_ALL tests/x64_tests.c)
-  target_link_libraries(x64_tests PRIVATE host64)
-  target_include_directories(x64_tests PRIVATE tests)
-  target_compile_options(x64_tests PRIVATE /W3)
-  target_compile_definitions(x64_tests PRIVATE _CRT_SECURE_NO_WARNINGS)
+  include(cmake/JptLinux.cmake)
   return()
 endif()
+# Shared sources choose the native32 host's guest interfaces by this, not by _WIN32: the Windows AMD64 host takes the
+# 64-bit host's (src/linux).
+add_compile_definitions(JPT_NATIVE32=1)
 if(NOT CMAKE_SIZEOF_VOID_P EQUAL 4)
   message(FATAL_ERROR "the playable host must be a 32-bit process: use the amd64_x86 toolchain or -A Win32 (see docs/BUILD.md)")
 endif()
@@ -138,6 +127,7 @@ set(HOST_SOURCES
   src/host/frame_pacing.c
   src/host/guest_overrides.c
   src/host/override_registry.c
+  src/host/guest_kernels.c
   src/host/water_kernels.c
   src/host/occlusion_kernel.c
   src/host/polygon_submit.c
@@ -217,6 +207,8 @@ set(HOST_SOURCES
   src/host/texhw_guest.c
   src/host/terrain_quality.c
   src/host/cpu_polygons.c
+  src/host/gpu_polygons.c
+  src/host/planar_gradient.c
   src/host/texture_gpu_policy.c
   src/host/diagnostics.c
   src/host/crash_dump.c

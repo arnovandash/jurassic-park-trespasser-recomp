@@ -1,4 +1,5 @@
 #include "linux_vulkan.h"
+#include "host_os.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -10,15 +11,27 @@
 #include "jpt_level_session.h"
 #include "jpt_present_policy.h"
 #include "linux_d3d.h"
+#include "linux_display.h"
 #include "linux_log.h"
+#include "linux_video_subtitles.h"
+#include "video_hd_platform.h"
 #include "frame_metrics.h"
 #include "frame_pacing.h"
 #include "render_queue_metrics.h"
 #include "perf_sections.h"
 #include "jpt_perf_policy.h"
 #include "resource_workers.h"
+#include "texture_gpu_policy.h"
 #include "vk_context.h"
 #include "vk_renderer.h"
+
+/* Windows AMD64 presents with Direct3D 11 as the x86 host does (linux_d3d11.c); Linux has Vulkan and Software. */
+#ifdef JPT_LX_D3D11
+#include "linux_d3d11.h"
+#define D3D11_BUILT 1
+#else
+#define D3D11_BUILT 0
+#endif
 
 typedef struct {
     int configured;
@@ -31,20 +44,28 @@ typedef struct {
     jpt_renderer_decision_t decision;
     char notice[512];
     int active;
+    int d3d11; /* the active GPU presenter is Direct3D 11, not Vulkan */
 
     jpt_vk_renderer_t* renderer;
     int scene_begun;
     unsigned generation;
     uint32_t win_w, win_h;
     uint32_t rt_w, rt_h;
+    uint32_t legacy_w, legacy_h;
+    unsigned long long frames;
     int fullscreen;
     uint8_t* frame_rgba;
     size_t frame_rgba_cap;
+    uint8_t* subtitle_rgba;
+    size_t subtitle_cap;
     jpt_rq_stats_t rq_fed;
     struct SDL_Window* window;
 } lx_vk_state_t;
 
 static lx_vk_state_t g_vk;
+static uint16_t s_gamma[768];
+static int s_gamma_set;
+static const jpt_vk_renderer_t* s_gamma_renderer;
 
 static double lx_display_refresh_hz(void) {
     const SDL_DisplayMode* mode;
@@ -96,6 +117,7 @@ void lx_vk_configure(const jpt_config_t* cfg, const char* cache_dir) {
         memset(&request, 0, sizeof request);
         request.requested = g_vk.cfg.performance_optimizations;
         request.renderer = g_vk.cfg.renderer;
+        request.is_windows = HOS_IS_WINDOWS;
         request.force_threaded = g_vk.cfg.force_threaded;
         request.force_frame_queue = g_vk.cfg.force_frame_queue;
         request.force_low_latency = g_vk.cfg.force_low_latency;
@@ -132,10 +154,21 @@ void lx_vk_configure(const jpt_config_t* cfg, const char* cache_dir) {
         g_vk.cache_path[0] = 0;
 
     memset(&probe, 0, sizeof probe);
-    int vk_ok = (req == JPT_RENDERER_SOFTWARE) ? 0 : jpt_vk_probe_headless(gpu_req, &probe);
-    jpt_renderer_resolve_policy(req, 0 /* Linux */, 0 /* D3D11 */, vk_ok, probe.summary, &g_vk.decision);
-    g_vk.active = (g_vk.decision.chosen == JPT_RENDERER_VULKAN) ? 1 : 0;
+    /* As on the x86 host, Vulkan is probed on Windows only when it was asked for. */
+    const int d3d11_built = HOS_IS_WINDOWS && D3D11_BUILT;
+    int vk_ok = (req == JPT_RENDERER_SOFTWARE || (d3d11_built && req != JPT_RENDERER_VULKAN))
+                    ? 0
+                    : jpt_vk_probe_headless(gpu_req, &probe);
+    jpt_renderer_resolve_policy(req, HOS_IS_WINDOWS, d3d11_built, vk_ok, probe.summary, &g_vk.decision);
+    g_vk.d3d11 = g_vk.decision.chosen == JPT_RENDERER_D3D11;
+    g_vk.active = g_vk.d3d11 || g_vk.decision.chosen == JPT_RENDERER_VULKAN;
     g_vk.configured = 1;
+#ifdef JPT_LX_D3D11
+    if (g_vk.d3d11) {
+        lx_d3d11_configure(&g_vk.cfg, &g_vk.perf, cache_dir);
+        lx_d3d_set_gpu(lx_d3d11_gpu());
+    } else
+#endif
     lx_d3d_set_gpu(g_vk.active ? &k_gpu_ops : NULL);
     if (g_vk.active && g_vk.perf.workers && !rw_pool()) {
         if (rw_start(0))
@@ -159,24 +192,26 @@ const char* lx_vk_graphics_notice(void) { return g_vk.notice; }
 
 int lx_vk_active(void) { return g_vk.active; }
 
+int lx_vk_uses_vulkan(void) { return g_vk.active && !g_vk.d3d11; }
+
 const jpt_renderer_decision_t* lx_vk_decision(void) { return &g_vk.decision; }
 
 static jpt_size_t render_box(uint32_t width, uint32_t height) {
-    jpt_size_t box = jpt_render_box(g_vk.cfg.render_preset, g_vk.cfg.aspect, (int)width, (int)height);
-    if (g_vk.cfg.render_preset < 0 && g_vk.cfg.render_w > 0 && g_vk.cfg.render_h > 0) {
-        box.width = g_vk.cfg.render_w;
-        box.height = g_vk.cfg.render_h;
-    }
-    return box;
+    return lx_display_box(&g_vk.cfg, (int)width, (int)height);
 }
 
 void lx_vk_window_failed(const char* why) {
+    const char* name = g_vk.d3d11 ? "Direct3D 11" : "Vulkan";
+#ifdef JPT_LX_D3D11
+    if (g_vk.d3d11) lx_d3d11_window_failed();
+#endif
     g_vk.active = 0;
+    g_vk.d3d11 = 0;
     lx_d3d_set_gpu(NULL);
     g_vk.decision.chosen = JPT_RENDERER_SOFTWARE;
     g_vk.decision.fallback = 1;
-    snprintf(g_vk.decision.reason, sizeof g_vk.decision.reason, "Vulkan window init failed: %s", why);
-    snprintf(g_vk.notice, sizeof g_vk.notice, "Vulkan could not start: %s. The game runs with the Software renderer.", why);
+    snprintf(g_vk.decision.reason, sizeof g_vk.decision.reason, "%s window init failed: %s", name, why);
+    snprintf(g_vk.notice, sizeof g_vk.notice, "%s could not start: %s. The game runs with the Software renderer.", name, why);
 }
 
 int lx_vk_attach_window(struct SDL_Window* window, uint32_t width, uint32_t height, int fullscreen) {
@@ -184,6 +219,18 @@ int lx_vk_attach_window(struct SDL_Window* window, uint32_t width, uint32_t heig
     char err[256] = { 0 };
 
     if (!g_vk.active || !window) return 0;
+#ifdef JPT_LX_D3D11
+    if (g_vk.d3d11) {
+        g_vk.window = window;
+        g_vk.win_w = width;
+        g_vk.win_h = height;
+        g_vk.fullscreen = fullscreen ? 1 : 0;
+        if (lx_d3d11_attach(window, width, height, err, sizeof err)) return 1;
+        lx_log("d3d11", "Direct3D 11 window initialization failed (%s); falling back to Software", err);
+        lx_vk_window_failed(err);
+        return 0;
+    }
+#endif
     if (g_vk.renderer) jpt_vk_renderer_destroy(g_vk.renderer);
     g_vk.generation++;
     g_vk.scene_begun = 0;
@@ -226,7 +273,8 @@ int lx_vk_attach_window(struct SDL_Window* window, uint32_t width, uint32_t heig
         jpt_vk_renderer_queue_stats(g_vk.renderer, &g_vk.rq_fed);
         fm_set_render_thread(threaded && g_vk.rq_fed.fallback == JPT_RQ_FALLBACK_NONE);
         lx_log("vulkan", "threaded rendering: %s; one frame queued for the render thread at most (two frame slots)",
-               threaded ? jpt_rq_fallback_name(g_vk.rq_fed.fallback) : "could not start");
+               threaded ? (g_vk.rq_fed.fallback == JPT_RQ_FALLBACK_NONE ? "render thread running" : jpt_rq_fallback_name(g_vk.rq_fed.fallback))
+                        : "could not start");
     }
     g_vk.rt_w = desc.cfg.internal_w;
     g_vk.rt_h = desc.cfg.internal_h;
@@ -242,6 +290,9 @@ void lx_vk_on_resize(uint32_t width, uint32_t height) {
         g_vk.win_w = width;
         g_vk.win_h = height;
     }
+#ifdef JPT_LX_D3D11
+    if (g_vk.d3d11) lx_d3d11_on_resize(width, height);
+#endif
     if (g_vk.renderer) jpt_vk_renderer_on_resize(g_vk.renderer, width, height);
 }
 
@@ -349,7 +400,7 @@ static void close_frame(int scene) {
         lx_log("geometry", "Vulkan uploaded mesh %08X, world %u (cached across frames)", packet->mesh, world);
     }
     ok = jpt_vk_renderer_end_and_present(g_vk.renderer);
-    if (ok && !queued) fm_note_present((double)(perf_section_begin() - start) / 1e6);
+    if (ok && !queued) fm_note_present(perf_section_ms(start, perf_section_begin()));
     if (queued) {
         jpt_rq_stats_t now;
         jpt_vk_renderer_poll(g_vk.renderer);
@@ -359,49 +410,197 @@ static void close_frame(int scene) {
     }
     feed_frame_metrics();
     g_vk.scene_begun = 0;
+    g_vk.frames++;
     if (ok) frame_pacing_end_frame(g_vk.perf.low_latency ? latency_wait : NULL);
+}
+
+void lx_vk_set_gamma_ramp(const uint16_t* ramp) {
+    memcpy(s_gamma, ramp, sizeof s_gamma);
+    s_gamma_set = 1;
+    s_gamma_renderer = NULL;
+}
+
+static void apply_gamma(void) {
+#ifdef JPT_LX_D3D11
+    if (g_vk.d3d11) {
+        if (s_gamma_set) lx_d3d11_set_gamma(s_gamma);
+        return;
+    }
+#endif
+    if (s_gamma_set && g_vk.renderer && s_gamma_renderer != g_vk.renderer) {
+        jpt_vk_renderer_set_gamma_ramp(g_vk.renderer, s_gamma, s_gamma + 256, s_gamma + 512);
+        s_gamma_renderer = g_vk.renderer;
+    }
+}
+
+lx_view_t lx_vk_view(int w, int h, int scene) {
+#ifdef JPT_LX_D3D11
+    if (g_vk.d3d11) return lx_d3d11_view(w, h, scene);
+#endif
+    (void)scene;
+    return lx_present_view((int)g_vk.win_w, (int)g_vk.win_h, w, h, g_vk.cfg.stretch);
+}
+
+static void view_rect(int w, int h, float rect[4]) {
+    const lx_view_t view = lx_present_view((int)g_vk.win_w, (int)g_vk.win_h, w, h, g_vk.cfg.stretch);
+    rect[0] = (float)view.x / (float)g_vk.win_w;
+    rect[1] = (float)view.y / (float)g_vk.win_h;
+    rect[2] = (float)(view.x + view.w) / (float)g_vk.win_w;
+    rect[3] = (float)(view.y + view.h) / (float)g_vk.win_h;
+}
+
+static void submit_overlay(const uint8_t* overlay, int overlay_w, int overlay_h, int w, int h) {
+    float rect[4];
+    jpt_vk_layer_opts_t opts = { 1, 2, 0, 0, NULL };
+    if (!overlay || overlay_w <= 0 || overlay_h <= 0 || !g_vk.win_w || !g_vk.win_h) {
+        jpt_vk_renderer_clear_layer(g_vk.renderer, JPT_LAYER_HOST_OVERLAYS);
+        return;
+    }
+    view_rect(w, h, rect);
+    opts.norm_rect = rect;
+    jpt_vk_renderer_submit_layer_ex(g_vk.renderer, JPT_LAYER_HOST_OVERLAYS, overlay, (uint32_t)overlay_w, (uint32_t)overlay_h, &opts);
 }
 
 /* The picture in its own shape inside the whole window (as the SDL renderer shows it), whatever shape the 3D target has. */
 void lx_vk_present_frame(const lx_frame_t* frame) {
     static const uint8_t black[4] = { 0, 0, 0, 255 };
     jpt_vk_layer_opts_t opts = { 1, 0, 0, 0, NULL };
-    lx_view_t view;
     float rect[4];
+    apply_gamma();
+#ifdef JPT_LX_D3D11
+    if (g_vk.d3d11) {
+        lx_d3d11_present_frame(frame);
+        return;
+    }
+#endif
     if (!frame || !frame->pixels || frame->width <= 0 || frame->height <= 0 || !open_frame()) return;
     jpt_vk_renderer_set_present_options(g_vk.renderer, g_vk.cfg.vsync, g_vk.fullscreen, 1);
     jpt_vk_renderer_set_ao_params(g_vk.renderer, JPT_AO_OFF, 0.0f, 0);
-    jpt_vk_renderer_clear_layer(g_vk.renderer, JPT_LAYER_HOST_OVERLAYS);
+    submit_overlay(frame->overlay, frame->overlay_w, frame->overlay_h, frame->width, frame->height);
+    jpt_vk_renderer_clear_layer(g_vk.renderer, JPT_LAYER_VIDEO_SUBTITLES);
     convert_lx_frame_rgba(frame);
     if (g_vk.frame_rgba) {
-        view = lx_present_view((int)g_vk.win_w, (int)g_vk.win_h, frame->width, frame->height, g_vk.cfg.stretch);
-        rect[0] = (float)view.x / (float)g_vk.win_w;
-        rect[1] = (float)view.y / (float)g_vk.win_h;
-        rect[2] = (float)(view.x + view.w) / (float)g_vk.win_w;
-        rect[3] = (float)(view.y + view.h) / (float)g_vk.win_h;
+        view_rect(frame->width, frame->height, rect);
         jpt_vk_renderer_submit_layer_ex(g_vk.renderer, JPT_LAYER_VIDEO, black, 1, 1, &opts);
         opts.norm_rect = rect;
+        opts.apply_gamma = 1;
         jpt_vk_renderer_submit_layer_ex(g_vk.renderer, JPT_LAYER_FRONTEND_HD, g_vk.frame_rgba, (uint32_t)frame->width,
                                         (uint32_t)frame->height, &opts);
     }
     close_frame(0);
 }
 
+int lx_vk_video_output(int* width, int* height) {
+#ifdef JPT_LX_D3D11
+    if (g_vk.d3d11) {
+        lx_d3d11_window_size(width, height);
+        return *width > 0 && *height > 0;
+    }
+#endif
+    *width = (int)g_vk.win_w, *height = (int)g_vk.win_h;
+    return g_vk.renderer && *width > 0 && *height > 0;
+}
+
+static void submit_subtitle(const uint32_t* bgra, int x, int y, int w, int h) {
+    const size_t pixels = bgra && w > 0 && h > 0 ? (size_t)w * (size_t)h : 0;
+    jpt_vk_layer_opts_t opts = { 1, 2, 0, 0, NULL };
+    float rect[4];
+    if (!pixels || !g_vk.win_w || !g_vk.win_h) {
+        jpt_vk_renderer_clear_layer(g_vk.renderer, JPT_LAYER_VIDEO_SUBTITLES);
+        return;
+    }
+    if (g_vk.subtitle_cap < pixels * 4u) {
+        uint8_t* grown = (uint8_t*)realloc(g_vk.subtitle_rgba, pixels * 4u);
+        if (!grown) return;
+        g_vk.subtitle_rgba = grown;
+        g_vk.subtitle_cap = pixels * 4u;
+    }
+    jpt_bgra_to_rgba_premul(bgra, g_vk.subtitle_rgba, pixels);
+    rect[0] = (float)x / (float)g_vk.win_w;
+    rect[1] = (float)y / (float)g_vk.win_h;
+    rect[2] = (float)(x + w) / (float)g_vk.win_w;
+    rect[3] = (float)(y + h) / (float)g_vk.win_h;
+    opts.norm_rect = rect;
+    jpt_vk_renderer_submit_layer_ex(g_vk.renderer, JPT_LAYER_VIDEO_SUBTITLES, g_vk.subtitle_rgba, (uint32_t)w, (uint32_t)h, &opts);
+}
+
+/* video_hd.c's passes (the Direct3D 11 ones, on the GPU) over the whole window, as the Windows Vulkan host presents them
+ * (vk_win_renderer.c vk_win_present_video_frame, video_hd.c show_frame_vulkan_gpu). */
+int lx_vk_present_video(const vh_frame_t* f, const vl_layout_t* layout, const lx_vsub_image_t* subtitle) {
+    static const uint8_t black[4] = { 0, 0, 0, 255 };
+    jpt_vk_layer_opts_t opts = { 1, 0, 0, 0, NULL };
+    jpt_vk_video_frame_t v;
+    int ok = 1;
+#ifdef JPT_LX_D3D11
+    if (g_vk.d3d11) return lx_d3d11_present_video(f, layout, subtitle);
+#endif
+    if (f && !layout) return 0;
+    apply_gamma();
+    if (!open_frame()) return 0;
+    jpt_vk_renderer_set_present_options(g_vk.renderer, g_vk.cfg.vsync, g_vk.fullscreen, 1);
+    jpt_vk_renderer_set_ao_params(g_vk.renderer, JPT_AO_OFF, 0.0f, 0);
+    jpt_vk_renderer_clear(g_vk.renderer, 1, 0xFF000000u, 0, 0.0f, 0, 0);
+    jpt_vk_renderer_clear_layer(g_vk.renderer, JPT_LAYER_FRONTEND_HD);
+    jpt_vk_renderer_clear_layer(g_vk.renderer, JPT_LAYER_HOST_OVERLAYS);
+    if (f) {
+        const vl_stages_t stages = vl_video_stages(&f->policy, layout, f->stray_line);
+        memset(&v, 0, sizeof v);
+        v.rows = f->rows;
+        v.stride = f->stride;
+        v.palette_map = f->palette_map;
+        v.palette_changed = f->palette_changed;
+        v.gamma = s_gamma_set ? s_gamma : NULL;
+        v.smooth = stages.smooth;
+        v.deblock = stages.deblock;
+        v.params.width = f->width;
+        v.params.stored_rows = f->policy.stored_rows;
+        v.params.shown_rows = f->policy.shown_rows;
+        v.params.rebuild = f->policy.rows == VL_ROWS_REBUILD;
+        v.params.parity = f->policy.parity;
+        v.params.has_palette_map = f->palette_map != NULL;
+        v.params.rgb565 = f->rgb565 != 0;
+        v.params.video_x = layout->video.x;
+        v.params.video_y = layout->video.y;
+        v.params.video_w = layout->video.w;
+        v.params.video_h = layout->video.h;
+        v.params.out_w = (int)g_vk.win_w;
+        v.params.out_h = (int)g_vk.win_h;
+        v.params.side = layout->side;
+        v.params.glow = stages.glow;
+        v.params.progressive = f->policy.rows == VL_ROWS_PROGRESSIVE;
+        v.params.stray_line = stages.stray;
+        jpt_vk_renderer_clear_layer(g_vk.renderer, JPT_LAYER_VIDEO);
+        ok = jpt_vk_renderer_video_draw(g_vk.renderer, &v);
+    } else {
+        jpt_vk_renderer_submit_layer_ex(g_vk.renderer, JPT_LAYER_VIDEO, black, 1, 1, &opts);
+    }
+    if (ok && subtitle) submit_subtitle(subtitle->pixels, subtitle->x, subtitle->y, subtitle->w, subtitle->h);
+    else submit_subtitle(NULL, 0, 0, 0, 0);
+    close_frame(0);
+    return ok;
+}
+
 void lx_vk_present_scene(const lx_scene_frame_t* frame) {
-    const jpt_vk_layer_opts_t opts = { 1, 2, 0, 0, NULL };
+    apply_gamma();
+#ifdef JPT_LX_D3D11
+    if (g_vk.d3d11) {
+        lx_d3d11_present_scene(frame);
+        return;
+    }
+#endif
     if (!frame || !open_frame()) return;
     jpt_vk_renderer_set_present_options(g_vk.renderer, g_vk.cfg.vsync, g_vk.fullscreen, g_vk.cfg.stretch);
     jpt_vk_renderer_clear_layer(g_vk.renderer, JPT_LAYER_VIDEO);
+    jpt_vk_renderer_clear_layer(g_vk.renderer, JPT_LAYER_VIDEO_SUBTITLES);
     jpt_vk_renderer_clear_layer(g_vk.renderer, JPT_LAYER_FRONTEND_HD);
-    if (frame->overlay)
-        jpt_vk_renderer_submit_layer_ex(g_vk.renderer, JPT_LAYER_HOST_OVERLAYS, frame->overlay, (uint32_t)frame->overlay_w,
-                                        (uint32_t)frame->overlay_h, &opts);
-    else
-        jpt_vk_renderer_clear_layer(g_vk.renderer, JPT_LAYER_HOST_OVERLAYS);
+    submit_overlay(frame->overlay, frame->overlay_w, frame->overlay_h, frame->width, frame->height);
     close_frame(1);
 }
 
 void lx_vk_shutdown(void) {
+#ifdef JPT_LX_D3D11
+    if (g_vk.d3d11) lx_d3d11_shutdown();
+#endif
     if (g_vk.renderer) {
         jpt_geometry_invalidate();
         jpt_vk_renderer_stats_t st;
@@ -420,6 +619,9 @@ void lx_vk_shutdown(void) {
     free(g_vk.frame_rgba);
     g_vk.frame_rgba = NULL;
     g_vk.frame_rgba_cap = 0;
+    free(g_vk.subtitle_rgba);
+    g_vk.subtitle_rgba = NULL;
+    g_vk.subtitle_cap = 0;
     g_vk.scene_begun = 0;
     g_vk.generation++;
 }
@@ -443,7 +645,11 @@ static void size_target(uint32_t legacy_w, uint32_t legacy_h) {
 
 static int gpu_begin(uint32_t legacy_w, uint32_t legacy_h) {
     if (!g_vk.renderer) return 0;
-    if (!g_vk.scene_begun) size_target(legacy_w, legacy_h);
+    if (!g_vk.scene_begun) {
+        size_target(legacy_w, legacy_h);
+        g_vk.legacy_w = legacy_w;
+        g_vk.legacy_h = legacy_h;
+    }
     return open_frame();
 }
 
@@ -509,11 +715,103 @@ static int gpu_overlay(const uint32_t* bgra, size_t pitch, const jpt_render_rect
 
 static unsigned gpu_generation(void) { return g_vk.generation; }
 
+/* The guest's texels, CLUTs and bump tables in the renderer's four polygon buffers (vk_win_renderer.c). */
+static struct {
+    const jpt_vk_renderer_t* renderer;
+    unsigned generation;
+    tgpu_texture_cache_t textures, bump_tables, bump_cluts;
+    tgpu_clut_cache_t cluts;
+    uint32_t texel_offset, clut_slot, bump_table_offset, bump_clut_offset;
+    int prepared;
+} s_poly;
+
+static void poly_caches_reset(void) {
+    tgpu_texture_cache_reset(&s_poly.textures, JPT_VK_POLY_TEXEL_BYTES);
+    tgpu_clut_cache_reset(&s_poly.cluts);
+    tgpu_texture_cache_reset(&s_poly.bump_tables, JPT_VK_POLY_TABLE_BYTES);
+    tgpu_texture_cache_reset(&s_poly.bump_cluts, JPT_VK_POLY_BUMP_CLUT_BYTES);
+}
+
+static int poly_upload(jpt_vk_poly_pool_t pool, int64_t at, const void* data, uint32_t bytes, int upload) {
+    if (!upload || jpt_vk_renderer_poly_upload(g_vk.renderer, pool, (uint32_t)at, data, bytes)) return 1;
+    poly_caches_reset();
+    return 0;
+}
+
+static gpu_polygon_status_t gpu_texture_polygon_prepare(const gpu_texture_polygon_t* p) {
+    int64_t texels;
+    int upload;
+    s_poly.prepared = 0;
+    if (!g_vk.renderer || !g_vk.scene_begun || !g_vk.legacy_w) return GPU_POLYGON_NO_TARGET;
+    if (p->count < 3 || p->count > JPT_VK_POLY_MAX_VERTICES || p->origin_bytes || !jpt_vk_renderer_poly_ready(g_vk.renderer))
+        return GPU_POLYGON_NO_RESOURCES;
+    if (s_poly.renderer != g_vk.renderer || s_poly.generation != g_vk.generation) {
+        poly_caches_reset();
+        s_poly.renderer = g_vk.renderer;
+        s_poly.generation = g_vk.generation;
+    }
+    if ((texels = tgpu_texture_cache_find(&s_poly.textures, p->texels, p->texel_bytes, g_vk.frames, &upload)) < 0 ||
+        !poly_upload(JPT_VK_POLY_TEXELS, texels, p->texels, p->texel_bytes, upload))
+        return GPU_POLYGON_NO_RESOURCES;
+    s_poly.texel_offset = (uint32_t)texels;
+    if (p->kind == GPU_POLYGON_BUMP) {
+        int64_t table = tgpu_texture_cache_find_checked(&s_poly.bump_tables, p->bump_table, TGPU_BUMP_TABLE_BYTES, &upload), clut;
+        if (table < 0 || !poly_upload(JPT_VK_POLY_BUMP_TABLES, table, p->bump_table, TGPU_BUMP_TABLE_BYTES, upload))
+            return GPU_POLYGON_NO_RESOURCES;
+        s_poly.bump_table_offset = (uint32_t)table;
+        clut = tgpu_texture_cache_find_checked(&s_poly.bump_cluts, (const uint8_t*)p->clut, p->clut_entries * 2u, &upload);
+        if (clut < 0 || !poly_upload(JPT_VK_POLY_BUMP_CLUT, clut, p->clut, p->clut_entries * 2u, upload))
+            return GPU_POLYGON_NO_RESOURCES;
+        s_poly.bump_clut_offset = (uint32_t)clut / 2u;
+    } else {
+        s_poly.clut_slot = tgpu_clut_cache_find(&s_poly.cluts, p->clut, &upload);
+        if (!poly_upload(JPT_VK_POLY_CLUT, (int64_t)s_poly.clut_slot * TGPU_CLUT_ENTRIES * 2, p->clut, TGPU_CLUT_ENTRIES * 2u, upload))
+            return GPU_POLYGON_NO_RESOURCES;
+    }
+    s_poly.prepared = 1;
+    return GPU_POLYGON_READY;
+}
+
+static int gpu_texture_polygon(const gpu_texture_polygon_t* p) {
+    jpt_vk_poly_constants_t c;
+    const int prepared = s_poly.prepared;
+    s_poly.prepared = 0;
+    if (!prepared || !g_vk.renderer || !g_vk.scene_begun || p->count < 3 || p->count > JPT_VK_POLY_MAX_VERTICES || p->origin_bytes)
+        return 0;
+    memset(&c, 0, sizeof c);
+    for (unsigned i = 0; i < p->count; i++) {
+        c.xy[i >> 1][(i & 1u) * 2u] = p->x[i];
+        c.xy[i >> 1][(i & 1u) * 2u + 1u] = p->y[i];
+    }
+    memcpy(c.u, p->plane[0], 3 * sizeof(float));
+    memcpy(c.v, p->plane[1], 3 * sizeof(float));
+    memcpy(c.w, p->plane[2], 3 * sizeof(float));
+    c.origin[0] = p->plane[3][0];
+    c.origin[1] = p->plane[3][1];
+    c.size[0] = (float)g_vk.legacy_w;
+    c.size[1] = (float)g_vk.legacy_h;
+    c.size[2] = (float)g_vk.legacy_w / (float)(g_vk.rt_w ? g_vk.rt_w : g_vk.legacy_w);
+    c.size[3] = (float)g_vk.legacy_h / (float)(g_vk.rt_h ? g_vk.rt_h : g_vk.legacy_h);
+    c.clamp[0] = p->umin;
+    c.clamp[1] = p->umax;
+    c.clamp[2] = p->vmax;
+    c.clamp[3] = p->clamped ? 1.0f : 0.0f;
+    c.tex[0] = s_poly.texel_offset;
+    c.tex[1] = p->line;
+    c.tex[2] = p->umask;
+    c.tex[3] = p->tile_mask;
+    c.lut[0] = s_poly.clut_slot * TGPU_CLUT_ENTRIES;
+    c.bump[0] = s_poly.bump_table_offset;
+    c.bump[1] = p->light_theta;
+    c.bump[2] = s_poly.bump_clut_offset;
+    return jpt_vk_renderer_poly_draw(g_vk.renderer, p->kind == GPU_POLYGON_BUMP, &c, p->count);
+}
+
 _Static_assert(LX_GPU_WAVE_SLOTS == JPT_VK_WAVE_SLOTS, "one wave field per renderer slot");
 
 static const lx_gpu_ops_t k_gpu_ops = {
     "Vulkan",          gpu_available,     gpu_begin,         gpu_target_size,     gpu_uses_mips, gpu_texture_create,
     gpu_texture_update, gpu_texture_alive, gpu_texture_destroy, gpu_scissor,       gpu_draw,      gpu_clear,
     gpu_select_waves,  gpu_water_params,  gpu_sky_params,    gpu_ao_params,       gpu_read_scene, gpu_read_last,
-    gpu_overlay,       gpu_generation,
+    gpu_overlay,       gpu_generation,    gpu_texture_polygon_prepare, gpu_texture_polygon,
 };

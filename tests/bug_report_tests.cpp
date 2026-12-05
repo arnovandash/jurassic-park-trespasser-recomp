@@ -1066,6 +1066,17 @@ void TestLegacyLinuxAndBootstrapLogs() {
     Check(logs[0].name == "trespasser_recomp_004.log" && logs[0].role == LogRole::kCurrentLauncher, "running canonical log first");
     Check(logs[1].name == "trespasser_recomp_003.log" && logs[1].activity == LogActivity::kGameStarted,
           "Linux guest entry classified as game started");
+    {
+        const fs::path win64_dir = MakeTempDir("win64_guest");
+        const fs::path win64_running = win64_dir / "trespasser_recomp_002.log";
+        WriteBytes(win64_dir / "trespasser_recomp_001.log", "[guest] entry 00412340, SelfMod lifted entries 12\n[boot] failed during init\n");
+        WriteBytes(win64_running, "[launcher] shown\n");
+        fs::last_write_time(win64_dir / "trespasser_recomp_001.log", now - std::chrono::minutes(20), ec);
+        const auto win64_logs = FindGameLogs(win64_dir, win64_running);
+        Check(win64_logs.size() == 2 && win64_logs[1].activity == LogActivity::kGameStarted,
+              "the Windows x64 host's guest entry (tag without Linux) classified as game started");
+        fs::remove_all(win64_dir, ec);
+    }
     Check(logs[1].role == LogRole::kNone, "bootstrap log not falsely classified as gameplay");
     Check(DefaultGameLog(logs) == 1, "default log prefers Linux bootstrap attempt over current launcher");
     Check(logs[2].name == "trespasser_linux_002.log" && logs[2].activity == LogActivity::kGameStarted,

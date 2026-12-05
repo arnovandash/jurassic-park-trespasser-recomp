@@ -1,7 +1,6 @@
 /* One way out: the state machine, the signals, the guest threads' end, the SDL window's close routes (SDL's dummy video driver), and
  * the installed game led out of the menu and out of the level by each request. Nothing opens a window or plays a sound. The game's part
  * needs its guest image; without it that part says DATA UNAVAILABLE. */
-#include <pthread.h>
 #include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -37,36 +36,37 @@ static void test_state_machine(void) {
 }
 
 typedef struct {
-    pthread_barrier_t* barrier;
+    SDL_AtomicInt* arrived;
     int first_wins;
     lx_quit_reason_t reason;
 } requester_t;
 
-static void* requester(void* arg) {
+/* All requesters leave the barrier together, so their requests race. */
+static int SDLCALL requester(void* arg) {
     requester_t* r = (requester_t*)arg;
-    pthread_barrier_wait(r->barrier);
+    SDL_AddAtomicInt(r->arrived, 1);
+    while (SDL_GetAtomicInt(r->arrived) < STORM_THREADS) SDL_CPUPauseInstruction();
     r->first_wins = lx_shutdown_request(r->reason);
-    return NULL;
+    return 0;
 }
 
 static void test_simultaneous_requests(void) {
     unsigned bad_winner = 0, bad_state = 0, bad_begin = 0;
     for (int cycle = 0; cycle < STORM_CYCLES; cycle++) {
-        pthread_barrier_t barrier;
-        pthread_t threads[STORM_THREADS];
+        SDL_AtomicInt arrived;
+        SDL_Thread* threads[STORM_THREADS];
         requester_t r[STORM_THREADS];
         int winners = 0, begins = 0;
         lx_shutdown_reset();
-        pthread_barrier_init(&barrier, NULL, STORM_THREADS);
+        SDL_SetAtomicInt(&arrived, 0);
         for (int i = 0; i < STORM_THREADS; i++) {
-            r[i].barrier = &barrier, r[i].first_wins = 0, r[i].reason = (lx_quit_reason_t)(LX_QUIT_WINDOW + i);
-            pthread_create(&threads[i], NULL, requester, &r[i]);
+            r[i].arrived = &arrived, r[i].first_wins = 0, r[i].reason = (lx_quit_reason_t)(LX_QUIT_WINDOW + i);
+            threads[i] = SDL_CreateThread(requester, "shutdown requester", &r[i]);
         }
         for (int i = 0; i < STORM_THREADS; i++) {
-            pthread_join(threads[i], NULL);
+            SDL_WaitThread(threads[i], NULL);
             winners += r[i].first_wins;
         }
-        pthread_barrier_destroy(&barrier);
         bad_winner += winners != 1;
         bad_state += lx_shutdown_state() != LX_QUIT_REQUESTED || lx_shutdown_repeats() != STORM_THREADS - 1;
         begins += lx_shutdown_begin();
@@ -79,23 +79,44 @@ static void test_simultaneous_requests(void) {
     lx_shutdown_reset();
 }
 
+#ifdef _WIN32
+/* Windows has Ctrl+C (SIGINT) and Ctrl+Break or a console close (SIGBREAK); its crash handler is an exception filter. */
+#define TERM_SIGNAL SIGBREAK
+
+static int handler_installed(int signo) {
+    void (*old)(int) = signal(signo, SIG_DFL);
+    signal(signo, old);
+    return old != SIG_DFL && old != SIG_IGN && old != SIG_ERR;
+}
+
+static int crash_handler_apart(void) {
+    lx_crash_install();
+    return handler_installed(SIGINT) && handler_installed(SIGBREAK);
+}
+#else
+#define TERM_SIGNAL SIGTERM
+
 static int disposition_is_siginfo(int signo) {
     struct sigaction sa;
     sigaction(signo, NULL, &sa);
     return (sa.sa_flags & SA_SIGINFO) != 0;
 }
 
+static int crash_handler_apart(void) {
+    lx_crash_install();
+    return !disposition_is_siginfo(SIGINT) && !disposition_is_siginfo(SIGTERM) && disposition_is_siginfo(SIGSEGV);
+}
+#endif
+
 static void test_signals(void) {
     lx_shutdown_reset();
     CHECK(lx_shutdown_install_signals() == 1, "the signal handlers install");
-    lx_crash_install();
-    CHECK(!disposition_is_siginfo(SIGINT) && !disposition_is_siginfo(SIGTERM) && disposition_is_siginfo(SIGSEGV),
-          "the crash handler holds the fatal signals and not SIGINT or SIGTERM");
+    CHECK(crash_handler_apart(), "the crash handler holds the fatal faults and not the shutdown signals");
     raise(SIGINT);
     CHECK(lx_shutdown_state() == LX_QUIT_REQUESTED && lx_shutdown_reason() == LX_QUIT_SIGINT, "SIGINT becomes a shutdown request");
     CHECK(!lx_shutdown_force_due(), "one signal waits for the game's own way out");
     lx_shutdown_reset();
-    raise(SIGTERM);
+    raise(TERM_SIGNAL);
     CHECK(lx_shutdown_state() == LX_QUIT_REQUESTED && lx_shutdown_reason() == LX_QUIT_SIGTERM, "SIGTERM becomes the same request");
     raise(SIGINT);
     CHECK(lx_shutdown_force_due() && lx_shutdown_reason() == LX_QUIT_SIGTERM, "a second signal asks for the host to end the guest, and the first reason stays");
@@ -145,7 +166,7 @@ static int poll_event(lx_window_backend_t* b, lx_event_t* ev) {
 
 static void test_sdl_routes(void) {
     lx_window_backend_t* b = lx_sdl_backend();
-    lx_window_desc_t d = { "shutdown", 320, 240, 0, 0, 0 };
+    lx_window_desc_t d = { "shutdown", 320, 240, 0, 0, 0, 0 };
     lx_event_t ev;
     SDL_Event e;
     if (!b->open(b, &d)) {
@@ -207,14 +228,14 @@ static void hook(unsigned frame, void* user) {
     case VIA_CLOSE_EVENT: queue(LX_EV_CLOSE, 0, 0); break;
     case VIA_ALT_F4_EVENT: queue(LX_EV_CLOSE, 1, 0); break;
     case VIA_SIGINT: raise(SIGINT); break;
-    case VIA_SIGTERM: raise(SIGTERM); break;
+    case VIA_SIGTERM: raise(TERM_SIGNAL); break;
     case VIA_BOTH:
         queue(LX_EV_CLOSE, 0, 0);
         queue(LX_EV_CLOSE, 1, 0);
         raise(SIGINT);
         break;
     case VIA_TWO_SIGNALS:
-        raise(SIGTERM);
+        raise(TERM_SIGNAL);
         raise(SIGINT);
         break;
     }
@@ -292,11 +313,36 @@ static int test_game(const char* game) {
     return 1;
 }
 
+/* The process exit code of each way the guest can end, the menu Quit included: only WinMain's own 1 is a success. */
+static void test_exit_codes(void) {
+    static const struct {
+        const char* name;
+        uint32_t code;
+        int crt_exit, from_entry, quit_reason, expected;
+    } cases[] = {
+        { "the menu Quit (WinMain's 1 through exit())", 1, 1, 1, LX_QUIT_NONE, 0 },
+        { "start-up not completed (WinMain's 0)", 0, 1, 1, LX_QUIT_NONE, 6 },
+        { "a WinMain value the game never uses", 3, 1, 1, LX_QUIT_NONE, 7 },
+        { "exit(1) from inside the game (an error exit)", 1, 1, 0, LX_QUIT_NONE, 7 },
+        { "exit(0) from inside the game", 0, 1, 0, LX_QUIT_NONE, 7 },
+        { "ExitProcess(3) called directly", 3, 0, 0, LX_QUIT_NONE, 3 },
+        { "the window's close button", 1, 1, 1, LX_QUIT_WINDOW, 0 },
+    };
+    for (unsigned i = 0; i < sizeof cases / sizeof cases[0]; i++) {
+        lx_boot_result_t r;
+        memset(&r, 0, sizeof r);
+        r.status = LX_BOOT_EXITED;
+        r.exit_code = cases[i].code, r.crt_exit = cases[i].crt_exit, r.crt_exit_from_entry = cases[i].from_entry, r.quit_reason = cases[i].quit_reason;
+        CHECK(lx_boot_process_exit_code(&r) == cases[i].expected, "%s: exit code %d (%d)", cases[i].name, cases[i].expected, lx_boot_process_exit_code(&r));
+    }
+}
+
 int main(int argc, char** argv) {
     const char* env = getenv("TRESPASSER_GAME_DIR");
     const char* game = argc > 1 ? argv[1] : env && *env ? env : "game";
     if (!harness_start()) return 2;
     g_fake_wait_thunk = hle_resolve("kernel32.dll", "WaitForSingleObject", 0, NULL);
+    test_exit_codes();
     test_state_machine();
     test_simultaneous_requests();
     test_signals();

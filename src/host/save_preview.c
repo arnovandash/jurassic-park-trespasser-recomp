@@ -1,6 +1,6 @@
 #include "save_preview.h"
 
-#ifdef _WIN32
+#ifdef JPT_NATIVE32
 #define COBJMACROS
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
@@ -12,6 +12,7 @@
 #include <SDL3/SDL_surface.h>
 
 #include "guest_abi.h"
+#include "jpt_fs.h"
 
 #define MAX_PATH 1024
 #endif
@@ -23,7 +24,7 @@
 #include <string.h>
 
 #define PREVIEW_DIR "previews"
-#ifdef _WIN32
+#ifdef JPT_NATIVE32
 #define PREVIEW_EXT ".jpg"
 #else
 #define PREVIEW_EXT ".png"
@@ -118,7 +119,7 @@ static uint8_t* downscale(const uint16_t* src, int sw, int sh, long pitch, int d
     return out;
 }
 
-#ifdef _WIN32
+#ifdef JPT_NATIVE32
 /* 1: this call initialised COM and must uninitialise it; 0: the thread already had it; -1: COM is unavailable. */
 static int com_enter(void) {
     HRESULT hr = CoInitializeEx(NULL, COINIT_APARTMENTTHREADED);
@@ -223,7 +224,7 @@ static int host_new_preview(const char* save_path, char* out, size_t cap) {
     keep = strlen(host_folder);
     while (keep > 1 && host_folder[keep - 1] == '/') host_folder[--keep] = 0;
     if (snprintf(out, cap, "%s/%s", host_folder, PREVIEW_DIR) >= (int)cap) return 0;
-    mkdir(out, 0777);
+    jpt_fs_mkdir(out);
     return snprintf(out, cap, "%s/%s/%s%s", host_folder, PREVIEW_DIR, slash + 1, PREVIEW_EXT) < (int)cap;
 }
 
@@ -246,7 +247,7 @@ int save_preview_write(const char* save_path, const uint16_t* rgb565, int w, int
     bgr = downscale(rgb565, w, h, pitch, size.width, size.height);
     if (!bgr) return 0;
     if (bgr_surface(bgr, size.width, size.height, &surface)) {
-        ok = SDL_SavePNG(surface, temp) && rename(temp, host) == 0;
+        ok = SDL_SavePNG(surface, temp) && jpt_fs_replace(temp, host);
         SDL_DestroySurface(surface);
     }
     if (!ok) unlink(temp);
@@ -274,7 +275,7 @@ int save_preview_shrink(const uint16_t* rgb565, int w, int h, long pitch, sp_ima
     return 1;
 }
 
-#ifdef _WIN32
+#ifdef JPT_NATIVE32
 int save_preview_delete(const char* save_path) {
     char path[MAX_PATH];
     if (!save_preview_path(save_path, path, sizeof path)) return 0;
@@ -373,10 +374,23 @@ int sp_image_load(const char* path, int fit_w, int fit_h, sp_image_t* out) {
 
 #define MAX_ART_SIDE 16384
 
+/* The Windows x86 build keeps a save's picture as previews/<save>.jpg: the same save, played here, still shows and deletes it. */
+static int legacy_preview(const char* path, char* host, size_t cap) {
+    char legacy[MAX_PATH];
+    size_t n = strlen(path), ext = sizeof PREVIEW_EXT - 1;
+    if (n < ext || n >= sizeof legacy) return 0;
+    memcpy(legacy, path, n - ext);
+    memcpy(legacy + n - ext, ".jpg", 5);
+    return guest_host_path(legacy, host, cap);
+}
+
 int save_preview_delete(const char* save_path) {
     char path[MAX_PATH], host[MAX_PATH];
-    if (!save_preview_path(save_path, path, sizeof path) || !guest_host_path(path, host, sizeof host)) return 0;
-    return unlink(host) == 0;
+    int removed = 0;
+    if (!save_preview_path(save_path, path, sizeof path)) return 0;
+    if (guest_host_path(path, host, sizeof host) && unlink(host) == 0) removed = 1;
+    if (legacy_preview(path, host, sizeof host) && unlink(host) == 0) removed = 1;
+    return removed;
 }
 
 static uint8_t* read_file(const char* host, size_t* size) {
@@ -448,8 +462,9 @@ static int decode(const char* host, int fit_w, int fit_h, sp_image_t* out) {
 int save_preview_load(const char* save_path, sp_image_t* out) {
     char path[MAX_PATH], host[MAX_PATH];
     memset(out, 0, sizeof *out);
-    if (!save_preview_path(save_path, path, sizeof path) || !guest_host_path(path, host, sizeof host)) return 0;
-    return decode(host, 0, 0, out);
+    if (!save_preview_path(save_path, path, sizeof path)) return 0;
+    if (guest_host_path(path, host, sizeof host) && decode(host, 0, 0, out)) return 1;
+    return legacy_preview(path, host, sizeof host) && decode(host, 0, 0, out);
 }
 
 int sp_image_load(const char* path, int fit_w, int fit_h, sp_image_t* out) {

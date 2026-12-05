@@ -12,7 +12,11 @@
 #define KEEP_SLOTS 2048
 #define KEEP_CHUNK 0x10000u
 
-int host_perf_logging(void) { return 0; }
+static int s_perf_logging;
+
+void host_perf_logging_enable(void) { s_perf_logging = 1; }
+
+int host_perf_logging(void) { return s_perf_logging; }
 
 int guest_reservation_fits(uint32_t bytes) {
     const uint32_t va = gm_reserve(0, (bytes + GM_PAGE - 1u) & ~(GM_PAGE - 1u), "probe");
@@ -73,6 +77,9 @@ int guest_write32(uint32_t va, uint32_t value) {
 }
 
 int guest_write_image32(uint32_t va, uint32_t value) { return guest_write32(va, value); }
+
+/* The image's sections are committed writable here. */
+int guest_unprotect_image(uint32_t va, uint32_t bytes) { return guest_writable(va, bytes); }
 
 int guest_read_string(uint32_t va, char* out, int cap) {
     int n = 0;

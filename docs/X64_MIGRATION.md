@@ -1,337 +1,223 @@
-# Native Windows x64 host: migration plan and groundwork
+# Native Windows AMD64 host
 
-Status: groundwork only. Nothing here runs the game. The x86 build (`trespasser`, native32) is
-untouched: no existing file was changed, and the new code builds only for x64.
+Status: **the Windows product, not yet validated in gameplay and not yet at parity with the 32-bit releases.**
+`tools\build.ps1` builds the native 64-bit `trespasser_recomp.exe` by default; it runs all three lifts with no WoW64, no
+native32 runtime and no x86 code. The 32-bit build (`-Arch x86`, native32), which the published releases up to v0.1.6
+ship, stays buildable as the reference until parity is reached and is then removed.
 
-Every statement is marked **[verified]** (done on this machine, with the command or test named)
-or **[inferred]** (read from code or disassembly, not executed).
+Statements are marked **[verified]** (built or run, as named), **[static]** (read from code or headers, not executed)
+or **[pending]**.
 
-## 1. Target architecture
+## 1. Architecture
+
+The Windows AMD64 program is the 64-bit host the Linux port already uses, built for Windows: the same sources, the same
+CMake file (`cmake/JptLinux.cmake`, entered from `CMakeLists.txt` when the pointer is 8 bytes), the same tests.
 
 ```
-64-bit host process (MSVC x64)
- ├─ guest window: one 4 GB VirtualAlloc reservation; guest VA = offset into it
- │    trespass.exe at 0x00400000, guest DLL images, guest heap, guest stacks, guest TIB
- ├─ lifted x86 code (src/recomp/gen) compiled as C for x64, based memory:
- │    ADDR(va) = g_mem_base + va   (or RECOMP_MEM_BASE, a constant)
- ├─ SelfMod lifted too (patched disp32 fields read from guest memory), no native x86
- ├─ imports and COM methods: 32-bit thunk VAs (0x7F000000-0x7FFF0000) -> host shims
- │    shims read stdcall args from the guest stack, marshal, call x64 Win32 / D3D11 / audio
- ├─ host -> guest callbacks (WndProc, DlgProc, thread start, qsort, enum callbacks):
- │    explicit calls into the dispatch table on a guest stack
- └─ renderers: software (lifted rasteriser + SelfMod) and D3D11 (existing src/host/ddraw)
+64-bit host process (clang-cl + lld-link, AMD64)
+ |- guest window: one 4 GB reservation (src/host64/guest_memory.c); a guest address is an offset into it
+ |    trespass.exe at its own base, MSVCIRT.DLL as a lifted module, guest heap, stacks, TIB
+ |- the three lifts (lift116, lift_es117, lift_ptbr117) compiled as C for AMD64; SelfMod lifted (46 entries)
+ |- imports and COM methods: 32-bit thunk addresses -> host functions (src/host64/guest_thunks.c, src/linux/*)
+ |    the HLE of kernel32, user32, gdi32, msvcrt, advapi32, lz32, winmm, ddraw/d3d, dsound, smackw32, Processor.dll
+ '- renderers: Vulkan (default) and Software; launcher: TRG Launcher in an SDL3 window
 ```
 
-Invariants: guest pointers are 32 bits; a host pointer is never written to guest memory; no
-guest byte is ever executed; no 32-bit DLL is loaded into the process.
+Invariants: guest pointers are 32 bits and host pointers never enter guest memory (`gp_store_ptr` refuses them,
+`gm_scan_qwords` finds leaks); no guest byte is executed; no 32-bit DLL is loaded; no emulator.
 
-## 2. pcrecomp evaluation
+Native x86 dependencies and what replaces them **[static; boot verified]**:
 
-### 2.1 Can the lifted C compile for x64? Yes **[verified]**
+| x86 dependency | AMD64 host |
+|---|---|
+| native32 (pcrecomp runtime, guest = host addresses) | src/host64: guest window, call spine (`lx_call_guest`, import trampolines, machine lock, per-thread registers) |
+| SelfMod native entries | lifted with its patch sites; `SelfMod lifted entries 46` in every boot |
+| MSVCIRT.DLL | lifted module of lift116, mapped into the window |
+| SMACKW32.DLL | host Smacker decoder (src/linux/linux_smack.c) over FFmpeg |
+| Processor.dll | answered from the host's CPUID (src/linux/linux_processor.c) |
+| DirectDraw/Direct3D/DirectSound COM | guest COM objects with thunk vtables over Vulkan/Software and SDL3 audio |
+| Win32 ANSI paths | UTF-8 code page manifest (`src/compat/win64/host64.manifest`, Windows 10 1903+) |
+| POSIX calls of the shared host | `src/compat/win64` (clock, sleep, environment, directories, pread, links, statvfs) |
 
-* All 73 generated files (`recomp_0000.c` .. `recomp_0071.c`, `recomp_dispatch.c`) compile with
-  MSVC x64 (VS 18 Community, `cl` 19.51.36257) with `RECOMP_LOCAL_REGS` and **without** `RECOMP_FLAT_MEMORY`:
-  0 errors at `/Od` (5 s with `/MP8`) and at `/O2` (92 s with `/MP8`). `dumpbin` reports
-  machine 8664.
-* Linking them with an empty `main` leaves exactly 21 unresolved symbols, all runtime state the
-  host must define: `g_eax g_ebx g_ecx g_edx g_esi g_edi g_ebp g_esp g_st g_fp_top g_fpu_cw
-  g_fs_base g_mem_base g_cur_func g_icall_count g_icall_from g_icall_trace g_icall_trace_idx
-  recomp_lookup recomp_lookup_import recomp_lookup_manual`. Nothing native32-specific.
-* The lifted code contains no inline asm, no `uintptr_t` casts and no `sizeof(void*)`; memory
-  goes through `MEM8/16/32/64/F/D` -> `ADDR()`. 7 uses of `FS_BASE` (SEH chain via fs:[0]).
-  Imports are called as `RECOMP_ICALL(MEM32(iat_slot))` (2,004 sites), so binding is purely a
-  matter of what the IAT slots hold.
+## 2. Build
 
-So the same generated sources serve both builds; only defines and the runtime differ.
+```powershell
+.\tools\build.ps1                    # RelWithDebInfo, build\cmake\clangcl-x64\bin\trespasser_recomp.exe
+.\tools\build.ps1 -Config Release    # ThinLTO for the host libraries, build\cmake\clangcl-x64-release
+```
 
-### 2.2 `runtime/win32hle` as-is on Windows x64: no **[verified]**
+`-Run` is a switch: `-Run True` and `-Run $true` mean the same as `-Run`, `-Run False` builds without starting, and the
+value is never passed to the program. The program is `build\cmake\clangcl-x64\bin\trespasser_recomp.exe` (`...-release\bin`
+for Release), with the launcher images in `bin\assets\launcher`.
 
-Compiling the win32hle sources with MSVC x64 fails at the first include: `guest_mem.c`,
-`host_lite.c`, `dsound.c` (pthread.h), `pe_loader.c`, `kernel32.c` (unistd.h), `module.c`,
-`user32.c`, `advapi32.c` (strings.h). It is a POSIX + SDL2 layer (mmap, pthreads, `__thread`,
-`__sync_*`, file descriptors). Only `ddraw.c` compiled standalone. `native32/x87crt.c` fails
-on x64 (one `__asm fnstcw`); `native32/eh32.c` compiles for x64 (not linked or run).
+Startup: the program opens the `--log-file` it is given before it reads any other argument, so a refused command line or a
+folder that cannot be prepared is written there (`[startup]` lines, then `mode`, program, game and user-data folders).
+When no log can be opened at all, a dialog states the cause, because the AMD64 program has no console. A missing
+runtime DLL is reported by the Windows loader before the program runs and cannot be logged.
 
-What win32hle gets right and this plan adopts **[inferred from its source]**:
+Launcher **[static; parser tested]**: as with the x86 program, `--run` (what `-Run` passes) is accepted and the launcher
+opens; Play starts the game in the same process, so there is no second launch. `--skip-launcher` is the direct start
+(once, and not when the game files are not ready), `--launcher` forces the launcher. Settings and user data are the
+same `user_data\launcher\trespasser.ini` and `saves\`.
 
-* the shim ABI (`A32`/`APTR`/`RET`, stdcall pops) and synthetic import VAs in 0x7F000000..
-  0x80000000 resolved by `recomp_is_import` / `recomp_lookup_import`;
-* based memory (`hle_ptr`/`hle_va`, fatal on a host pointer handed to the guest), guest heap,
-  per-thread scratch, `hle_guest_format` for guest varargs;
-* host COM objects whose vtables are guest memory full of shim VAs (`hle_com_vtable`);
-* explicit native -> guest calls (`hle_call_guest`) instead of native32's exec-fault trampoline.
+Crash report **[verified: linux_crash_tests]**: the text report (exception, guest registers, last import, present and
+audio stages, stack) goes to the log, and a minidump is written next to the log by the x86 program's writer
+(`src/host/crash_dump.c`, `MiniDumpWriteDump` on a helper thread). The dump stays on the computer; nothing is uploaded.
+On Windows the log tags of the 64-bit host's subsystems drop their `Linux ` prefix (`[DDRAW]`, `[presentation]`).
 
-Decision: on Windows the host does not need win32hle's reimplemented window manager, files or
-registry, because the real x64 APIs are present. `src/host64` therefore implements the same
-model natively on Win32 (VirtualAlloc, SRW locks) and will forward most imports to the x64 API
-after marshalling. win32hle code is reused where it is portable C (heap size classes and
-reservation logic, adapted with credit; `pe_format.h` included directly). Porting win32hle's
-POSIX layer to Win32 upstream in pcrecomp remains possible and would bring its ddraw/dsound
-software paths for free, but is not on the critical path.
+Display **[verified headless: presentation_tests, linux_display_tests, linux_ddraw_tests; not confirmed in play]**: both
+64-bit builds plan the display with the x86 host's arithmetic (`jpt_display_plan`, `linux_display.c`). The gameplay
+screen has the shape of the Aspect Ratio setting (4:3 800x600, 16:9 1024x576, 16:10 960x600, 21:9 1280x540, 32:9
+2048x576), with the widescreen mode hook, the Hor+ camera, the registry `Width`/`Height` answer and a DirectDraw mode
+list within the game's 20-entry options table. F11 swaps windowed and borderless and saves `display_mode`; Alt+Enter
+does not toggle, as on x86. The 3D render target follows the Resolution setting at that shape
+(`Native` takes the chosen monitor), and the AMD64 manifest declares per-monitor v2 DPI awareness. The window is placed
+before it is first shown, as the x86 window is: Window size Auto at the monitor's scale (Windows), a chosen size in
+pixels, either fitted to the work area and centred on the Monitor setting's display (else the pointer's); the game's own
+resizes keep the window's width and take the new shape. The title is the x86 host's (product, `x64`, renderer, and the
+resolution and frame rate when those settings ask for them). Texture uploads use the x86 host's performance-counter
+window instead of 15.6 ms tick steps.
 
-### 2.3 What changes relative to native32
+Gameplay overlays **[verified: linux_present_tests, linux_gdi_tests; not confirmed in play]**: as on x86, the host's
+panel (compass, minimap, objectives, prompts, F10 menu, FPS counter) and the game's text, taken from the text layer
+(`text_layer.c`), are drawn at the presentation view's pixel size with the display's scale, independent of the guest
+screen and the render box, and composited by Direct3D 11, Vulkan and Software. The x86 menu canvas (`ui_canvas.c`) and
+gameplay text scaling (`game_text.c`) are shared. Window modes are SDL3's (`windowed`, desktop-sized `borderless`); the x86 window code is not part of the AMD64
+program, and Direct3D 11 presents into the SDL3 window (item 4 below).
 
-| Area | native32 (today) | x64 host |
+Gameplay text **[verified: linux_gdi_tests, linux_boot_tests]**: the in-game text font (objectives, messages) measures its
+glyphs on `GetDC(NULL)`. That call returned no context, so the widths were stale stack values and the word wrap overran
+its line table, which crashed in the text copy or draw (logs 579 and 580). The screen context is now answered, and
+translated text gets the x86 host's unsigned-width layout (`src/linux/linux_game_text.c`).
+
+Visual Studio's clang-cl and lld-link (the "C++ Clang tools for Windows" component) are required: the 64-bit host uses
+GNU C extensions, so MSVC is refused. The lifted C compiles at `/clang:-O1` (`-GenOpt` changes it). The x86 build is
+unaffected: its code is now under `JPT_NATIVE32` where it was under `_WIN32` and meant "native32".
+
+Executable **[verified: dumpbin]**: machine x64, GUI subsystem, ASLR with high entropy, DEP, the UTF-8 manifest, only
+64-bit system DLLs and the VC++ runtime. `SetDllDirectoryA("")` takes the current folder out of the DLL search, as in the
+x86 program.
+
+## 3. Tests
+
+`tools\test.ps1` builds the AMD64 suites in `build\cmake\clangcl-x64` and runs them under "Windows AMD64 host"
+(`x64_tests` and `win64:<suite>`), each with the gate's `TMPDIR`. Results of this change **[verified]**, Windows 11,
+clang-cl 22.1.3, RelWithDebInfo, 4 jobs, no warnings (`/W4 /WX`):
+
+| Suite | Checks | Notes |
 |---|---|---|
-| Import binding | real 32-bit DLLs via LoadLibrary; `native_bridge` copies args and measures the purge (x86 asm) | IAT slot = thunk VA; one shim per import with argc + convention; `recomp_lookup_import(va)` returns a shared trampoline that calls `ht_invoke` for that VA |
-| Shim calling convention | real stdcall/cdecl/thiscall on the host stack | args read from guest stack; pointers converted with range checks; out-structs copied back; varargs formatted from guest memory |
-| Callbacks | guest code pages non-executable; VEH redirects to lifted code | host x64 procs (WNDPROC, DLGPROC, thread start, enum callbacks, qsort comparator) call the lifted function through the dispatch table on a guest stack; window messages with pointer lParams marshalled into guest scratch |
-| COM objects given to the guest | host C structs with host vtables (`src/host/ddraw`: `STDMETHODCALLTYPE` methods, host `this`) | guest block `[vtable VA][handle]`, vtable of thunk VAs; handle table to the host object (`guest_thunks.c`, tested) |
-| Memory the guest dereferences | anything | must live in the guest window: surface pixels (Lock), DSound buffer locks, DIB section bits, CRT `FILE`, `errno`, `_acmdln`, `__p__fmode` results |
-| x87 | lifted FPU is `g_st` (double); SelfMod and native DLLs use the real FPU | lifted only; `_CI*`/`_ftol` from x87crt logic (pure C except `_controlfp`, which must compute the control word in C) |
-| SEH / C++ EH | eh32.c over the guest TIB; `_except_handler3`, `_XcptFilter` real msvcrt | eh32.c (compiles for x64) plus HLE of the msvcrt SEH entry points; guest TIB in guest memory (`g_fs_base`) |
-| Handles | real 32-bit handles | kernel, USER and GDI handles are 32-bit significant on 64-bit Windows: store zero-extended, convert back sign-extended (`(HWND)(intptr_t)(int32_t)h`, exercised in `x64_tests`) |
-| Threads | real threads, machine lock | same machine lock; each guest thread gets a guest stack and TIB; `SuspendThread`/`ResumeThread`/`TerminateThread` must be emulated against the lock |
+| x64_tests | 351/0 | includes the guest-window edge fixes (`gm_contains`, `gp_string` at 0xFFFFFFFF) |
+| trespasser_x64_probe | exit 0 | 297 imports bound, 44/44 SelfMod patch sites |
+| linux_call_spine_tests, linux_guest_ptr_tests, linux_cs_tests | 22, 16, 2 / 0 | |
+| linux_user32_tests, linux_gdi_tests, linux_ddraw_tests | 83, 75, 71 / 0 | |
+| linux_crash_tests | 22/0 | a real access violation in a child process, reported and still fatal; with a log, a minidump (`MDMP`) next to it |
+| linux_gdi_tests, linux_startup_tests | 82, 34 / 0 | `GetDC(NULL)` measures the gameplay text font; `--run` opens the launcher |
+| update_tests, vulkan_policy_tests, bug_report_tests | 314, 519, 579 / 0 | no x86 package installed over AMD64; requested and drawing renderer both logged |
+| linux_stream_tests, linux_d3d_tests, linux_hotkey_tests | 341, 501, 37 / 0 | |
+| linux_hle_tests | 76/0 | UTF-8 Cyrillic install path with spaces |
+| linux_save_files_tests, linux_level_abort_tests | 39, 21 / 0 | x86 `.jpg` save pictures still shown and deleted |
+| linux_module_tests | 42/0 | |
+| linux_boot_tests | 164/0 | real guest, headless: en-116 and ru-116 (lift116), es-117 (lift_es117), ptbr-117 (lift_ptbr117) map, bind and present; New Game reaches 213 of 297 imports |
+| linux_session_tests | 12/0 | New Game, save, walk away, load, second game |
+| linux_features_tests | 103/0 | New Game into the first level with every host feature on |
+| linux_shutdown_tests | 79/0 | signals (SIGINT, SIGBREAK), window close, Alt+F4, guest thread joins |
+| linux_video_tests | 19/0 | intro and New Game videos decoded through FFmpeg, with their subtitles |
 
-## 3. Guest memory model (src/host64/guest_memory.c) **[verified by x64_tests]**
+Display and text layout update **[verified]**, Windows AMD64, 1-2 jobs, no warnings: `linux_display_tests` 51/0,
+`presentation_tests` 2882/0 (x86 and AMD64), `linux_boot_tests` 244/0 (the game's own font constructor and word wrap
+probed on en-116, ru-116, es-117 and ptbr-117, translated text on the last three), `linux_features_tests` 103/0,
+`linux_session_tests` 12/0, `linux_shutdown_tests` 79/0. Ubuntu 20.04: the same suites pass, with
+`linux_overrides_tests` 326/0.
 
-| Guest VA | Use |
-|---|---|
-| 0x00000000-0x0000FFFF | null guard, never committed |
-| 0x00400000-0x00746FFF | trespass.exe (no relocations: must be exact) |
-| 0x01000000-0x7EFFFFFF | "anywhere": heap (1 MB carves, size classes), stacks, relocated DLLs |
-| 0x10000000-0x1001AFFF | SMACKW32.DLL at its preferred base (if mapped before the heap reaches it) |
-| 0x780A0000-0x780B1FFF | MSVCIRT.DLL at its preferred base |
-| 0x7F000000-0x7FFEFFFF | thunk VAs: never committed, a read faults |
-| 0x80000000-0xFFFFFFFF | unused (trespass.exe is not large-address-aware) |
-| 4 GB + 64 KB | host tail guard so `MEM64(0xFFFFFFFC)` faults instead of reaching host memory |
+Supported override lists: 83 entries for 1.0.116, 82 for es-117 and 80 for ptbr-117. The entries a 1.1 release lacks
+are Patch 1.1 fixes its executable already contains (es-117: the jump hand-off; ptbr-117: the jump hand-off,
+`CPartition::bAddChild` and the physics box set-up).
 
-* Reservation is free (MEM_RESERVE of 4 GB + 64 KB); pages are committed when the loader, heap or
-  a guest `VirtualAlloc(MEM_COMMIT)` asks. Guest page = host page (4 KB) on Windows x64.
-* Nothing is ever executable (`PAGE_READWRITE`/`PAGE_READONLY`/`PAGE_NOACCESS` only).
-* A VirtualAlloc(NULL, 4 GB) landed at 0x0000026C_F8E30000 here; a fixed reservation at
-  0x0000100000000000 also succeeded, so a `RECOMP_MEM_BASE` build is possible (`gm_init(base, 1)`).
-* A lifted guest DLL assumes the base it was lifted at. SMACKW32.DLL and Processor.dll both
-  prefer 0x10000000; the probe maps Processor.dll relocated to 0x01000000. Map guest DLLs before
-  the heap grows, and lift a DLL at the base it will really occupy.
-* Pixel memory the guest locks (DirectDraw surfaces, DSound buffers, DIB sections) must be in the
-  window. For GDI's `CreateDIBSection`, the host cannot place a section view inside a
-  VirtualAlloc reservation without placeholder APIs (`VirtualAlloc2` + `MapViewOfFile3`,
-  Windows 10 1803+) **[inferred]**; the alternative is a guest buffer copied at GDI calls.
+Parity update **[verified]** headless, Windows AMD64, 1 job, no warnings: `sync_tests` 48/0, `frame_metrics_tests`
+69/0, `linux_shutdown_tests` 86/0, `linux_session_tests` 14/0, `linux_features_tests` 103/0, `linux_boot_tests` 245/0,
+`smacker_ffmpeg_tests` 106/0, `linux_video_tests` 19/0.
 
-## 4. SelfMod inventory **[verified: disassembly of game/trespass.exe; logs]**
+- **Frame diagnostics**: on Windows `perf_section_begin` counts performance-counter ticks, which the frame counters read
+  as nanoseconds, so frame times were 100 times too short (1622 frames "in 0.3 s"). `perf_section_ms` converts stamps
+  on both platforms. The log's clock no longer restarts when the launcher quits SDL; game timing was not affected (the
+  guest's `GetTickCount` and performance counter run on SDL's counter, and the restart happened before the game).
+- **Menu sounds**: the menus read `<Installed Directory>\menu.tpa`, the saves drive here. The 64-bit host now serves the
+  game's `data\Menu.tpa` for it, as x86 does, and lowers the selection sound to the x86 menu level. `linux_session_tests`
+  mixes the DirectSound output after the New Game click (SDL's dummy driver, no device) and requires sound.
+- **Exit code**: the menu Quit returned 1 ("setup failed" in `tools\build.ps1`) because the 64-bit host passed WinMain's
+  return through unchanged. It now follows the x86 rules (`src/common/jpt_exit_policy.h`): 0 for the menu Quit and the
+  window close, 6 when start-up did not complete, 7 for an error exit.
+- **Imports line**: `resolved 271/297 (245 in the host, 26 through the lifted DLLs)`; it counted the host only (245/297).
+- `[vulkan] threaded rendering: render thread running` replaces the misleading `none` (the thread was running).
+- Focus changes: the game itself releases its Direct3D device and restores and sets its display mode on each
+  `WM_ACTIVATEAPP` (the retail behaviour, x86 included); the host's Vulkan device is not recreated.
+- The features suite's TELE check measures each refused command across its own Enter, with the 0.5 m tolerance.
 
-Produced by `py -3 tools/x64_selfmod_scan.py` (capstone + pefile; reads the exe, the lifted
-sources and `build/logs/*.log`).
+Not run on Windows: `linux_paths_tests` (its fixtures are absolute Linux paths), and the other shared suites that are
+not built for AMD64 yet (scripts, audio, gamepad, panel, frontend, launcher).
 
-* SelfMod is 0x0063B000-0x00644B75 (VirtualSize 0x9B75). 46 routine starts
-  (`push ebp; mov ebp, esp` on 16-byte boundaries): 33 rasteriser routines and 13 stubs.
-* Runtime: 24 distinct entries appear in `build/logs/trespasser_001..004.log`
-  (`first native entry at ...`); every one is a routine start.
-* Static: 267 lifted call/jump sites (`RECOMP_ICALL(0x0063....)`) in 104 lifted functions reach
-  the 33 rasteriser routines; two `.data` pointers (0x0065EA7C, 0x0065EA80; the C++ static initializer table
-  **[inferred]**) reach two stubs; 9 stubs are destructors the routines register with
-  `atexit` (`call 0x00626B57` after a once-guard) **[the atexit identity is inferred]**.
-* No code outside SelfMod writes into it: 0 absolute-address stores into the range in SelfMod,
-  no `MEMx(0x0063....) =` in the lifted code, and all 42 apparent `.text` dwords pointing into
-  SelfMod are byte coincidences inside other instructions (checked against the lifted listing).
+Timings of the headless suites (wall clock, one run each, not gameplay frame rates) **[verified]**: boot 15 s,
+shutdown 52 s, session 110 s, features 122 s. No comparison with the x86 build was measured: the x86 host has no
+headless boot, so no performance claim is made.
 
-### 4.1 Self-modifying writes
+## 4. Memory
 
-All 44 patches follow one pattern inside the routine's own prologue, before its loop:
+**[static]** The x86 program is a 2 GB process (not `/LARGEADDRESSAWARE`, `CMakeLists.txt`): the guest's image, heap
+and stacks share those 2 GB with everything the host allocates (renderer and driver memory, SDL, decoded HD art,
+textures, caches, audio).
 
-```
-lea  eax, [label]          ; label = the instruction after the patched one
-mov  [eax-4], ecx          ; overwrite that instruction's trailing disp32
-```
+In the AMD64 program the host allocates outside the guest window, from the 64-bit address space, so none of that counts
+against the guest any more. The guest keeps these limits, on purpose:
 
-Every patched field is the **disp32 of a memory operand** and is the **last 4 bytes of its
-instruction** (44/44), holding a placeholder in the file (0xDEADBEEF, or 0xDEADC0DE in four
-routines). The value written is a guest address: texture base, colour-lookup (CLUT) base, or a
-lighting table base. No opcode, immediate, branch displacement or jump target is ever patched.
-The full list (writer, store, patched instruction, site, placeholder, source register) is the
-second table printed by the scanner; the probe checks that all 44 still hold their placeholder.
+| Limit | Value | Why it stays |
+|---|---|---|
+| Guest window | 4 GB reservation (`GM_SPAN`) plus a 64 KB tail guard | guest addresses are 32 bits |
+| Guest allocations | first fit in 0x01000000-0x7F000000 (`GM_ANY_LO`/`GM_ANY_HI`), 2016 MB | the retail game was a 2 GB process; addresses above 2 GB would reach code that compares pointers as signed values, which nobody has audited across the lifts |
+| Thunks | 0x7F000000-0x7FFF0000 | import and COM method addresses |
+| `GlobalMemoryStatus` | at most 0x7FFF0000 (2 GB) | the game multiplies these values in 32 bits |
 
-### 4.2 Routines
+Raising the guest's 2 GB would need that audit (signed pointer comparisons in the lifted code) and is not part of this
+change.
 
-Columns: x87 = x87 instructions / fdiv count; "persp" = has 4 `fdiv` (perspective
-correction per sub-span) **[inferred]**, "linear" = no x87. All inner loops step texture
-coordinates with the carry chain `add ecx, du; sbb ebp, ebp; adc edx, [ebp*4 + step]`.
-Classification is from the inner loop's disassembly **[inferred]**.
+## 5. Remaining work, in priority order **[pending]**
 
-| Entry | Size | Seen | Lifted callers (e.g.) | x87/fdiv | Patches | What it is |
-|---|---|---|---|---|---|---|
-| 0x0063B000 | 1808 | yes | sub_005E5530, sub_005875D0 | 181/4 | 0 | persp, 16-bit texels copied, zero texel skipped |
-| 0x0063B710 | 1904 | yes | sub_0059ACD0, sub_005609C0 | 180/4 | 0 | persp, 16-bit texels, opaque |
-| 0x0063BE80 | 464 | yes | sub_0059B320, sub_005614F0 | 0 | 0 | linear, 16-bit texels, opaque |
-| 0x0063C050 | 464 | yes | sub_00588100, sub_005E6A90 | 0 | 0 | linear, 16-bit texels, zero skipped |
-| 0x0063C240 | 656 | | sub_00564E70, sub_005B0180 | 0 | 0 | interpolated index -> 16-bit colour table, pixel stride in ebp |
-| 0x0063C4D0 | 288 | yes | sub_0049FEE0, sub_004A1380 | 0 | 0 | interpolated byte into the high byte of each 16-bit pixel |
-| 0x0063C5F0 | 2608 | yes | sub_005C37B0, sub_00571A30 | 240/4 | 2 | persp, 8-bit texel -> CLUT -> 16 bpp, index 0 skipped |
-| 0x0063D020 | 2608 | yes | sub_00568EF0, sub_005B5F40 | 240/4 | 2 | persp, 8-bit texel -> CLUT, opaque |
-| 0x0063DA50 | 528 | yes | sub_0056F400, sub_005BFFD0 | 0 | 2 | linear, 8-bit -> CLUT, index 0 skipped |
-| 0x0063DC60 | 528 | yes | sub_005668C0, sub_005B20C0 | 0 | 2 | linear, 8-bit -> CLUT, opaque |
-| 0x0063DE90 | 2672 | yes | sub_00572560, sub_005C4930 | 240/4 | 2 | persp, 8-bit texel + interpolated intensity selects CLUT row, index 0 skipped |
-| 0x0063E900 | 2656 | yes | sub_00569A20, sub_005B6E30 | 240/4 | 2 | same, opaque |
-| 0x0063F360 | 624 | yes | sub_005705D0, sub_005C0DE0 | 0 | 2 | linear, lit CLUT, index 0 skipped |
-| 0x0063F5E0 | 608 | yes | sub_00567A90, sub_005B3E10 | 0 | 2 | linear, lit CLUT, opaque |
-| 0x0063F850 | 2720 | | sub_0057E680, sub_005D6D40 | 240/4 | 3 | persp, 16-bit texel: 10-bit field minus a light angle -> byte table -> CLUT row, 6-bit colour; skipped if top 6 bits are 0 (bump-mapped lighting) |
-| 0x006402F0 | 2672 | | sub_0057DB50, sub_005D5E70 | 240/4 | 3 | same, opaque |
-| 0x00640D60 | 640 | | sub_0057C980, sub_005D4150 | 0 | 3 | linear, same, skipped |
-| 0x00640FE0 | 592 | yes | sub_005D3340, sub_0057B7B0 | 0 | 3 | linear, same, opaque |
-| 0x00641230 | 416 | yes | sub_00496370, sub_00497280 | 0 | 1 | linear, 8-bit texel stored unconverted as a 16-bit value, 0 skipped |
-| 0x006413D0 | 416 | yes | sub_00498FA0, sub_0046BE90 | 0 | 1 | same, opaque |
-| 0x00641570 | 368 | yes | sub_00535D20, sub_00538120 | 0 | 0 | span fill: keep each pixel's low byte, OR a constant high byte (2 px per dword) |
-| 0x006416E0 | 432 | yes | sub_00534F10, sub_00532F40 | 0 | 1 | linear, 8-bit texel into the high byte of each 16-bit pixel, 0 skipped |
-| 0x00641890 | 432 | | sub_00530160, sub_00531070 | 0 | 1 | same with a 0xFC mask test |
-| 0x00641A40 | 480 | | sub_005946A0, sub_00595790 | 0 | 0 | read-modify-write: (pixel & mask) \| value through a 64 K-entry table at 0x6F2570 |
-| 0x00641C20 | 2640 | yes | sub_00591270, sub_00590020 | 257/4 | 0 | persp, 16-bit texel > 0x4000 -> low 12 bits index a colour table, 2 px per iteration |
-| 0x00642670 | 688 | yes | sub_005918C0, sub_005927D0 | 0 | 0 | linear, same |
-| 0x00642930 | 2192 | yes | sub_0059E100, sub_0059EC40 | 180/4 | 3 | persp, (texel & mask) \| light[(i >> 12)] -> CLUT (Gouraud-lit) |
-| 0x006431D0 | 752 | yes | sub_005A03A0, sub_005A15C0 | 0 | 3 | linear, same |
-| 0x006434E0 | 528 | yes | sub_005A3830, sub_005A4D40 | 0 | 2 | flat colour \| light table -> CLUT (Gouraud-shaded, untextured) |
-| 0x00643710 | 2048 | | sub_005A8720, sub_005A8FA0 | 180/4 | 2 | persp, texel combined with destination bits -> blend table (translucency) |
-| 0x00643F10 | 560 | | sub_005626C0, sub_005ACD80 | 0 | 2 | linear, same |
-| 0x00644140 | 2000 | yes | sub_005A80D0, sub_005A6E80 | 197/4 | 0 | persp, 16-bit texel copy, 2 px per iteration |
-| 0x00644910 | 608 | | sub_005A9FA0, sub_005AAEB0 | 0 | 0 | linear, same |
-
-Stubs: 0x0063C220 and 0x0063DE70 (static initializers, each calling an empty function at
-0x0063C230 / 0x0063DE80); atexit-registered: 0x0063F5D0, 0x0063F840, 0x00642920, 0x006431C0,
-0x006434C0, 0x006434D0, 0x006436F0, 0x00643700, 0x00644B70 (5 bytes, at the section's end).
-
-### 4.3 Lift strategy
-
-Preference 1 (recommended): **lift SelfMod with the existing lifter.** pcrecomp's `lift32.py`
-already supports this: `Lifter(patch_sites=...)` makes an instruction whose trailing dword is in
-`patch_sites` read that dword from guest memory (`MEM32(site)`) instead of emitting the file's
-placeholder, for an immediate or a displacement (it was written for the same pattern in
-Gunman's sw.dll and POD). All 44 Trespasser sites satisfy its precondition (trailing dword,
-placeholder equal to the decoded disp32) **[verified by the scanner]**. Steps:
-
-1. In a future `tools/run_lift.py` change: add the 46 SelfMod routine starts as entries and pass
-   `patch_sites` = the 44 VAs (scanner output); keep `precise_carry`/`precise_sbb` (already on;
-   the carry-chained steppers need them).
-2. The prologue stores (`mov [eax-4], ecx`) stay ordinary guest stores into the image bytes,
-   which are guest data in the x64 host; the lifted loop reads them back. No host state, no
-   code generation, no executable memory.
-3. Validate before switching: `external/pcrecomp/tools/lift/difftest.py` (Unicorn as the
-   reference, not a runtime component) per routine on synthetic spans, and in the x86 build a
-   side-by-side run of lifted vs native SelfMod on the same inputs, comparing framebuffers.
-4. Then `selfmod.c` is not linked into the x64 host; "SelfMod native x86 = 0" by construction.
-
-Cost: one guest load per patched operand per pixel (the compiler cannot hoist it past guest
-stores). Acceptable first; a later optimisation can load each site once after the prologue.
-
-Preference 2 (fallback): hand-written C for a routine whose lift misbehaves. The inner loops
-are 9-21 instructions and provable, but the perspective setup (180-257 x87 instructions) is
-large, so this is a last resort per routine, not a plan for all 33.
-
-## 5. DLL inventory and replacement plan
-
-From `pefile` on `game/` and `build/logs/trespasser_004.log` **[verified]**; the probe binds all
-297 imports (257 to host thunks, 40 to guest DLL exports) **[verified]**.
-
-| DLL | Source | Used by trespass.exe | x64 plan |
-|---|---|---|---|
-| KERNEL32 | system | 59 imports | HLE shims forwarding to x64 kernel32: files (CreateFileA/ReadFile/WriteFile/SetFilePointer/Find*/attributes/times), memory (VirtualAlloc/Free -> guest window; GlobalMemoryStatus/GetSystemInfo answered as a 2 GB 32-bit process), sync (critical sections: guest CRITICAL_SECTION is 24 bytes, host 40 -> map by guest address), events/mutex/semaphore handles pass through, threads (guest stack + TIB), LoadLibraryA/GetProcAddress/FreeLibrary over a module table, resources from the guest image's .rsrc, WinExec refused |
-| USER32 | system | 75 | forward to x64 user32 with marshalling: MSG (28 vs 48 bytes), RECT/POINT (same layout, copy), WNDCLASSA (lpfnWndProc -> host proc + guest proc table), dialogs (templates are pointer-free; DLGPROC adapter), `wsprintfA`/`wvsprintfA` varargs, `SetWindowLongA(GWL_WNDPROC)` |
-| GDI32 | system | 30 | forward; handles 32-bit; `CreateDIBSection` bits must be guest memory (see section 3) |
-| DDRAW | system | 2 (+ `LoadLibraryA("ddraw.dll")`/`DirectDrawCreate`) | existing `src/host/ddraw` + D3D11 renderer, re-plumbed to guest COM objects (thunk vtables), surface memory in the guest window, guest layouts for DDSURFACEDESC(2) (lpSurface is 4 bytes in the guest), DDCAPS, D3DDEVICEDESC; D3DTLVERTEX is pointer-free |
-| DSound.dll | system, dynamic | `DirectSoundCreate` via GetProcAddress | HLE DirectSound on XAudio2 or WASAPI: IDirectSound, IDirectSoundBuffer, 3D listener/buffer; IID_IDirectSound3DListener/Buffer, IKsPropertySet and the EAX listener property-set GUID are present in the image **[references not traced]**; `Lock` must return guest pointers |
-| A3d.dll | absent | `A3dCreate` via LoadLibrary | answered "not found" by the host without a LoadLibrary |
-| smackw32.dll | game dir, 32-bit, base 0x10000000, relocs | 14 | lift SMACKW32.DLL as a guest DLL at 0x10000000 (its structs and callbacks come for free); HLE its own imports (USER32 41, WINMM 11 incl. `timeSetEvent` callback and waveOut, KERNEL32 43, GDI32 19). Later option: host Smacker decoder behind the 14 exports with the guest `Smack` struct layout |
-| MSVCIRT.DLL | game dir, 32-bit, base 0x780A0000, relocs | 26 incl. data (`cout`, `cerr`, `filebuf::openprot`) | lift as a guest DLL (data exports and thiscall vtables need guest memory); HLE its imports (MSVCRT 43, KERNEL32 5) |
-| MSVCRT | system (not redistributable) | 79 incl. data (`_acmdln`, `_adjust_fdiv`) | HLE: heap on the guest heap; stdio/`FILE` in guest memory; varargs (`sprintf`, `sscanf`, `printf`, `fprintf`, `vfprintf`) from guest memory; `_open/_read/_write/_lseek/_close`, `_find*` with guest `_finddata_t`; x87 helpers (`_ftol`, `_CI*`) from the lifted FPU stack (x87crt logic); `_initterm`, `_onexit`, `__dllonexit`, `qsort` call guest code; `_except_handler3`/`_XcptFilter` with eh32; `__RTtypeid`/`__RTDynamicCast` over the guest image's RTTI; `_errno`, `__p__fmode`, `__p__commode` return guest addresses |
-| WINMM | system | 1 (`joyGetPosEx`) | forward (JOYINFOEX is pointer-free) |
-| ADVAPI32 | system | 6 registry | port `src/host/registry.c` logic; HKEYs 32-bit; value buffers copied |
-| LZ32 | system | 4 | forward to x64 lz32 (OFSTRUCT is pointer-free) |
-| COMCTL32 | system | ordinal 17 | no-op |
-| Processor.dll | game dir, 32-bit, base 0x10000000, relocs | `LoadLibraryA` + `bGetProcessorInfo` | small HLE reimplementation (CPU identification) **[signature not yet derived]**; it collides with SMACKW32's base, a second reason not to lift it |
-
-Marshalling hazards by family: window procs (pointer lParams: WM_CREATE, WM_GETMINMAXINFO,
-WM_WINDOWPOSCHANGING, WM_NCCALCSIZE, WM_SETTEXT; wParam/lParam widen to 64 bits), dialog procs,
-registry (byte buffers and lengths), file APIs (WIN32_FIND_DATAA is pointer-free; OVERLAPPED is
-not used), CRT `FILE*` and `errno` identity, COM vtables (every method a thunk, `this` a guest
-object, out-pointers written as guest VAs only), DirectDraw (surface descriptors with embedded
-pointers; locked pixels), DirectSound (DSBUFFERDESC.lpwfxFormat; Lock's two pointers),
-Smacker (if not lifted: the `Smack` struct the game reads).
-
-## 6. What exists now
-
-| File | What |
-|---|---|
-| `src/host64/guest_memory.h/.c` | 4 GB window (optional fixed base), 64 KB reservations with null guard, thunk hole and tail guard, commit/decommit/protect, VA <-> host with range and commit checks, guest heap (size classes) and per-thread scratch, qword scan for leaked host pointers, PE32 mapping (fixed or relocated), IAT binding with a resolver, export lookup |
-| `src/host64/guest_ptr.h/.c` | `guest_ptr_t`, `gp_to_host`/`gp_to_guest`, `gp_copy_in/out`, `gp_store_ptr` (refuses host pointers outside the window), `gp_store_u32` (refuses values > 0xFFFFFFFF), leak counter, checked guest strings, `GP_GUEST_LAYOUT` size asserts |
-| `src/host64/guest_thunks.h/.c` | thunk registry (VA -> host function, argc, convention), `ht_invoke` (stdcall/cdecl against the guest stack, eax/edx), guest vtables of thunks, host objects behind guest COM pointers with forgery/stale checks |
-| `src/host64/probe_main.c` | `trespasser_x64_probe`: maps trespass.exe, SMACKW32, MSVCIRT, Processor.dll, binds all imports, checks the SelfMod placeholders; headless |
-| `tests/x64_tests.c` | 346 headless checks (311 + 1 skip without game files) |
-| `tools/x64_selfmod_scan.py` | the SelfMod inventory in section 4 |
-
-Build and results **[verified]** (scratchpad build, `vcvarsall amd64`):
-
-```
-cl /nologo /W3 /WX /O2 /MD /D_CRT_SECURE_NO_WARNINGS /Isrc\host64 /Iexternal\pcrecomp\runtime\win32hle ^
-   tests\x64_tests.c src\host64\guest_memory.c src\host64\guest_ptr.c src\host64\guest_thunks.c /Fe:x64_tests.exe
-x64_tests                -> 346 passed, 0 failed, 0 skipped  (exit 0)
-x64_tests C:\nonexistent -> 311 passed, 0 failed, 1 skipped  (exit 0)
-trespasser_x64_probe     -> 297 bound, 0 unresolved; 44/44 patch sites hold placeholders (exit 0)
-```
-
-Also no warnings from a `/W4` syntax pass (`cl /W4 /Zs`). Tests cover: window placement and fault isolation (null page,
-unmapped image range, last byte, tail guard all fault under SEH), VA conversion and bounds,
-read-only and decommitted pages, reservation rules, heap reuse/realloc/large blocks, scratch,
-refused host-pointer and >32-bit stores, the leak scan, guest MSG <-> host MSG, trespass.exe
-mapping (base, entry, sections, SelfMod placeholder, zeroed .bss), SMACKW32/MSVCIRT at preferred
-bases, Processor.dll relocation checked against the file, IAT binding (297) with every slot a
-thunk or a guest export, and a COM object called through a guest vtable (QueryInterface returns
-the guest object, a method that tries to return its host pointer is refused, forged/stale
-objects resolve to nothing, edx:eax returns, stdcall stack balance).
-
-Not done: no lifted code is linked into a 64-bit binary, no import shim is implemented, nothing
-has been executed as guest code.
-
-### CMake (to paste; x64-only, needs neither native32 nor the lifted code)
-
-Checked **[verified]**: pasted verbatim into a scratch project (CMake + Ninja, `vcvarsall amd64`), it
-configures and builds `host64`, `trespasser_x64_probe` and `x64_tests`, and both programs pass.
-The current `CMakeLists.txt` stops any 64-bit configure at its "host must be a 32-bit process"
-check, so this block goes **before** that check; it ends with `return()`.
-
-```cmake
-if(CMAKE_SIZEOF_VOID_P EQUAL 8)
-  set(PCRECOMP "${CMAKE_SOURCE_DIR}/external/pcrecomp" CACHE PATH "pcrecomp checkout (tools/fetch_pcrecomp.py)")
-  add_library(host64 STATIC src/host64/guest_memory.c src/host64/guest_ptr.c src/host64/guest_thunks.c)
-  target_include_directories(host64 PUBLIC src/host64 ${PCRECOMP}/runtime/win32hle)
-  target_compile_options(host64 PRIVATE /W3)
-  target_compile_definitions(host64 PRIVATE _CRT_SECURE_NO_WARNINGS)
-  add_executable(trespasser_x64_probe src/host64/probe_main.c)
-  target_link_libraries(trespasser_x64_probe PRIVATE host64)
-  target_compile_options(trespasser_x64_probe PRIVATE /W3)
-  target_compile_definitions(trespasser_x64_probe PRIVATE _CRT_SECURE_NO_WARNINGS
-    TRESPASSER_DEFAULT_GAME_DIR="${CMAKE_SOURCE_DIR}/game")
-  add_executable(x64_tests EXCLUDE_FROM_ALL tests/x64_tests.c)
-  target_link_libraries(x64_tests PRIVATE host64)
-  target_compile_options(x64_tests PRIVATE /W3)
-  target_compile_definitions(x64_tests PRIVATE _CRT_SECURE_NO_WARNINGS)
-  return()
-endif()
-```
-
-## 7. Remaining blockers, in priority order
-
-1. **Runtime spine for x64**: define the 21 runtime symbols, the machine lock, guest TIB and
-   stacks, `recomp_lookup_import` -> `ht_invoke` trampoline, and host -> guest calls; then link
-   the lifted code into a 64-bit binary (compiles today, links with a stub only).
-2. **Import shims**: 257 imports across KERNEL32/USER32/GDI32/MSVCRT/ADVAPI32/LZ32/WINMM/
-   COMCTL32/DDRAW, each with argc/convention and marshalling; MSVCRT is the largest and
-   includes varargs, `FILE`, RTTI and SEH entry points.
-3. **DirectDraw/Direct3D layer as guest COM objects**: move `src/host/ddraw` objects to thunk
-   vtables and guest-memory surfaces/descriptors (the D3D11 renderer itself stays host-side).
-4. **SelfMod lift** with `patch_sites` and its differential validation; until then the software
-   renderer has no x64 path (the D3D11 renderer does not use SelfMod **[inferred]**).
-5. **Guest DLLs and audio**: lift SMACKW32.DLL and MSVCIRT.DLL (their own imports need shims;
-   SMACKW32's `timeSetEvent`/waveOut callbacks), HLE DirectSound (+3D/EAX as used) and
-   Processor.dll; window procs, dialogs and threads (Suspend/Resume) under the machine lock.
-
-## 8. Acceptance criteria for the 64-bit process
-
-* Process Explorer (or `IsWow64Process` = FALSE on x64 Windows) shows a 64-bit process; the
-  module list contains no 32-bit DLL (no SMACKW32, MSVCIRT, Processor, msvcrt-x86, ddraw-x86).
-* Game data loads (`*.tpa`, `*.smk`, menu `.ddf`/`.tga`, `.swp`), the intro movie plays.
-* Main menu works; New Game starts; the Beach level loads.
-* Mouse and keyboard input work in menu and gameplay.
-* Audio plays (music, effects, 3D positioned sounds).
-* Both renderers draw: software (lifted rasteriser + lifted SelfMod) and D3D11.
-* SelfMod native x86 entries = 0 (no native execution path exists in the binary).
-* Guest pointer leaks = 0: `gp_leak_count()` = 0 and `gm_bad_va_count()` = 0 at exit, and a
-  qword scan of guest memory for host-module and host-heap addresses finds nothing.
+1. **First manual gameplay test** of `build\cmake\clangcl-x64\bin\trespasser_recomp.exe`: launcher, menus, New Game,
+   a level, save and load, audio, input, Alt+Tab, exit, for each profile.
+2. **Display parity**: native-resolution 2D and HUD as on x86 (see Display above), then manual checks of windowed,
+   borderless, monitor choice, DPI scaling, mouse position, Alt+Tab and Alt+Enter.
+3. **Videos**: done for the build; manual playback check pending (intro, New Game, a custom level's video, Skip
+   Intro, Esc). `tools\build.ps1` builds the Linux build's pinned FFmpeg (n7.1.1, LGPL-only, the Smacker
+   demuxer and decoders only, `tools/ffmpeg-bootstrap.sh`) once into `build\deps\ffmpeg` with MSYS2's shell and
+   clang-cl, statically against the host's DLL C runtime; no SMACKW32.DLL. It needs MSYS2 with `make` and `git`
+   (`C:\msys64`) and network for the first build; without them the build warns and the game skips its videos.
+4. **Direct3D 11** **[verified offscreen on WARP: d3d11_seam_tests; not confirmed in play]**: the x86 host's D3D11 renderer and ASSAO (`src/host/ddraw`) are
+   the AMD64 program's GPU backend through `d3d11_seam.h` (`linux_d3d11.c`, `linux_render_host.c`), beside Vulkan behind
+   the same operations of `linux_d3d.h`. The renderer keeps its own objects; the 64-bit host hands it only host memory
+   (vertices, prepared BGRA textures, readback and overlay boxes), never guest structures. `auto` and `d3d11` choose it
+   on Windows, as on x86; Vulkan is probed only when asked for. Water refraction, the enhanced sky, fog, ASSAO and the
+   geometry bridge, MSAA, texture filtering, the render box, the render thread and the shader cache are the x86 code
+   paths. A window that cannot present with D3D11 continues with Software and says so (`[renderer] ... D3D11 window
+   init failed`). HD videos are the x86
+   `video_hd.c` session drawn by the renderer's video pipeline (`video_gpu.c`, `d3d11_seam_present_video`), or by
+   Vulkan's on Linux, with their subtitles at the window's size; Software keeps the original playback, as on x86. The
+   game's perspective-textured and bump software polygons are drawn by the GPU on the 1.0.116 lift
+   (`gpu_polygons.c`, shared with x86; `JPT_GPU_POLYGONS=0` and `JPT_GPU_BUMP=0` keep them on the CPU).
+   `d3d11_seam_tests` checks the seam's pixels offscreen (Windows only): presentation and overlays, fog, sky, water
+   refraction, ASSAO, MSAA, texture filtering, texture lifetime, device loss, restarts, the render thread, video frames
+   and GPU polygons. Neither the videos nor the GPU polygons have been confirmed in play.
+5. **Packaging and migration** **[verified: test-release-check, static packaging tests; no package built]**:
+   `tools\package.ps1` packages the AMD64 Release as `...-windows-x64.zip` with the x64 VC++ runtime
+   (`vcruntime140.dll`, `vcruntime140_1.dll`, `msvcp140.dll`, `msvcp140_2.dll`) and the FFmpeg licence and source offer,
+   and `tools\verify-release.ps1` refuses a 32-bit program or library in it. The 64-bit program installs only a package
+   whose program is x86-64 (`update_tests`). It keeps the 32-bit releases' `user_data` layout and moves an older `user`
+   folder as they did. The published 32-bit launchers only ask for a `windows-x86` ZIP, so packaging also writes the
+   AMD64 ZIP under that name. **[verified: `update_tests` on a synthetic 32-bit installation with the download, staging
+   and install steps those launchers share with this source; the published v0.1.6 helper itself was not run]**: the
+   upgrade replaces every program file, keeps game, saves, settings and custom levels, and rolls back from a failure at
+   any replacement. A replacement cut off midway can leave 32-bit and 64-bit files mixed until the package is copied
+   over; closing that window would need the programs to stop importing the Visual C++ runtime DLLs.
+6. **Imports**: 271 of 297 bind to an implementation (245 in the host, msvcirt's 26 through the lifted DLL). The other 26
+   are not reached by any headless run: the guest's Win32 dialogs and window properties (user32, 12), `WinExec`,
+   `InitCommonControls` (comctl32 #17), `joyGetPosEx` (the SDL3 gamepad replaces it) and msvcrt RTTI, SEH and CRT
+   helpers. A call to one stops the game with `HLE missing: module!function` in the log.
+7. The shared suites not yet built for AMD64, and `linux_paths_tests` with Windows fixtures.

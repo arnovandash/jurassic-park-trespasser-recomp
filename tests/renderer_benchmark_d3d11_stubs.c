@@ -1,4 +1,4 @@
-/* The host functions the Direct3D 11 backend calls, for the benchmark and ao_fog_tests. */
+/* The host functions the Direct3D 11 backend calls, for its offscreen tests and benchmark. */
 #include <windows.h>
 
 #include <d3d11.h>
@@ -10,7 +10,11 @@
 #include "perf_sections.h"
 #include "ddraw/d3d_legacy.h"
 #include "ddraw/renderer_backend.h"
+#ifdef JPT_HOST64
+#include "render_host.h"
+#else
 #include "host.h"
+#endif
 #include "host_policy.h"
 
 uint32_t g_cur_func;

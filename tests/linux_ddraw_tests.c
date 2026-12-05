@@ -1,7 +1,7 @@
 /* The Linux DirectDraw layer, called through its guest COM objects the way the game calls it: a vtable of thunks in guest memory,
  * `this` first, structures at their 32-bit layouts. Covers the device (interfaces, caps, cooperative level, the virtual 16 bpp
  * display and its modes), the primary flip chain, Lock / Unlock / Flip / Blt / BltFast with colour keys, surface loss on a mode
- * change, stale objects, and the presented frame reaching the (virtual) host window unconverted. */
+ * change, stale objects, the presented frame reaching the (virtual) host window unconverted, and the primary's gamma ramp. */
 #include <stdlib.h>
 
 #include "linux_ddraw.h"
@@ -288,6 +288,51 @@ static void test_flip_stress(void) {
     CHECK(lx_ddraw_surface_count() >= 2, "no surface was lost or leaked by %d flips (%u live)", ROUNDS, lx_ddraw_surface_count());
 }
 
+static uint32_t expected_xrgb(uint16_t p) {
+    uint32_t r = (p >> 11) & 31, g = (p >> 5) & 63, b = p & 31;
+    r = r << 3 | r >> 2, g = g << 2 | g >> 4, b = b << 3 | b >> 2;
+    return (255 - r) << 16 | (g / 2) << 8 | b;
+}
+
+static void test_gamma(void) {
+    static uint32_t want[W * H];
+    static uint16_t ramp[3][256], got[3][256];
+    uint32_t iid = g_scratch + 0x5000, out = g_scratch + 0x5040, locked = g_scratch + 0x5100, ramp_va = g_scratch + 0x6000, gamma = 0, bits;
+    static const uint8_t d4[8] = { 0xAD, 0x7A, 0x00, 0xC0, 0x4F, 0xC2, 0x9B, 0x4E };
+    const lx_virtual_state_t* v = lx_virtual_state();
+    uint16_t* px;
+    unsigned before;
+    put_guid(iid, 0x69C11C3Eu, 0xB46B, 0x11D1, d4);
+    CHECK(com(s_back, S_QI, 3, iid, out) == E_NOINTERFACE, "only the primary surface has a gamma control");
+    CHECK(com(s_front, S_QI, 3, iid, out) == 0 && (gamma = rd(out)) != 0, "QueryInterface(IID_IDirectDrawGammaControl) on the primary");
+    if (!gamma) return;
+    CHECK(com(gamma, 3, 3, 0u, ramp_va) == 0 && gp_copy_in(got, ramp_va, sizeof got) && got[0][0] == 0 && got[1][128] == 128 * 257 && got[2][255] == 0xFFFF,
+          "the ramp starts as the identity");
+
+    CHECK(lock(s_front, locked) == 0, "Lock the front buffer");
+    bits = rd(locked + 36);
+    px = (uint16_t*)gm_ptr_checked(bits, W * H * 2, 1);
+    for (int i = 0; i < W * H; i++) px[i] = (uint16_t)(i * 31), want[i] = expected_xrgb(px[i]);
+    com(s_front, S_UNLOCK, 2, bits);
+    CHECK(v->last.format == LX_PF_RGB565, "an identity ramp leaves the frame unconverted");
+
+    for (int i = 0; i < 256; i++)
+        ramp[0][i] = (uint16_t)((255 - i) * 257), ramp[1][i] = (uint16_t)((i / 2) * 257), ramp[2][i] = (uint16_t)(i * 257);
+    gp_copy_out(ramp_va, ramp, sizeof ramp);
+    before = v->presents;
+    CHECK(com(gamma, 4, 3, 0u, ramp_va) == 0 && v->presents == before + 1, "SetGammaRamp presents the primary again");
+    CHECK(v->last.format == LX_PF_XRGB8888 && v->last_checksum == fnv((const uint8_t*)want, sizeof want),
+          "each channel of the presented frame went through its ramp (0x%08X)", v->last_checksum);
+    CHECK(com(gamma, 3, 3, 0u, ramp_va + sizeof ramp) == 0 && gp_copy_in(got, ramp_va + sizeof ramp, sizeof got) && !memcmp(got, ramp, sizeof ramp),
+          "GetGammaRamp returns the ramp that was set");
+    CHECK(com(gamma, 4, 3, 0u, 0u) == E_INVALIDARG, "SetGammaRamp without a ramp is refused");
+
+    for (int i = 0; i < 256; i++) ramp[0][i] = ramp[1][i] = ramp[2][i] = (uint16_t)(i * 257);
+    gp_copy_out(ramp_va, ramp, sizeof ramp);
+    CHECK(com(gamma, 4, 3, 0u, ramp_va) == 0 && v->last.format == LX_PF_RGB565, "the identity ramp restores the unconverted frame");
+    com(gamma, 2, 1);
+}
+
 static void test_mode_change_and_release(void) {
     CHECK(com(s_dd, DD_SETMODE, 4, 800u, 600u, 16u) == 0, "SetDisplayMode 800x600x16");
     CHECK(com(s_front, S_ISLOST, 1) == DDERR_SURFACELOST && com(s_back, S_ISLOST, 1) == DDERR_SURFACELOST, "surfaces of the old mode are lost");
@@ -325,6 +370,7 @@ int main(void) {
     test_blits();
     test_surface_dc();
     test_flip_stress();
+    test_gamma();
     test_mode_change_and_release();
     harness_stop();
     printf("linux_ddraw_tests: %d checks, %d failures\n", g_checks, g_failures);

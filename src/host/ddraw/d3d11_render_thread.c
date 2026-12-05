@@ -5,7 +5,7 @@
 #include <string.h>
 
 #include "frame_metrics.h"
-#include "host.h"
+#include "render_host.h"
 #include "render_queue_metrics.h"
 
 typedef struct {

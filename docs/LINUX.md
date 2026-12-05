@@ -76,7 +76,7 @@ Windows build), then starts the game when **Play** is pressed. Every page and se
 | `--launcher` | show the launcher even when it is turned off (Shift at start is not available on Linux) |
 | `--skip-launcher` | skip it once, unless the game files are not ready |
 | `--launcher-renderer auto\|software` | what draws the launcher's own window, for this run only; `software` needs no Vulkan (docs/LAUNCHER.md). The game's renderer does not change |
-| `--run` | start the game at once, without the launcher |
+| `--run` | accepted, as by the Windows program; the launcher still opens (`--skip-launcher` starts the game at once) |
 | `--dry-run`, `--bootstrap-headless` | the headless modes of the earlier bring-up |
 | `--renderer`, `--graphics-card` | override the renderer and the Vulkan card for this run |
 | `--aspect-ratio`, `--msaa`, `--vsync`, `--display-mode`, `--monitor`, `--window-size`, `--presentation`, `--show-fps`, `--skip-intro`, `--video-subtitles`, `--ambient-occlusion` | override that setting for this run (the same spellings as on Windows) |
@@ -117,7 +117,7 @@ report is in the log, which the launcher's **Logs folder** button opens.
   message box (no external tool) and stderr say why, name the log, and state that the saved renderer setting was not changed. The
   launcher still opens and shows the Vulkan device list (empty when there is none).
 * **Window.** `Monitor`, `Display mode` (borderless starts fullscreen on that monitor) and `Window size` reach the SDL window; F11
-  switches fullscreen. The SDL window carries the port icon and the application ID below.
+  switches fullscreen and saves `display_mode`. The SDL window carries the port icon and the application ID below.
 
 ### Application identity
 
@@ -299,6 +299,9 @@ two together.
 * **Audio log.** One line after the device opens (`SDL3 pacer active (policy 1): source 22050 Hz ..., device N Hz, ..., queue target N
   periods`) and one at shutdown with the underruns, backlog drops, queue minimum and maximum and the longest wake-up gap; they
   separate our bugs from device jitter. `JPT_AUDIO_STATS=1` still logs while running.
+* **Menu sounds.** The menus read `<Installed Directory>\menu.tpa`, and the Installed Directory is the saves drive (`D:`), so the
+  game's own `data\Menu.tpa` answers for it, as on x86 (`[menu-audio] original selection sound restored`). The selection sound plays
+  at the menu level of the x86 build (`menu_audio.c`).
 * **Input log.** `JPT_INPUT_STATS=1` logs the mouse totals (SDL motions, absolute and relative motions that reached the guest,
   buttons, wheel, context switches) at each change of input context and at shutdown, never per event. The pointer path is the
   explicit input context of `host_policy.h`; `SetCursorPos` only stores the position (`tests/test_linux_artifact.py` reads it).
@@ -449,7 +452,9 @@ One way out (`linux_shutdown.*`, `linux_guest_quit.*`). The window's close butto
   waits (3 s) until every guest thread has returned, then guest memory is freed. If one does not end, guest memory stays mapped.
 * **Order.** guest stops, machine released, guest threads joined, DirectSound (SDL audio stopped first, then the buffers), DirectDraw, GDI,
   user32, the SDL window, modules, paths, guest memory, `STOPPED`. The backend's `destroy` quits SDL video once.
-* **Exit code** 0 when the user asked to quit (SIGTERM included), whatever the game returned on its way out; else the guest's.
+* **Exit code** 0 when the user asked to quit (SIGTERM included), whatever the game returned on its way out. Otherwise the x86 rules
+  (`src/common/jpt_exit_policy.h`): WinMain's 1 through the CRT's `exit()` (the menu Quit) is 0, its 0 (start-up not completed) 6,
+  any other `exit()` 7, and a direct `ExitProcess(n)` n.
 * **The display resets seen after Ctrl+C** were focus changes: leaving the window for the terminal sends `WM_ACTIVATEAPP(0)`, coming back
   `(1)`, and the game restores and sets its display mode again each time (`linux_shutdown_tests` reproduces it without any signal).
 * The MSVCIRT lift now seeds the code addresses its code takes as immediates (`push offset f`), which include the `_onexit` handlers the
@@ -628,8 +633,7 @@ in `src/linux/linux_host.c`, `linux_overrides.c` and `linux_features.c`.
   list filter (`ce_gameplay.c`), Active AI (`active_ai.c`), the official Patch 1.1 (`patch117*.c`, its level files served fixed from the
   LZ calls through `patch117_level_bytes`), the pelvis and water physics (`physics_fixes.c`), the terrain tolerances, the field of view
   (`widescreen.c`, the part that does not need the display's mode table), Skip Intro (`skip_intro.c`, the game's own NoVideo branch), the
-  F3 and F10 menus (`debug_menu.c`, `overlay.c`, `objectives.c`, `cheats.c`), the minimap and the language (`l10n.c`: game text through LoadStringA, the voice captions, the level TEXT actions and the menu DDF files translated into the cache). Windows-only: the mode table and the
-  Direct3D engine limits, the GDI and Direct3D 11 painters (`debug_menu_win.c`, `ce_quick.c`).
+  F3 and F10 menus (`debug_menu.c`, `overlay.c`, `objectives.c`, `cheats.c`), the engine limits of a hardware renderer (`engine_limits.c`: draw distance, World Detail, texture size and memory), the minimap and the language (`l10n.c`: game text through LoadStringA, the voice captions, the level TEXT actions and the menu DDF files translated into the cache). Windows-only: the mode table, the GDI and Direct3D 11 painters (`debug_menu_win.c`, `ce_quick.c`).
 - **Menus.** `debug_menu_panel.cpp` is the Dear ImGui code both hosts draw the panels, the compass and the minimap with; Linux draws it
   into a copy of the presented frame through the CPU backend `imgui_software.cpp` (`linux_panel.c`), at the guest's resolution. Keys,
   characters, the pointer and the pad go through `lx_hostkeys_filter`, the user32 events and `lx_features_pointer_*`.
@@ -672,22 +676,28 @@ is below; nothing is copied.
   HLE), from the game's frozen gameplay picture.
 * **Hit tests and hover.** The game still does them: the pad or the mouse moves the game's pointer, its controls draw their own hover
   and pressed flags, and the layer shows what the game reports. The pointer sprite is hidden under pad focus.
-* **Controls card (F2, View).** `linux_card.c`: the card and the hint are the Windows model (`jpt_prompt_card`, `jpt_card_fit`, the
-  translations, the tokens of the keymap and bindings, `pad_glyph_coverage` for the glyphs) drawn by the host's overlay stage inside the
-  picture's rectangle. The Windows card is an entry of the game's text overlay; here the host draws it, so the same rows, columns and
-  glyphs appear, translated, and the game's own text is untouched. F2 reaches the shared overlay owner; the UI loop opens and closes it.
+* **Controls card (F2, View) and button prompts.** The Windows host's `tutorial_prompts.c` runs unchanged: the card and its hint are
+  entries of the game's text overlay, and the game's tutorial lines carry key and controller glyphs of the device in use, all drawn
+  through the game's own `TextOutA` (`linux_prompts.c` is its GDI side). F2 reaches the shared overlay owner; the UI loop opens and
+  closes the card.
 * **Pad in the menus.** `gamepad_ui.c` is the Windows host's UI-loop step (shortcuts over gameplay, host menus, the game's menus through
   `gamepad_menu.c`); Windows and Linux call it. D-pad and left stick move focus, A clicks, B and Start are Escape, View opens the card.
   Keyboard and mouse input from the user switches the device back (host-made keys and clicks are marked and do not).
 * **Russian.** The display code page reaches the text rasteriser (`lx_text_set_codepage` follows the language), the painter and the
   card. Proven by pixels: the same bytes draw different glyphs in 1251 and 1252, all 64 letters have glyphs, and the front end, the
   loading screen, the card, the panels and the video subtitles draw Cyrillic.
-* **Not done.** The Windows widescreen modes (the mode table override) are not on Linux, so the guest stays at its own mode and
-  menus only take the HD path at 640x480; save pictures written by Windows (`.jpg`) are not read on Linux and the reverse.
+* **Gameplay screen.** The widescreen mode hook, the Hor+ camera, the registry `Width`/`Height` answer and the DirectDraw mode list are
+  shared with the Windows x86 host (`linux_display.c`): gameplay plays at the Aspect Ratio setting's screen (4:3 800x600, 16:9
+  1024x576, 16:10 960x600, 21:9 1280x540, 32:9 2048x576) and the 3D target follows the Resolution setting at that shape.
+* **Menus at the render resolution.** The x86 menu canvas (`ui_canvas.c`) and gameplay text scaling (`game_text.c`) are
+  shared with the Windows x86 host.
+* **Not done.** The gameplay 2D picture and HUD are not drawn at the render resolution as on Windows x86: the host's
+  overlays are composed at the gameplay screen and scaled into the picture, and the HD videos are not part of this host.
 
-Suites: `linux_frontend_tests` (219 checks: scene reading, painter, text, compositor geometry, pointer, resize, session, performance,
-loading, card), `linux_gamepad_tests` (73: menu navigation, Start/View/B, device sharing), `linux_save_files_tests` (save pictures),
-`linux_overrides_tests` (F2 through the host key table, 33 overrides of 72 installed).
+Suites: `linux_frontend_tests` (scene reading, painter, text, compositor geometry, pointer, resize, session, performance,
+loading), `linux_prompts_tests` (the controls card, its hint and inline key glyphs), `linux_gamepad_tests` (menu
+navigation, Start/View/B, device sharing), `linux_save_files_tests` (save pictures), `linux_overrides_tests` (F2 through
+the host key table, the installed overrides).
 
 ## Next blocker
 

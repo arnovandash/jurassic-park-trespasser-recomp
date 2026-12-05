@@ -2,7 +2,8 @@
   "schema": 1,
   "repository": "saulob/jurassic-park-trespasser-recomp",
   "asset_prefix": "JurassicParkTrespasserRecompiled",
-  "windows_suffix": "windows-x86",
+  "windows_suffix": "windows-x64",
+  "windows_bridge_suffix": "windows-x86",
   "linux_suffix": "x86_64",
   "program": "trespasser_recomp.exe",
   "updater": "trg-updater.exe"

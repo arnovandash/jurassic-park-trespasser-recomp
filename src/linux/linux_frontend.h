@@ -9,18 +9,21 @@
 
 #include "linux_window.h"
 
-/* Installs the overrides the front end needs (window centring, the loading screen); 0 when one is missing. */
-int lx_frontend_install(void);
+/* Installs the loading screen's overrides. */
+void lx_frontend_install(void);
 void lx_frontend_reset(void);
 /* The front end shows HD menus and loading screens at all (a launcher setting on Windows, on here). */
 void lx_frontend_enable(int enabled);
 int lx_frontend_enabled(void);
 
+/* The UI canvas of the frame being presented (RGB565, TSYNC_UNWRITTEN transparent, pitch in pixels) over a guest screen of
+ * guest_w x guest_h; NULL once it is. */
+void lx_frontend_set_ui_layer(const uint16_t* bits, long pitch, int guest_w, int guest_h);
 /* Before a frame of the guest's screen is shown in a window of window_w x window_h: the menus the game has open are read and their
- * layer painted. Returns 1 when a layer is ready for lx_frontend_compose. */
+ * layer painted. Returns 1 when the frame is composed at the window's resolution: a menu layer, the UI canvas or subtitles. */
 int lx_frontend_frame(int guest_w, int guest_h, int window_w, int window_h);
-/* The layer over the guest's picture, in the window's resolution: black bars around the picture, the picture scaled into its
- * rectangle, the layer and the pointer on top (XRGB8888, an internal buffer valid until the next call). 0 when there is no layer. */
+/* The guest's picture in the window's resolution, black bars around it, with the HD layer and its pointer or else the UI canvas,
+ * and the video subtitles, on top (XRGB8888, an internal buffer valid until the next call). 0 when there is none of them. */
 int lx_frontend_compose(const lx_frame_t* in, lx_frame_t* out, int window_w, int window_h, int stretch);
 /* The frame is shown: the layer and pointer are cleared until the next frame sets them. */
 void lx_frontend_frame_done(void);
@@ -33,7 +36,7 @@ void lx_frontend_file_deleted(const char* guest_path);
 
 /* What the last frame showed. */
 typedef struct {
-    unsigned frames_with_layer, composed_frames;
+    unsigned frames_with_layer, canvas_frames, composed_frames;
     int layer_w, layer_h, view_x, view_y, view_w, view_h;
     int pointer_drawn;
 } lx_frontend_stats_t;

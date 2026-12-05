@@ -141,7 +141,7 @@ function Test-SamePath([string]$A, [string]$B) {
 $nestedGate = [bool]$env:JPT_GATE_OWNER_ROOT -and (Test-SamePath $env:JPT_GATE_OWNER_ROOT $root)
 $buildDir = if (-not $BuildDir) { Join-Path $root 'build\cmake\msvc-x86' } elseif ([IO.Path]::IsPathRooted($BuildDir)) { $BuildDir } else { Join-Path $root $BuildDir }
 $buildDir = [IO.Path]::GetFullPath($buildDir)
-$buildDir64 = Join-Path $root 'build\cmake\msvc-x64'
+$buildDir64 = Join-Path $root 'build\cmake\clangcl-x64'
 $hostShell = (Get-Process -Id $PID).Path
 if ($WindowsOnly -and $LinuxOnly) { Write-Host 'FAILED: -WindowsOnly and -LinuxOnly exclude each other.' -ForegroundColor Red; exit 1 }
 if ($Build -and $NoBuild) { Write-Host 'FAILED: -Build (build only) and -NoBuild (run the programs already built) exclude each other.' -ForegroundColor Red; exit 1 }
@@ -261,8 +261,39 @@ Add-Exes $s @(
     , @('host_tests', 'input and capture state machine, deferred activation through the game''s frame loop and a level load that begins while the game is inactive (the loader does not advance until it is told it is active), hotkeys, shutdown, Safe Mode, filesystem mapping, readbacks, D3D6 to D3D11 translation, shaders, hand and physics', 400000)
     , @('engine_heaps_tests', 'the lifted arrays and heaps full, past full and out of memory: the load ends before anything is written, the guard is never reached', 160)
     , @('x87_tests', 'the patched runtime: x87 ring, inline rounding, per-site call cache', 50)
-    , @('x64_tests', 'x64 groundwork: guest address space, pointer marshalling, leak detection, COM handles', 0, @{ Arch = 'x64' })
+    , @('x64_tests', 'Windows AMD64: guest address space, pointer marshalling, leak detection, COM handles', 300, @{ Arch = 'x64' })
 )
+
+# The 64-bit host's suites, built for Windows AMD64 (build\cmake\clangcl-x64) and run here with the gate's TMPDIR; the
+# Linux half runs the same sources on Linux.
+$s = 'Windows AMD64 host'
+foreach ($row in @(
+        , @('linux_call_spine_tests', 'the call spine: guest calls, imports, SelfMod dispatch, machine lock', 20)
+        , @('linux_guest_ptr_tests', 'guest pointers and strings at the window''s edges', 15)
+        , @('linux_cs_tests', 'guest critical sections', 2)
+        , @('linux_user32_tests', 'user32 HLE: windows, messages, dialogs', 80)
+        , @('linux_gdi_tests', 'gdi32 HLE', 70)
+        , @('linux_prompts_tests', 'the controls card, its hint and inline key glyphs drawn through the game''s text overlay, at every size and translated', 40)
+        , @('linux_ddraw_tests', 'DirectDraw HLE over guest memory', 70)
+        , @('linux_display_tests', 'gameplay display of the 64-bit host: registry Width/Height, DirectDraw modes within the game''s 20-entry table, SetDisplayMode', 40)
+        , @('presentation_tests', 'display plan and window presentation shared with the x86 host: box, gameplay screen, Hor+, mode list, mouse mapping', 100)
+        , @('linux_crash_tests', 'the fatal fault report, from a real access violation in a child process', 14)
+        , @('linux_boot_tests', 'headless boot of every installed version; the game''s font constructor and word wrap probed on each (DATA UNAVAILABLE without the game)', 0)
+        , @('linux_stream_tests', 'file streams and the audio stream pool', 300)
+        , @('linux_level_abort_tests', 'a level that cannot be loaded safely stops the game', 21)
+        , @('linux_d3d_tests', 'Direct3D HLE to the renderer interface, texhw packages', 500)
+        , @('d3d11_seam_tests', 'Direct3D 11 behind the 64-bit host''s GPU operations on WARP with an offscreen target (no window): draws, overlays, presentation, sky, water, ASSAO, MSAA, filtering, textures, device loss, restarts, render thread', 200)
+        , @('win64_timing_tests', 'Windows AMD64 sleep of the machine lock hand-over: a high-resolution wait, not the scheduler tick', 1)
+        , @('linux_overrides_tests', 'the shared overrides and kernels over stub lifts: install sets, call forms, threads; polygon submission through the override with the lift''s GSUB callees bound and a thunk Direct3D device', 130)
+        , @('linux_gamepad_tests', 'SDL3 gamepad layer over a fake backend: mapping, gameplay, menus, video skip through PeekMessageA (A, B, Start; held, unfocused, held into the next menu), hotplug, rumble', 70)
+        , @('linux_hotkey_tests', 'host hotkeys and settings', 37)
+        , @('linux_startup_tests', 'the command line build.ps1 passes, a stray argument refused with its cause, the requested log file opened before the arguments are parsed', 25)
+        , @('linux_hle_tests', 'kernel32 and msvcrt HLE, UTF-8 paths with spaces and Cyrillic', 76)
+        , @('linux_save_files_tests', 'saves and their pictures, x86 .jpg pictures included', 39)
+        , @('update_tests', 'auto update of the AMD64 build: the 32-bit release upgrades to it, an x86 package is never installed over it', 250)
+        , @('vulkan_policy_tests', 'renderer selection: the setting asked for and the renderer that draws, both in the session log', 400))) {
+    Add-Suite $s 'exe' "win64:$($row[0])" $row[1] @{ MinChecks = $row[2]; Arch = 'x64'; Exe = $row[0] }
+}
 
 $s = 'Input and controls'
 Add-Exes $s @(
@@ -401,7 +432,7 @@ Add-Python $s @(, @('test_player_polish.py', 'gamepad icon in the executable and
 Add-Exes $s @(
     , @('bug_report_tests', 'Bug Report page without a window or network: JSON, service address, log choice, privacy filter, report and preview, client against a stand-in transport, My Reports, nothing sent on its own', 500)
     , @('crash_dump_tests', 'Windows crash minidump naming, non-overwrite numbering and MDMP signature write', 15)
-    , @('update_tests', 'auto update: versions, release JSON, SHA-256, ZIP safety and staging, jobs, install and rollback, address policy, protected paths and the release asset contract', 250)
+    , @('update_tests', 'auto update: versions, release JSON, SHA-256, ZIP safety and staging, jobs, install and rollback, the upgrade from the 32-bit release, address policy, protected paths and the release asset contract', 250)
     , @('update_network_tests', 'auto update failures against a scripted loopback HTTP server: 504, dropped connections, stalls, redirects, retries', 20)
     , @('process_probe_tests', 'which other processes block an update: never the current launcher, a live game session or another launcher of the same installation do, other installations and exited processes do not', 35)
     , @('update_helper_tests', 'the update helper as a real process: waits for its parent, takes the installation''s update lock, replaces files, rolls back, restarts the program', 50)
@@ -446,7 +477,8 @@ Add-Suite $s 'check' 'working tree unchanged' 'no tracked, staged or untracked f
 # inside this process and are light; everything else is normal.
 $heavySuites = 'host_tests', 'frontend_tests', 'debug_menu_tests', 'launcher_tests', 'ao_tests', 'ao_fog_tests', 'ce_gpu_tests',
     'video_tests', 'video_vulkan_tests', 'script_draw_tests', 'vulkan_policy_tests', 'vulkan_render_tests', 'vulkan_runtime_tests',
-    'renderer_benchmark_d3d11_tests', 'renderer_benchmark_vulkan_tests', 'linux audio probe', 'tests\gate_tests.ps1'
+    'renderer_benchmark_d3d11_tests', 'renderer_benchmark_vulkan_tests', 'win64:d3d11_seam_tests', 'linux audio probe',
+    'tests\gate_tests.ps1'
 foreach ($suite in $suites) {
     $suite.Options['Memory'] = if ($heavySuites -contains $suite.Name) { 'heavy' } elseif ($suite.Kind -eq 'check') { 'light' } else { 'normal' }
 }
@@ -465,6 +497,7 @@ $helperTestFiles = @{
     'tests\linux_fake_guest.h' = 'guest functions in the lifter style used by the Linux call spine tests'
     'tests\linux_win32_harness.h' = 'shared set-up of the Linux user32, gdi32 and ddraw suites'
     'tests\fault_guard.h' = 'shared helper of x64_tests: access-violation probes on Windows and POSIX'
+    'tests\temp_tree.h' = 'shared removal of a suite''s own TMPDIR folder without a shell: linux_save_files_tests, linux_level_abort_tests and linux_d3d_tests'
     'tests\linux_suites.json' = 'classification of the suites for the Linux gate (tools/linux_gate.py)'
     'tests\smk_fixture.h' = 'shared generator of a synthetic Smacker file: smacker_ffmpeg_tests'
     'tests\level_fixtures.h' = 'shared generator of synthetic scenes, worlds and texture sets: custom_level_tests and custom_level_session_tests'
@@ -1047,9 +1080,18 @@ function Show-BuildWarnings([string[]]$Lines) {
     return @($Lines | Where-Object { $_ -match ':\s*(warning|Warning)\s+[A-Z]+\d+' -and $_ -notmatch '[\\/](external|third_party)[\\/]' -and $_ -notmatch 'pcrecomp' })
 }
 
+function Get-SuiteExe($Suite) { if ($Suite.Options['Exe']) { $Suite.Options['Exe'] } else { $Suite.Name } }
+
 function Invoke-Configure([string]$Folder, [string]$Arch) {
-    $arguments = @('-S', $root, '-B', $Folder, '-G', 'Ninja', '-DCMAKE_BUILD_TYPE=RelWithDebInfo', '-DCMAKE_C_COMPILER=cl', '-DCMAKE_CXX_COMPILER=cl',
-        '-DTRESPASSER_GEN_OPT=/Od', '-DTRESPASSER_TRACE=OFF')
+    $arguments = if ($Arch -eq 'x64') {
+        $ffmpeg = Sync-FFmpegX64
+        if (-not $ffmpeg) { Write-Host "  NOTE: no FFmpeg for the AMD64 host ($script:FFmpegProblem): its Smacker suites report DATA UNAVAILABLE." -ForegroundColor Yellow }
+        @('-S', $root, '-B', $Folder, '-G', 'Ninja', '-DCMAKE_BUILD_TYPE=RelWithDebInfo', '-DCMAKE_C_COMPILER=clang-cl', '-DCMAKE_CXX_COMPILER=clang-cl',
+            '-DCMAKE_LINKER=lld-link', '-DJPT_LINUX_GEN_OPT=/clang:-O1') + @(if ($ffmpeg) { "-DFFMPEG_ROOT=$ffmpeg" })
+    } else {
+        @('-S', $root, '-B', $Folder, '-G', 'Ninja', '-DCMAKE_BUILD_TYPE=RelWithDebInfo', '-DCMAKE_C_COMPILER=cl', '-DCMAKE_CXX_COMPILER=cl',
+            '-DTRESPASSER_GEN_OPT=/Od', '-DTRESPASSER_TRACE=OFF')
+    }
     return Invoke-Process 'cmake' $arguments $root 1800 "cmake configure $Arch" 'build'
 }
 
@@ -1058,6 +1100,11 @@ function Build-TestTargets([string]$Folder, [string]$Arch, [string[]]$Targets) {
     $problem = Get-MsvcProblem
     if ($problem) { return $problem }
     $null = Enter-Msvc $Arch
+    if ($Arch -eq 'x64') {
+        $llvm = Join-Path $env:VSINSTALLDIR 'VC\Tools\Llvm\x64\bin'
+        if (-not (Test-Path -LiteralPath (Join-Path $llvm 'clang-cl.exe'))) { return "the Windows AMD64 host needs clang-cl: install the 'C++ Clang tools for Windows' component of Visual Studio" }
+        if (-not ($env:PATH -split ';' | Where-Object { $_ -eq $llvm })) { $env:PATH = "$llvm;$env:PATH" }
+    }
     if (-not (Test-Path -LiteralPath (Join-Path $Folder 'build.ninja'))) {
         Write-Host "  configuring $Folder (first use)" -ForegroundColor DarkGray
         $configure = Invoke-Configure $Folder $Arch
@@ -1080,7 +1127,7 @@ function Export-CompileCommands {
         $null = Enter-Msvc 'x86'
     }
     $plans = @(@{ Folder = $buildDir; Name = 'x86'; Targets = @($allSuites | Where-Object { $_.Kind -eq 'exe' -and $_.Options['Arch'] -ne 'x64' } | ForEach-Object { $_.Name } | Sort-Object -Unique); Required = $true },
-        @{ Folder = $buildDir64; Name = 'x64'; Targets = @($allSuites | Where-Object { $_.Kind -eq 'exe' -and $_.Options['Arch'] -eq 'x64' } | ForEach-Object { $_.Name }); Required = $false })
+        @{ Folder = $buildDir64; Name = 'x64'; Targets = @($allSuites | Where-Object { $_.Kind -eq 'exe' -and $_.Options['Arch'] -eq 'x64' } | ForEach-Object { Get-SuiteExe $_ } | Sort-Object -Unique); Required = $false })
     foreach ($plan in $plans) {
         if (-not (Test-Path -LiteralPath (Join-Path $plan.Folder 'build.ninja'))) {
             if ($plan.Required) { $failure = "$($plan.Folder) is not configured: no compile commands to check" }
@@ -1101,7 +1148,7 @@ function Start-Suite($Suite) {
     switch ($Suite.Kind) {
         'exe' {
             $folder = if ($Suite.Options['Arch'] -eq 'x64') { $buildDir64 } else { $buildDir }
-            $exe = Join-Path $folder "$($Suite.Name).exe"
+            $exe = Join-Path $folder "$(Get-SuiteExe $Suite).exe"
             if ($script:BuildProblems.ContainsKey($Suite.Options['Arch'] + '')) { return New-Result 127 @("not built: $($script:BuildProblems[$Suite.Options['Arch'] + ''])") }
             if (-not (Test-Path -LiteralPath $exe -PathType Leaf)) {
                 $how = if ($NoBuild) { 'run .\tools\test.ps1 without -NoBuild to build it' } else { 'the target did not build; see the build output above' }
@@ -1217,7 +1264,7 @@ function Get-SkipNotes([string]$Label, [object[]]$Lines) {
 # Run
 # ---------------------------------------------------------------------------------------------------------------------
 $environment = [ordered]@{ SDL_VIDEODRIVER = 'dummy'; SDL_AUDIODRIVER = 'dummy'; PYTHONDONTWRITEBYTECODE = '1'; JPT_GATE_REPORT = $reportDir; JPT_GATE_COMMANDS = $null; TRESPASSER_TEST_LIFT = $null
-                          JPT_GATE_OWNER_ROOT = $root }
+                          JPT_GATE_OWNER_ROOT = $root; TMPDIR = (Join-Path $tempDir 'tmp') }
 
 $results = New-Object System.Collections.Generic.List[object]
 $notes = New-Object System.Collections.Generic.List[string]
@@ -1237,7 +1284,7 @@ if ($runLinux -and $importRequested) { $linuxPlanned = @('game imports') + $linu
 if ($runLinux -and -not $Filter -and -not $Sanitize) { $linuxPlanned = @('linux build') + @($linuxPlanned | Where-Object { $_ -ne 'linux build' }) }
 if ($Sanitize) { $linuxPlanned = @($linuxPlanned | Where-Object { $_ -match '^[a-z0-9_]+_tests$' }) }
 $x86Targets = @($suites | Where-Object { $_.Kind -eq 'exe' -and $_.Options['Arch'] -ne 'x64' } | ForEach-Object { $_.Name } | Sort-Object -Unique)
-$x64Targets = @($suites | Where-Object { $_.Kind -eq 'exe' -and $_.Options['Arch'] -eq 'x64' } | ForEach-Object { $_.Name } | Sort-Object -Unique)
+$x64Targets = @($suites | Where-Object { $_.Kind -eq 'exe' -and $_.Options['Arch'] -eq 'x64' } | ForEach-Object { Get-SuiteExe $_ } | Sort-Object -Unique)
 $buildsWindows = -not $NoBuild -and ($x86Targets.Count + $x64Targets.Count)
 
 $policyArguments = @{
@@ -1311,6 +1358,7 @@ try {
     Remove-DuplicatePathEntries
     foreach ($name in $environment.Keys) { [Environment]::SetEnvironmentVariable($name, $environment[$name]) }
     New-Item -ItemType Directory -Force -Path $reportDir | Out-Null
+    New-Item -ItemType Directory -Force -Path $environment['TMPDIR'] | Out-Null
     $script:SnapshotBefore = Get-TreeSnapshot
 
     $checkpointFolder = if ($nestedGate) { Join-Path $tempDir 'checkpoint' } else { Join-Path $root 'build\test-history' }

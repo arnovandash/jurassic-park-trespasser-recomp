@@ -10,8 +10,12 @@
 #include "host_input.h"
 #include "jpt_game_version.h"
 #include "jpt_sync.h"
-#include "linux_card.h"
 #include "linux_gamepad.h"
+#include "linux_mouse.h"
+#include "linux_fake_text.h"
+#include "linux_prompts.h"
+#include "overlay_text.h"
+#include "recomp_types.h"
 #include "tutorial_prompts.h"
 #include "linux_user32.h"
 #include "linux_win32_harness.h"
@@ -509,6 +513,8 @@ static void test_menu_navigation(fake_pad_t* joystick) {
     drain(posted, 32);
     release_everything(joystick);
     ui_frame();
+    CHECK(fake_text_start(640, 480), "the game's text overlay");
+    lx_prompts_install();
     tap(joystick, JPT_PAD_START);
     n = drain(posted, 32);
     CHECK(has(posted, n, WM_KEYDOWN_, 0x1B, 1), "Start is the Escape key over gameplay (%d messages)", n);
@@ -516,14 +522,106 @@ static void test_menu_navigation(fake_pad_t* joystick) {
     tap(joystick, JPT_PAD_BACK);
     CHECK(tutorial_prompts_card_shown(), "View opens the controls card");
     {
-        static uint32_t frame[640 * 480];
-        lx_card_stats_t st;
-        CHECK(lx_card_draw(frame, 640, 640, 480, 0, 0, 640, 480), "the card is drawn for the pad");
-        lx_card_stats(&st);
-        CHECK(st.glyphs > 8 && st.fits == 1, "with the controller's own glyphs in its rows (%d glyphs, %d rows)", st.glyphs, st.rows);
+        fake_draw_t d;
+        const unsigned before = lx_prompts_glyphs_drawn();
+        CHECK(fake_text_draw(OVERLAY_CARD_CATEGORY, &d) != NULL, "the card is drawn for the pad");
+        CHECK(lx_prompts_glyphs_drawn() - before > 8 && d.lines >= 9 && d.max_x < 640 && d.max_y < 480,
+              "with the controller's own glyphs in its rows (%u glyphs, %d lines)", lx_prompts_glyphs_drawn() - before, d.lines);
     }
     tap(joystick, JPT_PAD_EAST);
+    fake_text_tick(0.01f);
     CHECK(!tutorial_prompts_card_shown(), "B closes the card");
+    lx_prompts_reset();
+    fake_text_stop();
+    drain(posted, 32);
+    gm_release(s_arena);
+    jpt_profile_reset();
+}
+
+#define VIDEO_PLAYER_ 0x00418AE0u
+#define VT_VIDEO_ 0x00646FC8u
+#define WM_KEYUP_ 0x101u
+
+static int count_of(const posted_t* p, int n, uint32_t message, uint32_t wparam) {
+    int c = 0;
+    for (int i = 0; i < n; i++) c += p[i].message == message && p[i].wparam == wparam;
+    return c;
+}
+
+/* The game's video loop polls PeekMessageA from CVideoWnd::Play (the lifted function in g_cur_func); the pad is read there. */
+static int video_peek(posted_t* out, int cap) {
+    const uint32_t caller = g_cur_func;
+    int n;
+    jpt_sleep_ms(2);
+    g_cur_func = VIDEO_PLAYER_;
+    n = drain(out, cap);
+    g_cur_func = caller;
+    return n;
+}
+
+static void test_video_skip(fake_pad_t* joystick) {
+    static const int skips[] = { JPT_PAD_SOUTH, JPT_PAD_EAST, JPT_PAD_START };
+    char error[256];
+    const jpt_game_version_t* v = jpt_game_version_by_id("en-116");
+    posted_t posted[32];
+    int n;
+    CHECK(s_hwnd != 0, "the game's window exists for the video tests");
+    CHECK(v && jpt_profile_activate(v, error, sizeof error), "the en-116 profile is active for the video tests");
+    if (!v || !s_hwnd) {
+        jpt_profile_reset();
+        return;
+    }
+    s_arena = gm_alloc_pages(0, 0x100000, "video arena");
+    s_arena_used = 0;
+    set_stack(make_window(VT_VIDEO_, NULL, 0));
+    release_everything(joystick);
+    drain(posted, 32);
+    n = video_peek(posted, 32);
+    CHECK(count_of(posted, n, WM_KEYUP_, 0x1B) == 0, "a video starts without a skip (%d messages)", n);
+    for (size_t i = 0; i < sizeof skips / sizeof skips[0]; i++) {
+        press(joystick, skips[i], 1);
+        n = video_peek(posted, 32);
+        CHECK(count_of(posted, n, WM_KEYUP_, 0x1B) == 1, "pad button %d skips the video: one Escape key-up through PeekMessageA (%d messages)", skips[i], n);
+        n = video_peek(posted, 32);
+        n += video_peek(posted + n, 32 - n);
+        CHECK(count_of(posted, n, WM_KEYUP_, 0x1B) == 0, "holding it does not skip again (%d messages)", n);
+        press(joystick, skips[i], 0);
+        n = video_peek(posted, 32);
+        CHECK(count_of(posted, n, WM_KEYUP_, 0x1B) == 0, "nor does releasing it");
+    }
+    press(joystick, JPT_PAD_NORTH, 1);
+    n = video_peek(posted, 32);
+    CHECK(count_of(posted, n, WM_KEYUP_, 0x1B) == 0, "another button does not skip");
+    press(joystick, JPT_PAD_NORTH, 0);
+    video_peek(posted, 32);
+
+    lx_mouse_set_focus(0);
+    press(joystick, JPT_PAD_SOUTH, 1);
+    n = video_peek(posted, 32);
+    CHECK(count_of(posted, n, WM_KEYUP_, 0x1B) == 0, "without focus the pad does not skip, as on x86 (%d messages)", n);
+    press(joystick, JPT_PAD_SOUTH, 0);
+    lx_mouse_set_focus(1);
+    drain(posted, 32);
+    video_peek(posted, 32);
+
+    press(joystick, JPT_PAD_SOUTH, 1);
+    n = video_peek(posted, 32);
+    CHECK(count_of(posted, n, WM_KEYUP_, 0x1B) == 1, "A skips the New Game video");
+    jpt_sleep_ms(2);
+    n = drain(posted, 32);
+    CHECK(n == 0, "outside the video loop nothing is posted for the held pad button (%d messages)", n);
+    lx_user32_cursor_set(300, 100);
+    main_menu();
+    ui_frame();
+    ui_frame();
+    n = drain(posted, 32);
+    CHECK(!has(posted, n, WM_LBUTTONDOWN_, 0, 0) && !has(posted, n, WM_KEYDOWN_, 0, 0),
+          "the A that skipped the video, still held, does not click the menu that follows (%d messages)", n);
+    press(joystick, JPT_PAD_SOUTH, 0);
+    ui_frame();
+    tap(joystick, JPT_PAD_SOUTH);
+    n = drain(posted, 32);
+    CHECK(has(posted, n, WM_LBUTTONDOWN_, 0, 0) && has(posted, n, WM_LBUTTONUP_, 0, 0), "a new A press clicks the menu (%d messages)", n);
     drain(posted, 32);
     gm_release(s_arena);
     jpt_profile_reset();
@@ -596,6 +694,7 @@ int main(void) {
     test_rumble(joystick);
     test_invert_mouse(joystick);
     test_menu_navigation(joystick);
+    test_video_skip(joystick);
     test_hotplug(joystick);
 
     lx_gamepad_shutdown();

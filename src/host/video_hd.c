@@ -3,21 +3,28 @@
  * changed rectangles to the screen and Unlocks it, and the renderer presents that. While Play runs with Direct3D 11,
  * those presents are drawn instead on a surface covering the whole window (the game's own surface keeps the 640x480
  * screen's 4:3 shape): the picture at the window's size, its sides extended. The game keeps decoding, timing, audio
- * and skipping; the surface goes once the game's own picture is back on screen.
+ * and skipping; the surface goes once the game's own picture is back on screen. The 64-bit host draws the same picture in
+ * its own presentation of the window (video_hd_platform.h).
  */
+#ifdef JPT_NATIVE32
 #define COBJMACROS
 #include "guest_va.h"
 #include "host.h"
-#include "endgame.h"
 
 #include <d3d11.h>
 #include <dxgi1_2.h>
-#include <stdio.h>
-#include <string.h>
 
 #include "ddraw/d3d_legacy.h"
 #include "ddraw/renderer_backend.h"
 #include "ddraw/video_gpu.h"
+#else
+#include "video_hd_platform.h"
+#endif
+#include "endgame.h"
+
+#include <stdio.h>
+#include <string.h>
+
 #include "video_layout.h"
 
 #define VIDEO_PLAY_VA GVA(0x00418AE0)
@@ -36,9 +43,14 @@
 #define SMACK_PALETTE 0x6Cu
 #define SMACK_FRAME 0x374u
 #define SMACK_BYTES 0x378u
+
+#ifdef JPT_NATIVE32
 #define OVERLAY_CLASS "TrespasserVideoSurface"
 
 typedef HRESULT(WINAPI* dwm_flush_fn)(void);
+
+static int vh_host_hardware(void) { return d3dr_hardware(); }
+#endif
 
 typedef struct {
     uint32_t smack, width, shown, frames, flags, frame;
@@ -54,16 +66,20 @@ static struct {
     char name[64];
     player_t first;
     int logged_start, broken;
+    int chain_w, chain_h;
+#ifdef JPT_NATIVE32
     video_gpu_t* gpu;
     HWND overlay, parent;
     IDXGISwapChain1* chain;
     ID3D11RenderTargetView* rtv;
-    int chain_w, chain_h, client_w, client_h;
+    int client_w, client_h;
     LARGE_INTEGER qpc_frequency;
+#endif
 } V;
 
 static vl_palette_map_t s_palette;
 
+#ifdef JPT_NATIVE32
 static double now_ms(void) {
     LARGE_INTEGER t;
     if (!V.qpc_frequency.QuadPart) QueryPerformanceFrequency(&V.qpc_frequency);
@@ -89,6 +105,9 @@ static void release_overlay(void) {
     V.client_w = V.client_h = 0;
     s_palette.valid = 0;
 }
+#else
+static double now_ms(void) { return vh_host_now_ms(); }
+#endif
 
 static void warn_once(const char* why) {
     if (V.broken) return;
@@ -96,6 +115,7 @@ static void warn_once(const char* why) {
     host_log("video", "HD video presentation is off (%s): the game's own playback is shown", why);
 }
 
+#ifdef JPT_NATIVE32
 static LRESULT CALLBACK overlay_proc(HWND window, UINT msg, WPARAM wparam, LPARAM lparam) {
     if (msg == WM_NCHITTEST) return HTTRANSPARENT;
     return DefWindowProcA(window, msg, wparam, lparam);
@@ -236,6 +256,7 @@ static int ensure_overlay(HWND parent, const char** why) {
     }
     return 1;
 }
+#endif
 
 static int read_player(player_t* p) {
     uint32_t smack = 0;
@@ -259,7 +280,7 @@ static void log_start(const player_t* p, const vl_policy_t* policy, const vl_lay
     V.logged_start = 1;
     V.first = *p;
     if (policy->rows == VL_ROWS_REBUILD)
-        _snprintf(stored, sizeof stored - 1, " (%ux%d stored, Smacker %s)", p->width, policy->stored_rows,
+        snprintf(stored, sizeof stored, " (%ux%d stored, Smacker %s)", p->width, policy->stored_rows,
                   (p->flags & VL_SMK_Y_INTERLACED) ? "Y-interlaced" : "Y-doubled");
     host_log("video", "%s: %ux%u%s @ %.3g fps -> HD presentation %dx%d (picture %dx%d%s), deinterlace=%s, "
              "upscale=catmull-rom, colours=palette, dither=light, deblock=%s", V.name, p->width, p->shown, stored,
@@ -277,9 +298,11 @@ static void check_stray_rows(const uint8_t* rows, long stride, int width, const 
                  "row above for the rest of the video", V.name, p->frame, lone);
 }
 
+#ifdef JPT_NATIVE32
 static void check_stray_line(const video_gpu_frame_t* f, const player_t* p) {
     check_stray_rows(f->rows, f->stride, f->width, &f->policy, p);
 }
+#endif
 
 static void log_finish(void) {
     const vl_session_t* s = &V.session;
@@ -292,6 +315,7 @@ static void log_finish(void) {
                  s->max_ms);
 }
 
+#ifdef JPT_NATIVE32
 static int show_black(HWND window, const char** why) {
     if (!ensure_overlay(window, why)) return 0;
     video_gpu_draw_black(V.gpu, V.rtv);
@@ -496,9 +520,11 @@ static int show_frame_vulkan(HWND window, const BYTE* bits, LONG pitch, const RE
     }
     return show_frame_vulkan_cpu(window, bits, pitch, source, rgb565, gamma, p, black, why);
 }
+#endif
 
 int video_hd_playing(void) { return V.session.playing && !V.broken && V.player; }
 
+#ifdef JPT_NATIVE32
 int video_hd_present(HWND window, const BYTE* bits, LONG pitch, const RECT* source, int rgb565, const uint16_t* gamma) {
     uint32_t raster = 0;
     player_t p;
@@ -528,6 +554,58 @@ int video_hd_present(HWND window, const BYTE* bits, LONG pitch, const RECT* sour
     window_host_frame_presented();
     return 1;
 }
+#else
+static int show_frame_host(const uint8_t* bits, long pitch, int screen_w, int screen_h, int rgb565, const player_t* p,
+                           int black, const char** why) {
+    vh_frame_t f;
+    vl_layout_t layout;
+    int first_row;
+    if (black) return vh_host_show(NULL, &layout, &V.chain_w, &V.chain_h, why);
+    memset(&f, 0, sizeof f);
+    f.policy = vl_policy_for(p->flags, p->shown);
+    if (!p->width || !p->shown || p->left < 0 || p->top < 0 || p->left + (int32_t)p->width > screen_w ||
+        p->top + (int32_t)p->shown > screen_h) {
+        *why = "the video does not fit the game's screen";
+        return 0;
+    }
+    check_stray_rows(bits + (size_t)p->top * (size_t)pitch + (size_t)p->left * 2, pitch, (int)p->width, &f.policy, p);
+    first_row = p->top + (f.policy.rows == VL_ROWS_REBUILD ? f.policy.parity : 0);
+    f.rows = bits + (size_t)first_row * (size_t)pitch + (size_t)p->left * 2;
+    f.stride = f.policy.rows == VL_ROWS_REBUILD ? pitch * 2 : pitch;
+    f.width = (int)p->width;
+    f.shown = (int)p->shown;
+    f.rgb565 = rgb565;
+    if (rgb565 && guest_readable(p->smack + SMACK_PALETTE, 768)) {
+        f.palette_changed = vl_palette_map_update(&s_palette, (const uint8_t*)ADDR(p->smack + SMACK_PALETTE));
+        f.palette_map = s_palette.map;
+    }
+    f.stray_line = V.session.stray_line;
+    if (!vh_host_show(&f, &layout, &V.chain_w, &V.chain_h, why)) return 0;
+    log_start(p, &f.policy, &layout);
+    return 1;
+}
+
+int video_hd_present_frame(const uint8_t* bits, long pitch, int screen_w, int screen_h, int rgb565) {
+    uint32_t raster = 0;
+    player_t p;
+    vl_show_t show;
+    const char* why = "unknown";
+    double start;
+    if (!V.session.playing || V.broken || !V.player || !bits) return 0;
+    if (!guest_read32(V.player + PLAYER_RASTER, &raster) || !guest_readable(V.player + PLAYER_BUFFER_PATH, 2)) return 0;
+    show = vl_session_route(&V.session, vh_host_hardware(), raster && raster != NULL_RASTER,
+                            MEM8(V.player + PLAYER_FIRST_PENDING) != 0, MEM8(V.player + PLAYER_BUFFER_PATH) != 0);
+    if (show == VL_SHOW_CLASSIC || !read_player(&p)) return 0;
+    start = now_ms();
+    if (!show_frame_host(bits, pitch, screen_w, screen_h, rgb565, &p, show == VL_SHOW_BLACK, &why)) {
+        warn_once(why);
+        vl_session_failed(&V.session);
+        return 0;
+    }
+    vl_session_shown(&V.session, show, (int32_t)p.frame, now_ms() - start);
+    return 1;
+}
+#endif
 
 int video_hd_picture(int32_t* frame, int* x, int* y, int* w, int* h) {
     player_t p;
@@ -540,6 +618,7 @@ int video_hd_picture(int32_t* frame, int* x, int* y, int* w, int* h) {
     return 1;
 }
 
+#ifdef JPT_NATIVE32
 /* The game's own picture was just presented under the video surface: once it is composed, the surface can go. */
 void video_hd_main_presented(void) {
     static dwm_flush_fn flush;
@@ -560,6 +639,18 @@ void video_hd_release(void) {
     V.session.overlay = 0;
     release_overlay();
 }
+#else
+/* The game's own picture is on screen again: the HD picture no longer covers it. */
+void video_hd_main_presented(void) {
+    if (V.session.overlay && vl_session_main_presented(&V.session)) s_palette.valid = 0;
+}
+
+void video_hd_release(void) {
+    if (V.session.playing && V.session.overlay) vl_session_failed(&V.session);
+    V.session.overlay = 0;
+    s_palette.valid = 0;
+}
+#endif
 
 void video_hd_force(int mode) { V.forced = (vl_play_mode_t)mode; }
 
@@ -592,14 +683,14 @@ static void play(void) {
         if (endgame) endgame_end_play(video, guest_name);
         return;
     }
-    if (mode == VL_PLAY_HD && (!d3dr_hardware() || V.broken))
+    if (mode == VL_PLAY_HD && (!vh_host_hardware() || V.broken))
         host_log("video", "%s: HD requested, but %s: the game's own presentation is shown", V.name,
                  V.broken ? "HD video presentation is off" : "the software renderer is active");
     V.player = g_ecx;
     V.logged_start = 0;
     memset(&V.first, 0, sizeof V.first);
     vl_session_begin(&V.session);
-    if (!d3dr_hardware()) host_log("video", "%s: the software renderer shows the game's own playback", V.name);
+    if (!vh_host_hardware()) host_log("video", "%s: the software renderer shows the game's own playback", V.name);
     video_subtitles_begin(guest_name);
     V.play_lifted();
     video_subtitles_end();
@@ -610,7 +701,12 @@ static void play(void) {
 }
 
 void video_hd_install(void) {
+#ifdef JPT_NATIVE32
     if (guest_override_install(VIDEO_PLAY_VA, play, &V.play_lifted) &&
         renderer_backend_active() == JPT_RENDERER_D3D11)
         video_gpu_prepare();
+#else
+    if (!guest_override_install(VIDEO_PLAY_VA, play, &V.play_lifted))
+        host_log("video", "warning: CVideoWnd::Play could not be hooked: HD video, Skip Intro, NewGameMovie and EndGameDDF are off");
+#endif
 }

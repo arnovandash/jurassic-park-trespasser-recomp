@@ -64,7 +64,8 @@ static int rec_read_last(uint16_t* out, uint32_t w, uint32_t h, size_t pitch) {
 static int rec_overlay(const uint32_t* b, size_t pitch, const jpt_render_rect_t* box, uint32_t w, uint32_t h, int opaque) { (void)b, (void)pitch, (void)box, (void)w, (void)h, (void)opaque; return 1; }
 static unsigned rec_generation(void) { return 1; }
 static const lx_gpu_ops_t k_recorder = { "Recorder", rec_yes, rec_begin, rec_size, rec_yes, rec_create, rec_update, rec_alive, rec_destroy, rec_scissor, rec_draw,
-                                         rec_clear, rec_select, rec_water, rec_sky, rec_ao, rec_read, rec_read_last, rec_overlay, rec_generation };
+                                         rec_clear, rec_select, rec_water, rec_sky, rec_ao, rec_read, rec_read_last, rec_overlay, rec_generation,
+                                         NULL, NULL };
 
 #define CHECK(cond, ...)                                                                                                \
     do {                                                                                                                \
@@ -306,7 +307,7 @@ static void console_steps(unsigned frame, state_t* s) {
 
 static const char* const k_commands[] = {
     "INVUL", "INVUL", "TNEXT", "TNEXT", "TELE -1700, -700, 60", "TELE", "TELE 1, 2", "GORE 0", "GORE", "GORE 7",
-    "IMOUSE 1", "IMOUSE", "IMOUSE 0", "SORT BTF", "SORT", "SORT " LONG_WORD, "SORT FTB", "BIONICWOMAN", "BIONICWOMAN",
+    "IMOUSE 1", "IMOUSE", "IMOUSE 0", "SORT BTF", "SORT", ("SORT " LONG_WORD), "SORT FTB", "BIONICWOMAN", "BIONICWOMAN",
     "DINOS", "DINOS", "LOC", "LOC", "BONES", "BONES", "WOO", "FOO", "WIN",
 };
 #define COMMANDS (sizeof k_commands / sizeof k_commands[0])
@@ -321,6 +322,7 @@ typedef struct {
     unsigned frames;
     int shown;
     game_state_t before, after[COMMANDS];
+    float typed_x[COMMANDS], typed_y[COMMANDS]; /* where Anne was just before each Enter */
 } commands_state_t;
 
 #define GORE_VA 0x0066BB3Cu
@@ -392,7 +394,7 @@ static void commands_hook(unsigned frame, void* user) {
         if (at < 4u)
             for (int k = 0; k < VT_KEYS; k++) queue_key_state(0x08, 1), queue_key_state(0x08, 0);
         if (at >= 6u && at - 6u < n) type_char(k_commands[i][at - 6u]);
-        if (at == 71u) read_game(&s->after[i]);
+        if (at == 71u) read_game(&s->after[i]), s->typed_x[i] = s->after[i].x, s->typed_y[i] = s->after[i].y;
         if (at == 72u) queue_typed(0x0D);
         if (at == 78u) {
             char typed[80];
@@ -425,9 +427,11 @@ static void check_commands(const commands_state_t* s) {
           a[2].x, a[2].y);
     CHECK(close_to(a[3].x, -1666.45f, 2.0f) && close_to(a[3].y, -720.41f, 2.0f), "the next TNEXT to Teleport01, in the game's list order (%.2f, %.2f)", a[3].x, a[3].y);
     CHECK(close_to(a[4].x, -1700.0f, 1.0f) && close_to(a[4].y, -700.0f, 1.0f), "TELE x, y, z, compiled out of retail, moves Anne there (%.2f, %.2f)", a[4].x, a[4].y);
-    CHECK(close_to(a[5].x, a[4].x, 0.5f) && close_to(a[5].y, a[4].y, 0.5f) && close_to(a[6].x, a[4].x, 0.5f) && close_to(a[6].y, a[4].y, 0.5f) &&
-              others_kept(&a[5], &a[4]) && others_kept(&a[6], &a[4]),
-          "TELE without a position or with two values moves nothing and does not crash");
+    /* Each refused TELE is measured across its own Enter: Anne keeps settling between commands after the first TELE dropped her. */
+    CHECK(close_to(a[5].x, s->typed_x[5], 0.5f) && close_to(a[5].y, s->typed_y[5], 0.5f) && close_to(a[6].x, s->typed_x[6], 0.5f) &&
+              close_to(a[6].y, s->typed_y[6], 0.5f) && others_kept(&a[5], &a[4]) && others_kept(&a[6], &a[4]),
+          "TELE without a position or with two values moves nothing and does not crash (%.2f,%.2f -> %.2f,%.2f / %.2f,%.2f -> %.2f,%.2f)", s->typed_x[5],
+          s->typed_y[5], a[5].x, a[5].y, s->typed_x[6], s->typed_y[6], a[6].x, a[6].y);
     CHECK(a[7].gore == 0 && a[8].gore == 2 && a[9].gore == 2, "GORE 0, GORE alone (1.1's rule, a crash in 1.0) and GORE 7 clamped (%d, %d, %d)",
           a[7].gore, a[8].gore, a[9].gore);
     CHECK(a[10].imouse == 1 && a[11].imouse == 1 && a[12].imouse == 0, "IMOUSE 1, IMOUSE alone ignored (a crash in 1.0), IMOUSE 0 (%d, %d, %d)",
@@ -705,7 +709,7 @@ int main(int argc, char** argv) {
     state_t s;
     char* log;
     size_t log_end = 0;
-    setvbuf(stdout, NULL, _IOLBF, 0);
+    setvbuf(stdout, NULL, _IONBF, 0);
     memset(&o, 0, sizeof o);
     memset(&s, 0, sizeof s);
     o.game_dir = argc > 1 ? argv[1] : env && *env ? env : "game";

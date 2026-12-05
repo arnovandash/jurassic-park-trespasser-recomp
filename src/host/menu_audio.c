@@ -1,7 +1,6 @@
-#include "host.h"
-
 #include <string.h>
 
+#include "guest_features.h"
 #include "guest_va.h"
 #include "menu_audio_policy.h"
 

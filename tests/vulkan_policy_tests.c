@@ -61,6 +61,18 @@ static void test_renderer_policy(void) {
     CHECK(d.chosen == JPT_RENDERER_SOFTWARE && d.fallback && strstr(d.reason, "loader missing") != NULL,
           "Explicit Vulkan unavailable -> Software with reason");
 
+    {
+        char label[64];
+        jpt_renderer_resolve_policy(JPT_RENDERER_D3D11, 1, 0, 1, NULL, &d);
+        CHECK(!strcmp(jpt_renderer_session_label(&d, label, sizeof label), "vulkan (requested d3d11)"),
+              "a Direct3D 11 setting drawn by Vulkan logs both: %s", label);
+        jpt_renderer_resolve_policy(JPT_RENDERER_VULKAN, 1, 0, 1, NULL, &d);
+        CHECK(!strcmp(jpt_renderer_session_label(&d, label, sizeof label), "vulkan"), "Vulkan as asked: %s", label);
+        jpt_renderer_resolve_policy(JPT_RENDERER_AUTO, 0, 0, 0, "no ICD", &d);
+        CHECK(!strcmp(jpt_renderer_session_label(&d, label, sizeof label), "software (requested auto)"), "auto: %s", label);
+        CHECK(!strcmp(jpt_renderer_session_label(NULL, label, sizeof label), "unknown"), "no decision");
+    }
+
     /* Config parsing integration */
     jpt_config_t cfg;
     jpt_config_defaults(&cfg);

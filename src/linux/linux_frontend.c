@@ -6,17 +6,22 @@
 #include <unistd.h>
 #include <sys/stat.h>
 
+#include "ddraw/target_sync.h"
+#include "engine_mode.h"
 #include "frontend_hd.h"
 #include "frontend_platform.h"
 #include "gamepad.h"
 #include "guest_abi.h"
 #include "guest_va.h"
 #include "host_input.h"
+#include "jpt_display.h"
 #include "jpt_sync.h"
 #include "linux_hle.h"
 #include "linux_log.h"
 #include "linux_overlay.h"
+#include "linux_screen.h"
 #include "linux_user32.h"
+#include "linux_video_subtitles.h"
 #include "loading_hd.h"
 
 #define RASTER_W 0x08u
@@ -37,8 +42,12 @@ static struct {
     size_t out_capacity;
     int* column;
     size_t column_capacity;
+    const uint16_t* canvas;
+    long canvas_pitch;
+    int canvas_guest_w, canvas_guest_h;
+    uint32_t* canvas_pixels;
+    int subtitled;
     lx_frontend_stats_t stats;
-    recomp_func_t centre_lifted;
 } S = { .enabled = 1 };
 
 /* ---- what the shared front end asks of the host ---- */
@@ -80,7 +89,15 @@ int fe_host_loading_size(int guest_w, int guest_h, int* w, int* h) { return fe_h
 
 int fe_host_layer_available(void) { return S.enabled; }
 
-int fe_host_pointer_position(int* x, int* y) { return host_game_cursor(x, y); }
+int fe_host_pointer_position(int* x, int* y) {
+    if (!host_game_cursor(x, y)) return 0;
+    if (lx_screen_canvas_active()) {
+        const lx_display_mode_t mode = lx_screen_mode();
+        const jpt_ui_canvas_t canvas = jpt_ui_canvas(mode.width, mode.height);
+        jpt_ui_to_frame(&canvas, *x, *y, x, y);
+    }
+    return 1;
+}
 
 int fe_host_pad_focus(void) { return gamepad_menu_focus(); }
 
@@ -118,7 +135,11 @@ int fe_host_file_stamp(const char* path, uint64_t* stamp, uint64_t* size) {
     struct stat st;
     if (!guest_host_path(path, host, sizeof host)) snprintf(host, sizeof host, "%s", path);
     if (stat(host, &st) != 0) return 0;
+#ifdef _WIN32
+    *stamp = (uint64_t)st.st_mtime * 1000000000ull;
+#else
     *stamp = (uint64_t)st.st_mtim.tv_sec * 1000000000ull + (uint64_t)st.st_mtim.tv_nsec;
+#endif
     *size = (uint64_t)st.st_size;
     return 1;
 }
@@ -145,7 +166,7 @@ int fe_host_file_exists(const char* path) {
 }
 
 void fe_host_level_load_begin(void) {}
-void fe_host_level_loaded(void) {}
+void fe_host_level_loaded(void) { engine_limits_level_loaded(); }
 void fe_host_level_load_done(void) {}
 int fe_host_display_built(void) { return 1; }
 int fe_host_level_file(const char* path, char* out, size_t cap) {
@@ -153,28 +174,15 @@ int fe_host_level_file(const char* path, char* out, size_t cap) {
 }
 void fe_host_notice(const char* text) { lx_overlay_notice(text, jpt_time_ms()); }
 
-/* ---- window centring (the Options and Audio windows lose the entries that have no meaning here) ---- */
-
-static void centre_window(void) {
-    const uint32_t window = MEM32(g_esp + 4);
-    if (g_alias_entry) {
-        S.centre_lifted();
-        return;
-    }
-    S.centre_lifted();
-    frontend_hd_window_centred(window);
-}
-
-int lx_frontend_install(void) {
-    loading_hd_install();
-    return guest_override_install(GVA(0x00411EA0), centre_window, &S.centre_lifted);
-}
+/* Window centring is ui_canvas.c's, which tells the front end. */
+void lx_frontend_install(void) { loading_hd_install(); }
 
 void lx_frontend_reset(void) {
     const int enabled = S.enabled;
     frontend_hd_release();
     free(S.out);
     free(S.column);
+    free(S.canvas_pixels);
     memset(&S, 0, sizeof S);
     S.enabled = enabled;
 }
@@ -202,13 +210,24 @@ static int menu_open(void) {
     return (v.ui == GUEST_UI_MENU || v.ui == GUEST_UI_DIALOG) && v.kind != GUEST_WND_LOADER && v.kind != GUEST_WND_VIDEO;
 }
 
+void lx_frontend_set_ui_layer(const uint16_t* bits, long pitch, int guest_w, int guest_h) {
+    S.canvas = bits;
+    S.canvas_pitch = pitch;
+    S.canvas_guest_w = guest_w;
+    S.canvas_guest_h = guest_h;
+}
+
 int lx_frontend_frame(int guest_w, int guest_h, int window_w, int window_h) {
     S.window_w = window_w;
     S.window_h = window_h;
-    if (!S.enabled) return 0;
-    if (guest_w == FE_CANVAS_W && guest_h == FE_CANVAS_H && menu_open()) S.hd = frontend_hd_frame(guest_w, guest_h);
-    else frontend_hd_idle();
-    return S.layer != NULL;
+    S.subtitled = lx_vsub_showing();
+    /* While the UI canvas is up, ui_canvas.c runs the HD front end around the frame. */
+    if (S.canvas) return 1;
+    if (S.enabled) {
+        if (guest_w == FE_CANVAS_W && guest_h == FE_CANVAS_H && menu_open()) S.hd = frontend_hd_frame(guest_w, guest_h);
+        else frontend_hd_idle();
+    }
+    return S.layer != NULL || S.subtitled;
 }
 
 void lx_frontend_frame_done(void) {
@@ -272,31 +291,31 @@ static uint32_t lerp4(uint32_t a, uint32_t b, unsigned t) {
     return out;
 }
 
-/* The layer (premultiplied BGRA) over the view's rectangle: copied when the sizes match, bilinear otherwise. */
-static void draw_layer(lx_view_t v, int window_w) {
-    if (S.layer_w == v.w && S.layer_h == v.h) {
+/* A premultiplied BGRA picture over the view's rectangle: copied when the sizes match, bilinear otherwise. */
+static void draw_layer(const uint32_t* layer, int layer_w, int layer_h, lx_view_t v, int window_w) {
+    if (layer_w == v.w && layer_h == v.h) {
         for (int y = 0; y < v.h; y++) {
-            const uint32_t* src = S.layer + (size_t)y * (size_t)v.w;
+            const uint32_t* src = layer + (size_t)y * (size_t)v.w;
             uint32_t* dst = S.out + (size_t)(v.y + y) * (size_t)window_w + (size_t)v.x;
             for (int x = 0; x < v.w; x++) dst[x] = over(src[x], dst[x]);
         }
         return;
     }
     for (int x = 0; x < v.w; x++) {
-        const long long fx = ((long long)x * 2 + 1) * S.layer_w * 128 / v.w - 128;
+        const long long fx = ((long long)x * 2 + 1) * layer_w * 128 / v.w - 128;
         const int x0 = (int)(fx >> 8);
-        S.column[2 * x] = x0 < 0 ? 0 : x0 >= S.layer_w ? S.layer_w - 1 : x0;
+        S.column[2 * x] = x0 < 0 ? 0 : x0 >= layer_w ? layer_w - 1 : x0;
         S.column[2 * x + 1] = (int)(fx < 0 ? 0 : fx & 255);
     }
     for (int y = 0; y < v.h; y++) {
-        const long long fy = ((long long)y * 2 + 1) * S.layer_h * 128 / v.h - 128;
+        const long long fy = ((long long)y * 2 + 1) * layer_h * 128 / v.h - 128;
         const int y0 = (int)(fy >> 8), y1 = y0 + 1;
         const unsigned wy = (unsigned)(fy < 0 ? 0 : fy & 255);
-        const uint32_t *r0 = S.layer + (size_t)(y0 < 0 ? 0 : y0 >= S.layer_h ? S.layer_h - 1 : y0) * (size_t)S.layer_w,
-                       *r1 = S.layer + (size_t)(y1 < 0 ? 0 : y1 >= S.layer_h ? S.layer_h - 1 : y1) * (size_t)S.layer_w;
+        const uint32_t *r0 = layer + (size_t)(y0 < 0 ? 0 : y0 >= layer_h ? layer_h - 1 : y0) * (size_t)layer_w,
+                       *r1 = layer + (size_t)(y1 < 0 ? 0 : y1 >= layer_h ? layer_h - 1 : y1) * (size_t)layer_w;
         uint32_t* dst = S.out + (size_t)(v.y + y) * (size_t)window_w + (size_t)v.x;
         for (int x = 0; x < v.w; x++) {
-            const int a = S.column[2 * x], b = a + 1 < S.layer_w ? a + 1 : a;
+            const int a = S.column[2 * x], b = a + 1 < layer_w ? a + 1 : a;
             const unsigned wx = (unsigned)S.column[2 * x + 1];
             const uint32_t top = lerp4(lerp4(r0[a], r0[b], wx), lerp4(r1[a], r1[b], wx), wy);
             dst[x] = over(top, dst[x]);
@@ -321,16 +340,50 @@ static int draw_pointer(lx_view_t v, int window_w) {
     return drawn;
 }
 
+/* Where the 640x480 canvas sits in the window: jpt_ui_canvas on the guest screen, carried into the screen's view. */
+static lx_view_t canvas_view(lx_view_t v) {
+    const jpt_rect_t r = jpt_ui_canvas(S.canvas_guest_w, S.canvas_guest_h).rect;
+    lx_view_t out;
+    out.x = v.x + (int)((long long)r.left * v.w / S.canvas_guest_w);
+    out.y = v.y + (int)((long long)r.top * v.h / S.canvas_guest_h);
+    out.w = v.x + (int)((long long)r.right * v.w / S.canvas_guest_w) - out.x;
+    out.h = v.y + (int)((long long)r.bottom * v.h / S.canvas_guest_h) - out.y;
+    return out;
+}
+
+static int draw_canvas(lx_view_t at, int window_w) {
+    if (!S.canvas_pixels) S.canvas_pixels = (uint32_t*)malloc((size_t)JPT_UI_CANVAS_W * JPT_UI_CANVAS_H * 4u);
+    if (!S.canvas_pixels || at.w <= 0 || at.h <= 0) return 0;
+    for (int y = 0; y < JPT_UI_CANVAS_H; y++) {
+        const uint16_t* in = S.canvas + (size_t)y * (size_t)S.canvas_pitch;
+        uint32_t* dst = S.canvas_pixels + (size_t)y * JPT_UI_CANVAS_W;
+        for (int x = 0; x < JPT_UI_CANVAS_W; x++) dst[x] = in[x] == TSYNC_UNWRITTEN ? 0u : from_565(in[x]);
+    }
+    draw_layer(S.canvas_pixels, JPT_UI_CANVAS_W, JPT_UI_CANVAS_H, at, window_w);
+    return 1;
+}
+
 int lx_frontend_compose(const lx_frame_t* in, lx_frame_t* out, int window_w, int window_h, int stretch) {
-    lx_view_t v;
-    if (!S.enabled || !S.layer || !in->pixels || in->width <= 0 || in->height <= 0 || window_w <= 0 || window_h <= 0) return 0;
+    lx_view_t v, text;
+    int text_w, text_h;
+    const int canvas = S.canvas && S.canvas_guest_w > 0 && S.canvas_guest_h > 0;
+    if ((!S.layer && !canvas && !S.subtitled) || !in->pixels || in->width <= 0 || in->height <= 0 || window_w <= 0 || window_h <= 0)
+        return 0;
     v = lx_present_view(window_w, window_h, in->width, in->height, stretch);
     if (v.w <= 0 || v.h <= 0 || v.x < 0 || v.y < 0 || v.x + v.w > window_w || v.y + v.h > window_h) return 0;
     if (!grow((size_t)window_w * (size_t)window_h) || !grow_columns((size_t)(v.w > v.h ? v.w : v.h))) return 0;
     draw_guest(in, v, window_w, window_h);
-    draw_layer(v, window_w);
-    S.stats.pointer_drawn = draw_pointer(v, window_w);
-    S.stats.frames_with_layer++;
+    text = v, text_w = in->width, text_h = in->height;
+    S.stats.pointer_drawn = 0;
+    if (canvas) text = canvas_view(v), text_w = JPT_UI_CANVAS_W, text_h = JPT_UI_CANVAS_H;
+    if (S.layer) {
+        draw_layer(S.layer, S.layer_w, S.layer_h, v, window_w);
+        S.stats.pointer_drawn = draw_pointer(v, window_w);
+        S.stats.frames_with_layer++;
+    } else if (canvas && draw_canvas(text, window_w)) {
+        S.stats.canvas_frames++;
+    }
+    if (S.subtitled) lx_vsub_compose_into(S.out, window_w, window_w, window_h, text, text_w, text_h);
     S.stats.composed_frames++;
     S.stats.layer_w = S.layer_w, S.stats.layer_h = S.layer_h;
     S.stats.view_x = v.x, S.stats.view_y = v.y, S.stats.view_w = v.w, S.stats.view_h = v.h;

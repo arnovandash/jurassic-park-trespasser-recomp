@@ -51,6 +51,7 @@
     "script_console_tests",
     "texhw_tests",
     "sky_tests",
+    "water_tests",
     "frame_metrics_tests",
     "render_queue_tests",
     "resource_tests",
@@ -58,6 +59,7 @@
   ],
   "linux_specific": [
     "linux_paths_tests",
+    "linux_startup_tests",
     "linux_d3d_tests",
     "linux_launcher_tests",
     "app_identity_tests",
@@ -78,6 +80,7 @@
     "linux_user32_tests",
     "linux_gdi_tests",
     "linux_ddraw_tests",
+    "linux_display_tests",
     "linux_present_tests",
     "linux_crash_tests",
     "linux_audio_stress_tests",
@@ -85,6 +88,7 @@
     "linux_overrides_tests",
     "linux_panel_tests",
     "linux_frontend_tests",
+    "linux_prompts_tests",
     "linux_features_tests",
     "linux_sdl_window_tests",
     "linux_shutdown_tests"
@@ -140,6 +144,7 @@
     "audio_tests": "includes windows.h (DirectSound ABI against the Windows SDK)",
     "ce_gpu_tests": "D3D11 device (WARP)",
     "com_tests": "DirectDraw host objects over GDI",
+    "d3d11_seam_tests": "D3D11 device (WARP): the Windows AMD64 renderer seam",
     "debug_menu_tests": "includes windows.h",
     "dsound_bridge_tests": "the 32-bit Windows binding of DirectSound",
     "engine_heaps_tests": "includes windows.h and the lifted arrays",
@@ -162,7 +167,7 @@
     "video_tests": "includes windows.h and D3D11",
     "vulkan_dispatch_tests": "includes windows.h and the Windows Vulkan backend (vk_win_renderer.c)",
     "vulkan_runtime_tests": "includes windows.h and the Windows Vulkan backend (vk_win_renderer.c)",
-    "water_tests": "includes windows.h and the lifted water code",
+    "win64_timing_tests": "the Windows AMD64 sleep of the machine lock hand-over",
     "x87_tests": "built against pcrecomp's flat-memory 32-bit model",
     "update_helper_tests": "the Windows update helper process (trg-updater.exe): Linux replaces the AppImage file itself"
   },

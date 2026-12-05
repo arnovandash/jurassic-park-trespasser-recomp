@@ -2,8 +2,7 @@
  * Button and key glyphs inside the game's text overlay. Subtitles are laid out again by the game's own routine with a
  * placeholder run as wide as each glyph; the controls card and its hint are panels laid out here.
  */
-#include "guest_va.h"
-#include "host.h"
+#include "tutorial_prompts_platform.h"
 
 #include <math.h>
 #include <stdlib.h>
@@ -11,11 +10,11 @@
 
 #include "compass_policy.h"
 #include "gamepad.h"
+#include "guest_abi.h"
+#include "guest_va.h"
 #include "jpt_prompt_text.h"
 #include "jpt_tr.h"
-#include "pad_glyphs.h"
 #include "overlay_text.h"
-#include "tutorial_prompts.h"
 
 /* (text, out, flags), thiscall on the font: word-wraps into {size, lines, {x, y, count, chars, 0}...}. */
 #define LAYOUT_VA GVA(0x0050E8C0)
@@ -54,8 +53,6 @@
 #define SCRATCH_BYTES 0x2000
 #define CACHE_ENTRIES 8
 #define GLYPH_CACHE 32
-#define KEY_COLOR RGB(255, 0, 255)
-#define KEY_PIXEL 0x00FF00FFu
 #define LOG_LIMIT 24
 
 #define CARD_CATEGORY 0x4A50u
@@ -63,6 +60,7 @@
 #define CARD_SECONDS 14.0f
 #define HINT_SECONDS 7.0f
 #define WHITE_TEXT 0x00FFFFFFu
+#define OVERLAY_TEXT_CAP 32
 
 #define PANEL_PIECES 160
 #define PANEL_LOG_LIMIT 12
@@ -80,7 +78,7 @@ typedef struct {
 typedef struct {
     int line, dx, width;
     int token; /* glyph index, -1 for text */
-    const char* text;
+    uint32_t text;
     int len;
 } piece_t;
 
@@ -92,8 +90,7 @@ typedef struct {
     uint32_t blob, hash, used;
     signature_t sig;
     int valid, active;
-    uint8_t* scratch;
-    char* text;
+    uint32_t scratch, text;
     int line_count;
     uint32_t line_text[MAX_LINES];
     int line_token[MAX_LINES];
@@ -108,10 +105,8 @@ typedef struct {
 
 typedef struct {
     pad_glyph_t g;
-    int h, w;
-    HDC dc;
-    HBITMAP bmp;
-    HGDIOBJ old;
+    int h, w, live;
+    tp_surface_t surface;
     uint32_t used;
 } glyph_bitmap_t;
 
@@ -120,16 +115,15 @@ static struct {
     glyph_bitmap_t glyphs[GLYPH_CACHE];
     uint32_t clock;
     const entry_t* drawing;
-    const char* last_text;
+    uint32_t last_text;
     int logged, last_logged_gamepad, last_logged_family;
-    char card[16], hint[32];
+    uint32_t card, hint;
     struct {
-        HFONT font;
+        tp_font_t font;
         int h;
         uint32_t game_font;
     } fonts[2];
     int next_font, band_hold, panel_logs;
-    HDC measure;
 } P = { .last_logged_gamepad = -1, .last_logged_family = -1 };
 
 static void call_guest(uint32_t va, uint32_t self, const uint32_t* args, int count) {
@@ -223,6 +217,15 @@ static int count_runs(const char* t, int n) {
     return runs;
 }
 
+static char* guest_chars(uint32_t va) { return (char*)ADDR(va); }
+
+/* The entry's laid-out text and its source stay in guest memory, where the game's own routines read them. */
+static int buffers(entry_t* e) {
+    if (!e->scratch) e->scratch = guest_persist(SCRATCH_BYTES);
+    if (!e->text) e->text = guest_persist(EXPANDED_CAP);
+    return e->scratch && e->text;
+}
+
 /* The text rewritten for the device, each token widened to a run of marks as wide as its glyph. */
 static int build(entry_t* e, uint32_t font, const char* original, const gamepad_prompts_t* g) {
     jpt_prompt_context_t ctx;
@@ -244,9 +247,7 @@ static int build(entry_t* e, uint32_t font, const char* original, const gamepad_
     if (e->glyph_h < 6) return 0;
     e->unit = e->sig.tallest / 10u ? e->sig.tallest / 10u : 1u;
     margin = e->glyph_h / 6;
-    if (!e->scratch) e->scratch = (uint8_t*)malloc(SCRATCH_BYTES);
-    if (!e->text) e->text = (char*)malloc(EXPANDED_CAP);
-    if (!e->scratch || !e->text) return 0;
+    if (!buffers(e)) return 0;
     for (const char* p = marked; *p; p++) {
         int n = 1;
         if (*p == JPT_PROMPT_MARK) {
@@ -257,49 +258,38 @@ static int build(entry_t* e, uint32_t font, const char* original, const gamepad_
             next++;
         }
         if (used + n + 1 > EXPANDED_CAP) return 0;
-        memset(e->text + used, *p, (size_t)n);
+        memset(guest_chars(e->text) + used, *p, (size_t)n);
         used += n;
     }
-    e->text[used] = 0;
+    guest_chars(e->text)[used] = 0;
     e->token_count = next;
     MEM32(font + FONT_WIDTH(JPT_PROMPT_MARK)) = e->unit;
-    memset(e->scratch, 0, SCRATCH_BYTES);
-    args[0] = (uint32_t)(uintptr_t)e->text;
-    args[1] = (uint32_t)(uintptr_t)e->scratch;
+    memset(guest_chars(e->scratch), 0, SCRATCH_BYTES);
+    args[0] = e->text;
+    args[1] = e->scratch;
     args[2] = e->sig.flags;
     call_guest(LAYOUT_VA, font, args, 3);
-    e->line_count = overlay_blob_lines((uint32_t)(uintptr_t)e->scratch, lines, MAX_LINES);
+    e->line_count = overlay_blob_lines(e->scratch, lines, MAX_LINES);
     if (e->line_count <= 0) return 0;
     for (int i = 0; i < e->line_count; i++) {
         e->line_text[i] = lines[i].text;
         e->line_token[i] = runs;
-        runs += count_runs((const char*)(uintptr_t)lines[i].text, lines[i].count);
+        runs += count_runs(guest_chars(lines[i].text), lines[i].count);
     }
     return runs == e->token_count;
 }
 
 /* The panel font: the game's own face, aliased (the overlay's draw stays a pure write), at the panel's cell height. */
-static HFONT panel_font(uint32_t game_font, int h) {
-    HFONT base = (HFONT)(uintptr_t)MEM32(game_font + FONT_HFONT), made;
-    LOGFONTA lf;
+static tp_font_t panel_font(uint32_t game_font, int h) {
+    tp_font_t made;
     int slot;
     for (int i = 0; i < 2; i++)
         if (P.fonts[i].font && P.fonts[i].h == h && P.fonts[i].game_font == game_font) return P.fonts[i].font;
-    if (!base || GetObjectA(base, sizeof lf, &lf) != sizeof lf) {
-        memset(&lf, 0, sizeof lf);
-        lf.lfWeight = FW_BOLD;
-        lf.lfCharSet = ANSI_CHARSET;
-        strcpy(lf.lfFaceName, "Arial");
-    }
-    lf.lfHeight = h;
-    lf.lfWidth = 0;
-    lf.lfEscapement = lf.lfOrientation = 0;
-    lf.lfQuality = NONANTIALIASED_QUALITY;
-    made = CreateFontIndirectA(&lf);
-    if (!made) return NULL;
+    made = tp_font_make(MEM32(game_font + FONT_HFONT), h);
+    if (!made) return 0;
     slot = P.next_font;
     P.next_font ^= 1;
-    if (P.fonts[slot].font) DeleteObject(P.fonts[slot].font);
+    if (P.fonts[slot].font) tp_font_delete(P.fonts[slot].font);
     P.fonts[slot].font = made;
     P.fonts[slot].h = h;
     P.fonts[slot].game_font = game_font;
@@ -315,7 +305,7 @@ static piece_t* add_piece(entry_t* e) {
     return p;
 }
 
-static int panel_template(entry_t* e, const char* source, const jpt_prompt_context_t* ctx, HDC dc) {
+static int panel_template(entry_t* e, const char* source, const jpt_prompt_context_t* ctx, tp_font_t font) {
     char marked[256];
     jpt_prompt_token_t tokens[JPT_PROMPT_MAX_TOKENS];
     int count, next = 0, x = 0;
@@ -341,15 +331,15 @@ static int panel_template(entry_t* e, const char* source, const jpt_prompt_conte
             s++;
         } else {
             const char* end = s;
-            SIZE size;
             while (*end && *end != JPT_PROMPT_MARK) end++;
             p->len = (int)(end - s);
             if (e->arena_used + p->len + 1 > EXPANDED_CAP) return -1;
-            p->text = e->text + e->arena_used;
-            memcpy(e->text + e->arena_used, s, (size_t)p->len);
+            p->text = e->text + (uint32_t)e->arena_used;
+            memcpy(guest_chars(p->text), s, (size_t)p->len);
             e->arena_used += p->len;
-            e->text[e->arena_used++] = 0;
-            p->width = GetTextExtentPoint32A(dc, p->text, p->len, &size) ? (int)size.cx : 0;
+            guest_chars(e->text)[e->arena_used++] = 0;
+            p->width = tp_text_width(font, p->text, p->len);
+            if (p->width < 0) return -1;
             s = end;
         }
         x += p->width;
@@ -359,12 +349,9 @@ static int panel_template(entry_t* e, const char* source, const jpt_prompt_conte
 
 static int panel_pass(entry_t* e, const jpt_card_t* card, const jpt_prompt_context_t* ctx, int h, jpt_card_metrics_t* m,
                       group_t* title, group_t* binding, group_t* action) {
-    HFONT font = panel_font(e->sig.font, h);
-    HGDIOBJ old;
+    tp_font_t font = panel_font(e->sig.font, h);
     int ok = 1;
-    if (!P.measure) P.measure = CreateCompatibleDC(NULL);
-    if (!P.measure || !font) return 0;
-    old = SelectObject(P.measure, font);
+    if (!font) return 0;
     e->piece_count = e->token_count = e->arena_used = 0;
     e->text_h = h;
     e->glyph_h = (h * 92 + 50) / 100;
@@ -374,19 +361,18 @@ static int panel_pass(entry_t* e, const jpt_card_t* card, const jpt_prompt_conte
     m->count = card->count;
     m->first_column = card->first_column;
     title->first = e->piece_count;
-    m->title_w = panel_template(e, jpt_tr_cp(card->title), ctx, P.measure);
+    m->title_w = panel_template(e, jpt_tr_cp(card->title), ctx, font);
     title->count = e->piece_count - title->first;
     ok &= m->title_w >= 0;
     for (int i = 0; i < card->count && ok; i++) {
         binding[i].first = e->piece_count;
-        m->binding_w[i] = panel_template(e, card->rows[i].binding, ctx, P.measure);
+        m->binding_w[i] = panel_template(e, card->rows[i].binding, ctx, font);
         binding[i].count = e->piece_count - binding[i].first;
         action[i].first = e->piece_count;
-        m->action_w[i] = panel_template(e, jpt_tr_cp(card->rows[i].action), ctx, P.measure);
+        m->action_w[i] = panel_template(e, jpt_tr_cp(card->rows[i].action), ctx, font);
         action[i].count = e->piece_count - action[i].first;
         ok &= m->binding_w[i] >= 0 && m->action_w[i] >= 0;
     }
-    SelectObject(P.measure, old);
     return ok;
 }
 
@@ -402,7 +388,7 @@ static void place_group(entry_t* e, const group_t* g, int line, int shift) {
 
 /* A one-character line the TextOutA hook recognises by its address. */
 static int blob_line(entry_t* e, uint32_t* used, int x, int y) {
-    uint32_t at = (uint32_t)(uintptr_t)e->scratch + *used;
+    uint32_t at = e->scratch + *used;
     if (e->line_count >= MAX_LINES || *used + 14 > SCRATCH_BYTES) return -1;
     MEM32(at) = (uint32_t)x;
     MEM32(at + 4) = (uint32_t)y;
@@ -459,9 +445,7 @@ static int build_panel(entry_t* e, const gamepad_prompts_t* g) {
     int max_h, fits, line;
     uint32_t used = 8;
     if (card->count > JPT_CARD_MAX_ROWS || rw <= 0 || rh <= 0) return 0;
-    if (!e->scratch) e->scratch = (uint8_t*)malloc(SCRATCH_BYTES);
-    if (!e->text) e->text = (char*)malloc(EXPANDED_CAP);
-    if (!e->scratch || !e->text) return 0;
+    if (!buffers(e)) return 0;
     memset(&ctx, 0, sizeof ctx);
     memset(&lay, 0, sizeof lay);
     ctx.gamepad = e->sig.gamepad;
@@ -483,8 +467,8 @@ static int build_panel(entry_t* e, const gamepad_prompts_t* g) {
         place_group(e, &binding[i], line, 0);
         place_group(e, &action[i], line, lay.action_x[i] - lay.binding_x[i]);
     }
-    MEM32((uint32_t)(uintptr_t)e->scratch) = used;
-    MEM32((uint32_t)(uintptr_t)e->scratch + 4) = (uint32_t)e->line_count;
+    MEM32(e->scratch) = used;
+    MEM32(e->scratch + 4) = (uint32_t)e->line_count;
     log_panel(e, card, &lay, fits);
     return 1;
 }
@@ -493,7 +477,7 @@ static int original_text(const line_t* lines, int n, char* out) {
     int used = 0;
     for (int i = 0; i < n; i++) {
         if (used + lines[i].count + 1 > MAX_TEXT) return 0;
-        memcpy(out + used, (const void*)(uintptr_t)lines[i].text, (size_t)lines[i].count);
+        memcpy(out + used, guest_chars(lines[i].text), (size_t)lines[i].count);
         used += lines[i].count;
     }
     out[used] = 0;
@@ -550,86 +534,51 @@ int tutorial_prompts_draw(recomp_func_t lifted) {
     uint32_t font = g_ecx, slot = g_esp + 4;
     const entry_t* e = entry_for(font, MEM32(slot));
     if (!e) return 0;
-    MEM32(slot) = (uint32_t)(uintptr_t)e->scratch;
+    MEM32(slot) = e->scratch;
     P.drawing = e;
-    P.last_text = NULL;
+    P.last_text = 0;
     lifted();
     P.drawing = NULL;
     return 1;
 }
 
 static void release_glyph(glyph_bitmap_t* b) {
-    if (b->dc) {
-        SelectObject(b->dc, b->old);
-        DeleteDC(b->dc);
-    }
-    if (b->bmp) DeleteObject(b->bmp);
+    if (b->live) tp_surface_release(&b->surface);
     memset(b, 0, sizeof *b);
-}
-
-static void glyph_label(HDC dc, const pad_glyph_t* g, int h) {
-    HFONT font, old;
-    RECT r;
-    int cx = (int)(g->text_x * (float)h), cy = (int)(g->text_y * (float)h);
-    if (!g->text[0] || g->text_size <= 0.0f) return;
-    font = CreateFontA(-(int)(g->text_size * (float)h + 0.5f), 0, 0, 0, FW_BOLD, 0, 0, 0, ANSI_CHARSET, OUT_DEFAULT_PRECIS,
-                       CLIP_DEFAULT_PRECIS, NONANTIALIASED_QUALITY, DEFAULT_PITCH, "Arial");
-    if (!font) return;
-    old = (HFONT)SelectObject(dc, font);
-    SetBkMode(dc, TRANSPARENT);
-    SetTextColor(dc, RGB((g->text_color >> 16) & 0xFF, (g->text_color >> 8) & 0xFF, g->text_color & 0xFF));
-    r.left = cx - h * 4;
-    r.right = cx + h * 4;
-    r.top = cy - h;
-    r.bottom = cy + h;
-    DrawTextA(dc, g->text, -1, &r, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOCLIP);
-    SelectObject(dc, old);
-    DeleteObject(font);
 }
 
 /* Opaque pixels only: under the overlay's DC whatever is written replaces the frame, so there is no blending. */
 static const glyph_bitmap_t* glyph_bitmap(const pad_glyph_t* g, int h) {
     glyph_bitmap_t* b = &P.glyphs[0];
-    BITMAPINFO bi;
-    uint32_t* px = NULL;
+    uint32_t* px;
     float aa = 1.0f / (float)h;
     for (int i = 0; i < GLYPH_CACHE; i++) {
         glyph_bitmap_t* c = &P.glyphs[i];
-        if (c->dc && c->h == h && !memcmp(&c->g, g, sizeof *g)) {
+        if (c->live && c->h == h && !memcmp(&c->g, g, sizeof *g)) {
             c->used = ++P.clock;
             return c;
         }
-        if (!c->dc || (b->dc && c->used < b->used)) b = c;
+        if (!c->live || (b->live && c->used < b->used)) b = c;
     }
     release_glyph(b);
     b->g = *g;
     b->h = h;
     b->w = glyph_width(g, h);
-    memset(&bi, 0, sizeof bi);
-    bi.bmiHeader.biSize = sizeof bi.bmiHeader;
-    bi.bmiHeader.biWidth = b->w;
-    bi.bmiHeader.biHeight = -h;
-    bi.bmiHeader.biPlanes = 1;
-    bi.bmiHeader.biBitCount = 32;
-    bi.bmiHeader.biCompression = BI_RGB;
-    b->bmp = CreateDIBSection(NULL, &bi, DIB_RGB_COLORS, (void**)&px, NULL, 0);
-    b->dc = b->bmp ? CreateCompatibleDC(NULL) : NULL;
-    if (!b->dc || !px) {
+    px = tp_surface_create(&b->surface, b->w, h);
+    if (!px) {
         release_glyph(b);
         return NULL;
     }
-    b->old = SelectObject(b->dc, b->bmp);
+    b->live = 1;
     for (int y = 0; y < h; y++)
         for (int x = 0; x < b->w; x++) {
             float u = ((float)x + 0.5f) * aa, v = ((float)y + 0.5f) * aa;
-            uint32_t color = KEY_PIXEL;
+            uint32_t color = TP_KEY_PIXEL;
             for (int layer = 0; layer < PAD_LAYER_COUNT; layer++)
                 if (pad_glyph_coverage(g, layer, u, v, aa) >= 0.5f) color = g->color[layer];
             px[y * b->w + x] = color;
         }
-    GdiFlush();
-    glyph_label(b->dc, g, h);
-    GdiFlush();
+    tp_surface_label(&b->surface, g, h);
     b->used = ++P.clock;
     return b;
 }
@@ -651,95 +600,66 @@ static void log_drawn(const entry_t* e) {
 }
 
 /* Drawn on the colour pass only (the game's first pass is its 1-pixel shadow). */
-static int panel_textout(const entry_t* e, HDC dc, int x, int y, int line, int main_pass) {
-    HFONT font;
-    HGDIOBJ old = NULL;
-    COLORREF colour;
-    POINT corner[2];
-    RECT box;
+static int panel_textout(const entry_t* e, tp_dc_t dc, int x, int y, int line, int main_pass) {
+    tp_font_t font, old = 0;
+    uint32_t colour;
     int h = e->text_h, shadow = e->shadow;
     if (!main_pass) return 1;
-    corner[0].x = x - 2;
-    corner[0].y = y - 2;
-    corner[1].x = x + e->line_w[line] + shadow + 2;
-    corner[1].y = y + h + shadow + 2;
-    if (LPtoDP(dc, corner, 2)) {
-        box.left = min(corner[0].x, corner[1].x);
-        box.right = max(corner[0].x, corner[1].x);
-        box.top = min(corner[0].y, corner[1].y);
-        box.bottom = max(corner[0].y, corner[1].y);
-        d3dr_text_box(dc, &box);
-    } else {
-        d3dr_text_box(dc, NULL);
-    }
+    tp_text_box(dc, x - 2, y - 2, x + e->line_w[line] + shadow + 2, y + h + shadow + 2);
     font = panel_font(e->sig.font, h);
-    if (font) old = SelectObject(dc, font);
-    colour = GetTextColor(dc);
+    if (font) old = tp_select_font(dc, font);
+    colour = tp_text_color(dc);
     for (int i = 0; i < e->piece_count; i++) {
         const piece_t* p = &e->pieces[i];
         if (p->line != line) continue;
         if (p->token < 0) {
-            SetTextColor(dc, RGB(0, 0, 0));
-            TextOutA(dc, x + p->dx + shadow, y + shadow, p->text, p->len);
-            TextOutA(dc, x + p->dx + shadow, y, p->text, p->len);
-            TextOutA(dc, x + p->dx, y + shadow, p->text, p->len);
-            SetTextColor(dc, colour);
-            TextOutA(dc, x + p->dx, y, p->text, p->len);
+            tp_set_text_color(dc, 0);
+            tp_text_out(dc, x + p->dx + shadow, y + shadow, p->text, p->len);
+            tp_text_out(dc, x + p->dx + shadow, y, p->text, p->len);
+            tp_text_out(dc, x + p->dx, y + shadow, p->text, p->len);
+            tp_set_text_color(dc, colour);
+            tp_text_out(dc, x + p->dx, y, p->text, p->len);
         } else {
             const glyph_bitmap_t* b = glyph_bitmap(&e->glyphs[p->token], e->glyph_h);
-            if (b)
-                TransparentBlt(dc, x + p->dx + e->glyph_margin, y + (h - b->h) / 2, b->w, b->h, b->dc, 0, 0, b->w, b->h,
-                               KEY_COLOR);
+            if (b) tp_surface_draw(dc, x + p->dx + e->glyph_margin, y + (h - b->h) / 2, &b->surface, b->w, b->h);
         }
     }
-    if (old) SelectObject(dc, old);
+    if (old) tp_select_font(dc, old);
     return 1;
 }
 
-int tutorial_prompts_textout(HDC dc, int x, int y, const char* text, int count) {
+int tutorial_prompts_textout(tp_dc_t dc, int x, int y, uint32_t text, int count) {
     const entry_t* e = P.drawing;
+    const char* s;
     uint32_t font;
     int line = -1, main_pass, advance = 0, run = 0, total = 0;
-    POINT corner[2];
-    RECT box;
     if (!e) return 0;
     for (int i = 0; i < e->line_count; i++)
-        if (e->line_text[i] == (uint32_t)(uintptr_t)text) line = i;
+        if (e->line_text[i] == text) line = i;
     if (line < 0) return 0;
     main_pass = text == P.last_text;
     P.last_text = text;
     if (e->panel) return panel_textout(e, dc, x, y, line, main_pass);
+    s = guest_chars(text);
     font = e->sig.font;
-    for (int i = 0; i < count; i++) total += (int)MEM32(font + FONT_WIDTH((int8_t)text[i]));
-    corner[0].x = x - (int)e->sig.tallest;
-    corner[0].y = y - 2;
-    corner[1].x = x + total + (int)e->sig.tallest;
-    corner[1].y = y + (int)e->sig.tallest + 2;
-    if (LPtoDP(dc, corner, 2)) {
-        box.left = min(corner[0].x, corner[1].x);
-        box.right = max(corner[0].x, corner[1].x);
-        box.top = min(corner[0].y, corner[1].y);
-        box.bottom = max(corner[0].y, corner[1].y);
-        d3dr_text_box(dc, &box);
-    } else {
-        d3dr_text_box(dc, NULL);
-    }
+    for (int i = 0; i < count; i++) total += (int)MEM32(font + FONT_WIDTH((int8_t)s[i]));
+    tp_text_box(dc, x - (int)e->sig.tallest, y - 2, x + total + (int)e->sig.tallest, y + (int)e->sig.tallest + 2);
     for (int i = 0; i < count;) {
         int j = i;
-        if (text[i] != JPT_PROMPT_MARK) {
+        if (s[i] != JPT_PROMPT_MARK) {
             int w = 0;
-            while (j < count && text[j] != JPT_PROMPT_MARK) w += (int)MEM32(font + FONT_WIDTH((int8_t)text[j++]));
-            TextOutA(dc, x + advance, y, text + i, j - i);
+            while (j < count && s[j] != JPT_PROMPT_MARK) w += (int)MEM32(font + FONT_WIDTH((int8_t)s[j++]));
+            tp_text_out(dc, x + advance, y, text + (uint32_t)i, j - i);
             advance += w;
         } else {
             int token = e->line_token[line] + run++, span;
-            while (j < count && text[j] == JPT_PROMPT_MARK) j++;
+            while (j < count && s[j] == JPT_PROMPT_MARK) j++;
             span = (j - i) * (int)e->unit;
             if (main_pass && token < e->token_count) {
                 const glyph_bitmap_t* b = glyph_bitmap(&e->glyphs[token], e->glyph_h);
                 if (b)
-                    TransparentBlt(dc, x + advance + (span - b->w) / 2, y + ((int)e->sig.tallest - b->h) / 2, b->w,
-                                   b->h, b->dc, 0, 0, b->w, b->h, KEY_COLOR);
+                    tp_surface_draw(dc, x + advance + (span - b->w) / 2, y + ((int)e->sig.tallest - b->h) / 2, &b->surface,
+                                    b->w, b->h);
             }
             advance += span;
         }
@@ -749,16 +669,27 @@ int tutorial_prompts_textout(HDC dc, int x, int y, const char* text, int count) 
     return 1;
 }
 
+void tutorial_prompts_reset(void) {
+    for (int i = 0; i < GLYPH_CACHE; i++) release_glyph(&P.glyphs[i]);
+    for (int i = 0; i < 2; i++)
+        if (P.fonts[i].font) tp_font_delete(P.fonts[i].font);
+    memset(&P, 0, sizeof P);
+    P.last_logged_gamepad = P.last_logged_family = -1;
+}
+
 static int overlay_entry(uint32_t overlay, uint32_t category) {
     uint32_t args[1] = { category };
     call_guest(OVERLAY_FIND_VA, overlay, args, 1);
     return (int)g_eax;
 }
 
-static void overlay_add(uint32_t overlay, const char* text, float seconds, uint32_t flags, uint32_t category) {
+static void overlay_add(uint32_t overlay, uint32_t* kept, const char* text, float seconds, uint32_t flags, uint32_t category) {
     uint32_t args[6];
+    if (!*kept) *kept = guest_persist(OVERLAY_TEXT_CAP);
+    if (!*kept) return;
+    strncpy(guest_chars(*kept), text, OVERLAY_TEXT_CAP - 1);
     memcpy(&args[1], &seconds, sizeof seconds);
-    args[0] = (uint32_t)(uintptr_t)text;
+    args[0] = *kept;
     args[2] = flags;
     args[3] = WHITE_TEXT;
     args[4] = 0;
@@ -779,8 +710,7 @@ void tutorial_prompts_show_card(void) {
     hint = (uint32_t)overlay_entry(overlay, HINT_CATEGORY);
     if (hint) *(float*)ADDR(hint) = *(float*)ADDR(GAME_SECONDS);
     P.band_hold = 0;
-    memcpy(P.card, "<CARD>", sizeof "<CARD>");
-    overlay_add(overlay, P.card, CARD_SECONDS, LAYOUT_CENTRE, CARD_CATEGORY);
+    overlay_add(overlay, &P.card, "<CARD>", CARD_SECONDS, LAYOUT_CENTRE, CARD_CATEGORY);
     host_log("prompts", "controls card shown");
 }
 
@@ -789,8 +719,7 @@ int tutorial_prompts_hint(void) {
     if (!overlay || overlay_entry(overlay, HINT_CATEGORY)) return 0;
     if (overlay_entry(overlay, CARD_CATEGORY)) return 1;
     P.band_hold = 0;
-    strncpy(P.hint, jpt_prompt_controls_hint(), sizeof P.hint - 1);
-    overlay_add(overlay, P.hint, HINT_SECONDS, LAYOUT_CENTRE, HINT_CATEGORY);
+    overlay_add(overlay, &P.hint, jpt_prompt_controls_hint(), HINT_SECONDS, LAYOUT_CENTRE, HINT_CATEGORY);
     return 1;
 }
 

@@ -27,6 +27,19 @@ void lx_vsub_reset(void);
 int lx_vsub_cue(void);
 /* The frame with the subtitle blended in (XRGB8888, in an internal buffer valid until the next call); 0 when nothing shows. */
 int lx_vsub_compose(const lx_frame_t* in, lx_frame_t* out);
+int lx_vsub_showing(void);
+/* The subtitle rendered at the target's resolution into XRGB8888 pixels (stride in pixels): the video, drawn on a surface of
+ * source_w x source_h, fills area of the target. */
+void lx_vsub_compose_into(uint32_t* pixels, int stride, int target_w, int target_h, lx_view_t area, int source_w, int source_h);
+
+/* The subtitle as an image of its own for a GPU layer: premultiplied BGRA placed on a target_w x target_h output whose
+ * picture is the rect x, y, w, h. generation changes with the pixels. 0 when nothing shows. */
+typedef struct lx_vsub_image {
+    const uint32_t* pixels;
+    int x, y, w, h;
+    unsigned generation;
+} lx_vsub_image_t;
+int lx_vsub_image(int target_w, int target_h, int x, int y, int w, int h, lx_vsub_image_t* out);
 
 /* The text the cue shows in the language in use, UTF-8; NULL without a timeline or cue. */
 const char* lx_vsub_text(int cue);

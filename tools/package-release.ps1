@@ -1,6 +1,7 @@
 <#
 .SYNOPSIS
-  Prepares a complete release in dist\: the Windows x86 ZIP and the Linux x86_64 AppImage, each with its .sha256 file.
+  Prepares a complete release in dist\: the Windows x64 ZIP (also under the name the updater of the 32-bit releases asks for)
+  and the Linux x86_64 AppImage, each with its .sha256 file.
   Local only: nothing is published, tagged or uploaded.
 .DESCRIPTION
   Runs tools\package.ps1 for Windows, then tools\package-release-linux.sh through wsl.exe for the AppImage (the Linux
@@ -45,7 +46,9 @@ $version = $Matches[1]
 $dist = Join-Path $root 'dist'
 $windowsName = "$($release.asset_prefix)-v$version-$($release.windows_suffix)"
 $linuxName = "$($release.asset_prefix)-v$version-$($release.linux_suffix)"
+$bridgeName = "$($release.asset_prefix)-v$version-$($release.windows_bridge_suffix)"
 $windowsFiles = @("$windowsName.zip", "$windowsName.zip.sha256")
+$bridgeFiles = @("$bridgeName.zip", "$bridgeName.zip.sha256")
 $linuxFiles = @("$linuxName.AppImage", "$linuxName.AppImage.sha256")
 
 function Test-Checksum([string]$Artifact, [string]$Checksum) {
@@ -79,14 +82,14 @@ $notes = New-Object System.Collections.Generic.List[string]
 Write-Step "Jurassic Park: Trespasser Recompiled $version - release packages (local only)"
 New-Item -ItemType Directory -Force $dist | Out-Null
 foreach ($stale in @(Get-ChildItem -LiteralPath $dist -Force | Where-Object {
-        $_.Name -like "$($release.asset_prefix)*" -and $_.Name -notlike "$windowsName*" -and $_.Name -notlike "$linuxName*" })) {
+        $_.Name -like "$($release.asset_prefix)*" -and $_.Name -notlike "$windowsName*" -and $_.Name -notlike "$bridgeName*" -and $_.Name -notlike "$linuxName*" })) {
     Write-Warn "Removing the stale $($stale.Name) from dist"
     Remove-Item -LiteralPath $stale.FullName -Recurse -Force
 }
 
-# Windows x86 ZIP
-Write-Step 'Windows x86 ZIP (tools\package.ps1)'
-Remove-Artifacts $windowsFiles
+# Windows x64 ZIP
+Write-Step 'Windows x64 ZIP (tools\package.ps1)'
+Remove-Artifacts ($windowsFiles + $bridgeFiles)
 $windowsArgs = @()
 if ($Clean) { $windowsArgs += '-Clean' }
 if ($SkipBuild) { $windowsArgs += '-SkipBuild' }
@@ -95,11 +98,13 @@ $powershell = (Get-Process -Id $PID).Path
 $windowsProblems = @()
 if ($LASTEXITCODE -ne 0) { $windowsProblems += "tools\package.ps1 failed (exit $LASTEXITCODE)" }
 else {
-    $windowsProblems = @(Test-Artifacts $windowsFiles)
+    $windowsProblems = @(Test-Artifacts $windowsFiles) + @(Test-Artifacts $bridgeFiles)
     if ($windowsProblems.Count -eq 0) {
-        & $powershell -NoProfile -ExecutionPolicy Bypass -File (Join-Path $PSScriptRoot 'verify-release.ps1') `
-            -Path (Join-Path $dist "$windowsName.zip")
-        if ($LASTEXITCODE -ne 0) { $windowsProblems += 'the finished ZIP failed tools\verify-release.ps1' }
+        foreach ($asset in "$windowsName.zip", "$bridgeName.zip") {
+            & $powershell -NoProfile -ExecutionPolicy Bypass -File (Join-Path $PSScriptRoot 'verify-release.ps1') `
+                -Path (Join-Path $dist $asset)
+            if ($LASTEXITCODE -ne 0) { $windowsProblems += "$asset failed tools\verify-release.ps1" }
+        }
     }
 }
 $results['Windows package'] = ($windowsProblems.Count -eq 0)
@@ -160,7 +165,7 @@ if ($results.Values -contains $false) {
 
 Write-Host ''
 Write-Host 'RELEASE PREPARED (nothing was published)' -ForegroundColor Green
-foreach ($file in $windowsFiles + $linuxFiles) { Write-Host "  $(Join-Path $dist $file)" }
+foreach ($file in $windowsFiles + $bridgeFiles + $linuxFiles) { Write-Host "  $(Join-Path $dist $file)" }
 foreach ($symbols in "$windowsName-symbols", "$linuxName-symbols") {
     if (Test-Path -LiteralPath (Join-Path $dist $symbols)) { Write-Host "  Symbols (not for release): $(Join-Path $dist $symbols)" }
 }

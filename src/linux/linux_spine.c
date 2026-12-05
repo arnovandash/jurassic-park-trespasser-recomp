@@ -10,6 +10,7 @@
 #include "guest_ptr.h"
 #include "host_code.h"
 #include "host_os.h"
+#include "jpt_render_queue.h"
 #include "jpt_sync.h"
 #include "linux_crash.h"
 #include "linux_log.h"
@@ -65,6 +66,8 @@ static unsigned s_ntables;
 static jpt_cs_t* s_machine;
 static HOS_THREAD_LOCAL lx_thread_t* t_current;
 static HOS_THREAD_LOCAL uint32_t t_import_va;
+static HOS_THREAD_LOCAL lx_selfmod_interceptor_t t_selfmod_interceptor;
+static uint32_t s_selfmod_lo, s_selfmod_hi;
 static lx_diag_t s_orphan_diag;
 
 void recomp_x87_recentre(void) {
@@ -171,6 +174,51 @@ static unsigned s_import_calls;
 #define YIELD_EVERY 64
 #define YIELD_NS 100000
 
+/* DEBUG_SAULO: temporary attribution of the guest frame time (15 FPS run); every update runs under the machine lock. */
+#define DBG_SLOTS 1024u
+#define DBG_TOP 8
+#define DBG_PERIOD_NS 10000000000ll
+static struct {
+    struct {
+        uint32_t va;
+        uint64_t calls;
+        int64_t ns;
+    } slot[DBG_SLOTS];
+    uint64_t yields, waits;
+    int64_t yield_ns, wait_ns, since;
+} s_dbg;
+
+static void dbg_report(int64_t now) {
+    lx_log("DEBUG_SAULO", "guest %.1f s: %llu yields %.1f ms, %llu machine lock entries waited %.1f ms",
+           (double)(now - s_dbg.since) / 1e9, (unsigned long long)s_dbg.yields, (double)s_dbg.yield_ns / 1e6,
+           (unsigned long long)s_dbg.waits, (double)s_dbg.wait_ns / 1e6);
+    for (int n = 0; n < DBG_TOP; n++) {
+        unsigned best = 0;
+        for (unsigned i = 1; i < DBG_SLOTS; i++)
+            if (s_dbg.slot[i].ns > s_dbg.slot[best].ns) best = i;
+        if (!s_dbg.slot[best].ns) break;
+        lx_log("DEBUG_SAULO", "  %s: %llu calls, %.1f ms inclusive", ht_name(s_dbg.slot[best].va),
+               (unsigned long long)s_dbg.slot[best].calls, (double)s_dbg.slot[best].ns / 1e6);
+        s_dbg.slot[best].ns = 0;
+    }
+    memset(&s_dbg, 0, sizeof s_dbg);
+    s_dbg.since = now;
+}
+
+static void dbg_import(uint32_t va, int64_t begin) {
+    const int64_t now = jpt_rq_now_ns();
+    unsigned i = (va >> 2) & (DBG_SLOTS - 1u);
+    for (unsigned probe = 0; probe < DBG_SLOTS; probe++, i = (i + 1u) & (DBG_SLOTS - 1u)) {
+        if (s_dbg.slot[i].va && s_dbg.slot[i].va != va) continue;
+        s_dbg.slot[i].va = va;
+        s_dbg.slot[i].calls++;
+        s_dbg.slot[i].ns += now - begin;
+        break;
+    }
+    if (!s_dbg.since) s_dbg.since = begin;
+    else if (now - s_dbg.since >= DBG_PERIOD_NS) dbg_report(now);
+}
+
 static void import_trampoline(void) {
     uint32_t va = t_import_va, esp = g_esp, eax = 0, edx = 0;
     note_reached(va);
@@ -183,11 +231,16 @@ static void import_trampoline(void) {
     if (__atomic_load_n(&s_waiting, __ATOMIC_RELAXED) && (++s_import_calls & (YIELD_EVERY - 1)) == 0) {
         lx_blocking_t b;
         struct timespec pause = { 0, YIELD_NS };
+        const int64_t yield_begin = jpt_rq_now_ns(); /* DEBUG_SAULO */
         lx_blocking_begin(&b);
         nanosleep(&pause, NULL);
         lx_blocking_end(&b);
+        s_dbg.yields++;
+        s_dbg.yield_ns += jpt_rq_now_ns() - yield_begin;
     }
+    const int64_t begin = jpt_rq_now_ns(); /* DEBUG_SAULO */
     if (!ht_invoke_ex(va, &esp, g_ecx, &eax, &edx)) lx_abort(LX_FATAL_ABI, va, ht_name(va));
+    dbg_import(va, begin);
     g_esp = esp;
     g_eax = eax;
     g_edx = edx;
@@ -199,7 +252,12 @@ static void bad_dispatch_trampoline(void) {
 
 static int is_import(uint32_t va) { return ht_is_thunk(va); }
 
-recomp_func_t recomp_lookup(uint32_t va) { return lx_find_entry(va); }
+recomp_func_t recomp_lookup(uint32_t va) {
+    if (t_selfmod_interceptor && va >= s_selfmod_lo && va < s_selfmod_hi) return t_selfmod_interceptor(va);
+    return lx_find_entry(va);
+}
+
+void lx_spine_intercept_selfmod(lx_selfmod_interceptor_t interceptor) { t_selfmod_interceptor = interceptor; }
 recomp_func_t recomp_lookup_manual(uint32_t va) { return guest_host_code_find(va); }
 
 recomp_func_t recomp_lookup_import(uint32_t va) {
@@ -215,8 +273,10 @@ void lx_spine_init(lx_table_t main_table, lx_table_t selfmod_table) {
     g_mem_base = (ptrdiff_t)(uintptr_t)gm_base();
     g_recomp_site_lo = main_table.count ? main_table.entries[0].va : 0;
     g_recomp_site_hi = main_table.count ? main_table.entries[main_table.count - 1].va + 1 : 0;
-    if (selfmod_table.count && selfmod_table.entries[selfmod_table.count - 1].va >= g_recomp_site_hi)
-        g_recomp_site_hi = selfmod_table.entries[selfmod_table.count - 1].va + 1;
+    /* SelfMod targets are resolved at every call, as on x86, so a span can be intercepted (lx_spine_intercept_selfmod). */
+    s_selfmod_lo = selfmod_table.count ? selfmod_table.entries[0].va : 0;
+    s_selfmod_hi = selfmod_table.count ? selfmod_table.entries[selfmod_table.count - 1].va + 1 : 0;
+    if (s_selfmod_lo > g_recomp_site_lo && s_selfmod_lo < g_recomp_site_hi) g_recomp_site_hi = s_selfmod_lo;
     g_recomp_fixed_lo = g_recomp_fixed_span = 0;
     recomp_is_import = is_import;
     if (!s_machine) s_machine = jpt_cs_new();
@@ -256,9 +316,12 @@ uint32_t lx_thread_tib(const lx_thread_t* t) { return t->tib; }
 lx_thread_t* lx_thread_current(void) { return t_current; }
 
 static void enter_machine(void) {
+    const int64_t begin = jpt_rq_now_ns(); /* DEBUG_SAULO */
     __atomic_add_fetch(&s_waiting, 1, __ATOMIC_RELAXED);
     jpt_cs_enter(s_machine);
     __atomic_sub_fetch(&s_waiting, 1, __ATOMIC_RELAXED);
+    s_dbg.waits++;
+    s_dbg.wait_ns += jpt_rq_now_ns() - begin;
 }
 
 void lx_thread_attach(lx_thread_t* t) {

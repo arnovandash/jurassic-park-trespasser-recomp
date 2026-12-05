@@ -16,6 +16,7 @@
 #include "jpt_vpath.h"
 #include "linux_hle.h"
 #include "linux_log.h"
+#include "temp_tree.h"
 
 static int g_checks, g_failures;
 
@@ -138,7 +139,6 @@ static void test_campaign(void) {
 
 int main(void) {
     jpt_vpath_t* vp;
-    char command[700];
     snprintf(s_root, sizeof s_root, "%s/jpt_level_abort_%d", getenv("TMPDIR") && *getenv("TMPDIR") ? getenv("TMPDIR") : "/tmp", (int)getpid());
     jpt_make_dirs(s_root);
     snprintf(s_log, sizeof s_log, "%s/log.txt", s_root);
@@ -163,8 +163,8 @@ int main(void) {
     hle_shutdown();
     jpt_vpath_free(vp);
     gm_shutdown();
-    snprintf(command, sizeof command, "rm -rf '%s'", s_root);
-    if (system(command) != 0) printf("note: %s was not removed\n", s_root);
+    lx_log_close();
+    if (!temp_tree_remove(s_root)) printf("note: %s was not removed\n", s_root);
     printf("linux_level_abort_tests: %d checks, %d failures\n", g_checks, g_failures);
     return g_failures ? 1 : 0;
 }

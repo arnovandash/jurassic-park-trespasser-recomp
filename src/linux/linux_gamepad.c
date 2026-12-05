@@ -15,6 +15,7 @@
 #include "linux_features.h"
 #include "minimap.h"
 #include "linux_log.h"
+#include "linux_mouse.h"
 #include "linux_user32.h"
 #include "pad_sdl.h"
 
@@ -24,6 +25,7 @@
 #define SINPUT_STATE 0x14u
 #define SINPUT_HIT 0x18u
 #define HOTPLUG_SCAN_MS 200u
+#define VIDEO_SAMPLE_SECONDS 0.001
 #define VK_ESCAPE 0x1Bu
 #define VK_SPACE 0x20u
 
@@ -44,7 +46,7 @@ static struct {
     pad_chord_t chord;
     int chord_fire;
     gamepad_ui_t ui;
-    uint64_t last_ui;
+    uint64_t last_ui, last_video;
 } G;
 
 /* ---- the SDL3 backend ---- */
@@ -172,9 +174,12 @@ static void scan_devices(void) {
     for (int i = 0; i < count; i++) open_pad(ids[i]);
 }
 
+/* As x86 samples: a window without focus leaves the state neutral and the device in use unchanged. */
 void lx_gamepad_poll(void) {
     uint64_t now = jpt_time_ms();
+    int focused;
     if (!G.ready) return;
+    focused = lx_mouse_focused();
     s_backend->update();
     if (!G.last_scan_ms || now - G.last_scan_ms >= HOTPLUG_SCAN_MS) {
         G.last_scan_ms = now ? now : 1;
@@ -185,11 +190,11 @@ void lx_gamepad_poll(void) {
         pad_state_t st;
         if (!G.roster.slots[slot].used || !G.pads[slot]) continue;
         s_backend->read(G.pads[slot], &st);
-        if (pad_activity_update(&G.activity[slot], &st, stick_deadzone(), trigger_deadzone())) {
+        if (pad_activity_update(&G.activity[slot], &st, stick_deadzone(), trigger_deadzone()) && focused) {
             if (pad_roster_activity(&G.roster, slot)) lx_log("Linux gamepad", "now using: %s", G.names[slot]);
             if (pad_tracker_gamepad(&G.tracker)) G.stats.switches++;
         }
-        if (slot == G.roster.active) G.state = st;
+        if (slot == G.roster.active && focused) G.state = st;
     }
 }
 
@@ -324,6 +329,15 @@ void lx_gamepad_ui_loop(void) {
     in.stick_deadzone = stick_deadzone();
     in.toggle_minimap = lx_features_toggle_minimap;
     gamepad_ui_step(&G.ui, &in);
+}
+
+/* The player loop polls messages thousands of times a second; the pad is read at most once a millisecond, as x86 samples. */
+void lx_gamepad_video_loop(void) {
+    const uint64_t now = jpt_counter();
+    if (!G.ready || (G.last_video && seconds_between(G.last_video, now) < VIDEO_SAMPLE_SECONDS)) return;
+    G.last_video = now;
+    lx_gamepad_poll();
+    gamepad_ui_video(&G.ui, buttons_now());
 }
 
 int lx_gamepad_rumble(float low, float high, unsigned ms) {

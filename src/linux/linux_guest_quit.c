@@ -82,6 +82,8 @@ static int end_window(const view_t* v, int32_t code, int to_windows) {
     return 1;
 }
 
+int lx_guest_at_video(uint32_t pumping_function) { return pumping_function && pumping_function == VIDEO_PLAYER; }
+
 lx_quit_step_t lx_guest_quit_step(uint32_t pumping_function) {
     view_t v;
     int at_video = pumping_function == VIDEO_PLAYER, ended = 0;

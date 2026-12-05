@@ -3414,9 +3414,9 @@
     "status": "PASS",
     "evidence": [
      {
-      "suite": "linux_frontend_tests",
-      "file": "tests/linux_frontend_tests.c",
-      "pattern": "test_card"
+      "suite": "linux_prompts_tests",
+      "file": "tests/linux_prompts_tests.c",
+      "pattern": "test_card_sizes"
      },
      {
       "suite": "linux_gamepad_tests",
@@ -3527,8 +3527,8 @@
       "pattern": "the code page decides the glyphs"
      },
      {
-      "suite": "linux_frontend_tests",
-      "file": "tests/linux_frontend_tests.c",
+      "suite": "linux_prompts_tests",
+      "file": "tests/linux_prompts_tests.c",
       "pattern": "the card is drawn in Russian"
      },
      {
@@ -4269,7 +4269,7 @@
    "id": "world-detail-distances",
    "name": "World Detail distances: object draw distance, 3D-versus-impostor distance, terrain mesh error and texture reach, scene and terrain heap sizes by level, distance-cull hysteresis, and Maximum lowered to High for a level whose scene nears its polygon capacity",
    "owner": "render",
-   "scope": "windows",
+   "scope": "global",
    "requirement": "none",
    "shared": [],
    "windows": {
@@ -4283,9 +4283,19 @@
     ]
    },
    "linux": {
-    "status": "PLATFORM_ONLY",
-    "evidence": [],
-    "reason": "the Linux host runs the 1998 engine limits (src/linux/linux_engine.c): the overrides of bInRange, bShouldCache and the terrain update that carry these distances are Windows-only"
+    "status": "PASS",
+    "evidence": [
+     {
+      "suite": "ce_tests",
+      "file": "tests/ce_tests.c",
+      "pattern": "test_world_detail_levels"
+     },
+     {
+      "suite": "linux_overrides_tests",
+      "file": "tests/linux_overrides_tests.c",
+      "pattern": "a GPU renderer lifts the 1998 engine limits"
+     }
+    ]
    }
   },
   {

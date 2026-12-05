@@ -8,7 +8,8 @@ Scan each file below on its own. Uploads stay manual: no script uploads, publish
 
 | File | Why |
 | --- | --- |
-| `JurassicParkTrespasserRecompiled-v<version>-windows-x86.zip` | What Windows players download |
+| `JurassicParkTrespasserRecompiled-v<version>-windows-x64.zip` | What Windows players download |
+| `JurassicParkTrespasserRecompiled-v<version>-windows-x86.zip` | A copy of the ZIP above, for the 32-bit releases' updater: confirm it has the same SHA-256, so one result covers both |
 | `trespasser_recomp.exe`, from the staged folder of that ZIP | The program Windows players run |
 | `trg-updater.exe`, from the same staged folder | The helper the launcher starts to update itself |
 | `JurassicParkTrespasserRecompiled-v<version>-x86_64.AppImage` | What Linux players download |
@@ -16,31 +17,30 @@ Scan each file below on its own. Uploads stay manual: no script uploads, publish
 The package scripts print the SHA-256 of everything they write: `tools\package-release.ps1` runs both,
 `tools\package.ps1` alone prints the ZIP, the program and the helper. Check that each file you upload has the hash
 that was printed. The staged folder is
-`dist\JurassicParkTrespasserRecompiled-v<version>-windows-x86`. The AppImage is one file: scan it as published.
+`dist\JurassicParkTrespasserRecompiled-v<version>-windows-x64`. The AppImage is one file: scan it as published.
 
-The program is the 32-bit recomp host. The helper is the separate CLANG64 x64 build of `tools\build-updater.ps1`, static
+The program is the native 64-bit (AMD64) host; the releases up to v0.1.6 shipped the 32-bit one. The helper is the separate CLANG64 x64 build of `tools\build-updater.ps1`, static
 and with only Windows system DLLs; its debug file stays outside the ZIP. The DLLs beside the program are the Microsoft
 Visual C++ runtime, copied unchanged from the Visual Studio redistributable; scan them separately only if an engine
 names one.
 
 ## How the program is built
 
-- Release is clang-cl + lld-link (`tools\build.ps1 -Config Release`). The host and the project libraries it links are
-  compiled with ThinLTO (`-flto=thin`, the LTO backend at the compile's `/O2`), as in the other ports' Release programs.
-  The lifted C (`/O2 /Ob1`) and the pcrecomp runtime keep their own per-file code generation. The development build and
-  every test binary stay without LTO.
+- Release is clang-cl + lld-link (`tools\build.ps1 -Config Release`). The host libraries are compiled with ThinLTO
+  (`-flto=thin`); the lifted C keeps its per-file code generation. The development build and every test binary stay
+  without LTO.
 - The PE time stamp is the real link time, as in every earlier release. `/Brepro` is not used: its time stamp is a hash
   of the content, which reads as a false build date.
-- No packer, no obfuscation, no encryption of code. DEP (`NX_COMPAT`) and SafeSEH stay on. The image is fixed at
-  `0x60000000` without relocations: the guest image needs `0x00400000` and the address range around it.
-- The game folder is the working directory but not on the DLL search path (`SetDllDirectoryA("")`). The disc's
-  `SMACKW32.DLL`, `MSVCIRT.DLL` and `Processor.dll` load from it by full path, and their own imports come from the
-  system folder only.
+- No packer, no obfuscation, no encryption of code. Dynamic base, high-entropy ASLR and DEP (`NX_COMPAT`) are on; the
+  guest lives in a 4 GB reservation of the host's own, and no guest byte is executed.
+- The current folder is not on the DLL search path (`SetDllDirectoryA("")`). No DLL of the disc is loaded: FFmpeg
+  decodes the videos and is linked statically.
 - In a player build the geometry diagnostic (Ctrl+F12) installs no override and reads no keys: only the tests enable it.
 
 ## Self-updater
 
-Publish the ZIP with its `.zip.sha256` file and the AppImage with its `.AppImage.sha256` file, together, as assets of one
+Publish the ZIP with its `.zip.sha256` file, its `windows-x86` copy with that copy's `.zip.sha256` file, and the
+AppImage with its `.AppImage.sha256` file, together, as assets of one
 release tagged `v<version>` that is neither a draft nor a prerelease. Installed copies read
 `https://api.github.com/repos/saulob/jurassic-park-trespasser-recomp/releases/latest` and offer a version newer than
 their own; a release without the ZIP under that exact name, or without a SHA-256 for it, is not offered or not

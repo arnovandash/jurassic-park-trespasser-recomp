@@ -51,7 +51,8 @@ int lx_hostkeys_filter(unsigned msg, unsigned vk, int repeat, int shift, int ctr
     case KEY_DROP: return 1;
     case KEY_HOST_FULLSCREEN:
         s_counts.fullscreen++;
-        if (lx_window_backend()->toggle_fullscreen) lx_window_backend()->toggle_fullscreen(lx_window_backend());
+        if (lx_window_backend()->toggle_fullscreen)
+            lx_features_display_mode_changed(lx_window_backend()->toggle_fullscreen(lx_window_backend()));
         return 1;
     case KEY_HOST_FRAME_COUNTER:
         s_counts.frame_counter++;

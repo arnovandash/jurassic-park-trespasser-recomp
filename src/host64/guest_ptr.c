@@ -31,9 +31,12 @@ const char* gp_string(guest_ptr_t va, uint32_t max) {
     const char* s = (const char*)gm_ptr_checked(va, 1, 0);
     if (!s) return NULL;
     while (i < max) {
-        uint32_t page_left = GM_PAGE - ((va + i) & (GM_PAGE - 1));
+        uint64_t at = (uint64_t)va + i;
+        uint32_t page_left;
         uint32_t k;
-        if (!gm_ptr_checked(va + i, 1, 0)) return NULL;
+        if (at >= GM_SPAN) return NULL;
+        page_left = GM_PAGE - ((uint32_t)at & (GM_PAGE - 1));
+        if (!gm_ptr_checked((uint32_t)at, 1, 0)) return NULL;
         for (k = 0; k < page_left && i < max; k++, i++)
             if (!s[i]) return s;
     }

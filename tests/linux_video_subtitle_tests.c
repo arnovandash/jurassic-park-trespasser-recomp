@@ -206,6 +206,35 @@ static void test_overlay(void) {
     free(pixels);
 }
 
+/* HD video (video_hd.c) shows the subtitle as a layer of its own over the window: rendered at the window's resolution for the
+ * picture's rect there, not scaled up from the game's 640x480 screen. */
+static void test_hd_image(void) {
+    lx_vsub_image_t small, large, again;
+    lx_vsub_reset();
+    lx_vsub_set_enabled(1);
+    lx_vsub_begin_timeline(7, &k_timeline);
+    CHECK(!lx_vsub_image(1920, 1080, 240, 0, 1440, 1080, &large), "no image before the first cue");
+    lx_vsub_frame(7, 0, 0, 0, 640, 480);
+    CHECK(lx_vsub_image(640, 480, 0, 0, 640, 480, &small), "an image for the game's own screen");
+    CHECK(lx_vsub_image(1920, 1080, 240, 0, 1440, 1080, &large), "an image for a 1920x1080 window");
+    CHECK(large.pixels && large.generation != small.generation, "rendered again for the new size (generation %u, %u)", small.generation,
+          large.generation);
+    CHECK(large.h >= small.h * 2 && large.w >= small.w * 2, "at the window's resolution: %dx%d against %dx%d", large.w, large.h, small.w, small.h);
+    CHECK(large.x >= 240 && large.x + large.w <= 240 + 1440 && large.y > 540 && large.y + large.h <= 1080,
+          "inside the lower half of the picture's rect (%d,%d %dx%d)", large.x, large.y, large.w, large.h);
+    CHECK(abs(large.x + large.w / 2 - 960) <= 2, "centred on it (%d)", large.x + large.w / 2);
+    CHECK(lx_vsub_image(1920, 1080, 240, 0, 1440, 1080, &again) && again.generation == large.generation && again.pixels == large.pixels,
+          "the same cue and size is not rendered again");
+    {
+        uint32_t opaque = 0;
+        for (int i = 0; i < large.w * large.h; i++) opaque += (large.pixels[i] >> 24) == 0xFF && (large.pixels[i] & 0xFFFFFFu) == 0xFFFFFFu;
+        CHECK(opaque > 200, "white text, premultiplied (%u opaque white pixels)", opaque);
+    }
+    lx_vsub_frame(7, 20, 0, 0, 640, 480);
+    CHECK(!lx_vsub_image(1920, 1080, 240, 0, 1440, 1080, &large), "none between two cues");
+    lx_vsub_reset();
+}
+
 static void test_cyrillic(void) {
     static const jvs_cue_t cues[] = { { 0, 9, "Video::My name is John Parker Hammond. I was born on March 14, 1928." } };
     static const jvs_timeline_t timeline = { "ru.smk", 10u, cues, 1, NULL, 0 };
@@ -296,6 +325,7 @@ int main(void) {
     test_session();
     test_outline();
     test_overlay();
+    test_hd_image();
     test_cyrillic();
     test_retail();
     printf("linux_video_subtitle_tests: %d checks, %d failures%s\n", g_checks, g_failures, g_unavailable ? " (retail checks DATA UNAVAILABLE)" : "");

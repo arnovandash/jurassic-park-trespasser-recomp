@@ -59,6 +59,8 @@ void jpt_renderer_select_request(int ini_present, jpt_renderer_t ini_value, cons
 
 void jpt_renderer_resolve_policy(jpt_renderer_t requested, int is_windows, int d3d11_available, int vulkan_available,
                                  const char* vulkan_unavailable_reason, jpt_renderer_decision_t* out);
+/* The renderer that draws, and the setting asked for when it differs: "vulkan (requested d3d11)". */
+const char* jpt_renderer_session_label(const jpt_renderer_decision_t* decision, char* out, size_t cap);
 
 #define JPT_GPU_ID_MAX 64
 

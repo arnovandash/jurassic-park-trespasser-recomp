@@ -44,6 +44,8 @@ void lx_gamepad_read_around(uint32_t self, void (*original)(void));
 
 /* The pad in the game's UI loop (the shared gamepad_ui_step): shortcuts over gameplay, the host menus and the game's own menus. */
 void lx_gamepad_ui_loop(void);
+/* The pad inside the game's video player loop, which never reaches the UI loop: A, B or Start skips (gamepad_ui_video). */
+void lx_gamepad_video_loop(void);
 void lx_gamepad_overlay_changed(void);
 
 int lx_gamepad_connected(void);

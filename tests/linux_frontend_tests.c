@@ -11,6 +11,7 @@
 #include <string.h>
 
 #include "active_profile.h"
+#include "ddraw/target_sync.h"
 #include "frontend_assets.h"
 #include "frontend_hd.h"
 #include "frontend_layout.h"
@@ -18,11 +19,9 @@
 #include "guest_abi.h"
 #include "guest_memory.h"
 #include "guest_ptr.h"
+#include "jpt_display.h"
 #include "jpt_game_version.h"
 #include "jpt_l10n.h"
-#include "jpt_tr.h"
-#include "l10n_assets.h"
-#include "linux_card.h"
 #include "linux_text.h"
 #include "linux_frontend.h"
 #include "linux_screen.h"
@@ -447,6 +446,64 @@ static void test_pointer_and_mapping(void) {
     free(guest);
 }
 
+/* ui_canvas.c's 640x480 canvas over a native-resolution screen: its rectangle shows the canvas, its unwritten pixels and the rest
+ * of the screen keep the game's picture, and the pointer maps into the canvas. */
+static void test_ui_canvas(void) {
+    static const int sizes[][2] = { { 1920, 1080 }, { 2560, 1440 }, { 3840, 2160 } };
+    uint16_t* canvas = (uint16_t*)malloc((size_t)JPT_UI_CANVAS_W * JPT_UI_CANVAS_H * 2u);
+    for (int y = 0; y < JPT_UI_CANVAS_H; y++)
+        for (int x = 0; x < JPT_UI_CANVAS_W; x++)
+            canvas[y * JPT_UI_CANVAS_W + x] = x >= 100 && x < 540 && y >= 100 && y < 380 ? 0xF800 : TSYNC_UNWRITTEN;
+    lx_frontend_enable(0);
+    for (size_t i = 0; i < sizeof sizes / sizeof sizes[0]; i++) {
+        const int w = sizes[i][0], h = sizes[i][1];
+        const jpt_rect_t r = jpt_ui_canvas(w, h).rect;
+        const int cw = r.right - r.left, ch = r.bottom - r.top;
+        uint16_t* guest = guest_picture(w, h, 0x07E0);
+        lx_frame_t in, out;
+        lx_frontend_stats_t before, st;
+        memset(&in, 0, sizeof in);
+        in.pixels = guest, in.width = w, in.height = h, in.pitch = w * 2, in.format = LX_PF_RGB565;
+        lx_frontend_stats(&before);
+        lx_frontend_set_ui_layer(canvas, JPT_UI_CANVAS_W, w, h);
+        CHECK(lx_frontend_frame(w, h, w, h) && lx_frontend_compose(&in, &out, w, h, 0), "%dx%d: the canvas is composed", w, h);
+        lx_frontend_stats(&st);
+        CHECK(out.width == w && out.height == h && st.canvas_frames == before.canvas_frames + 1, "%dx%d: at the window's size", w, h);
+        {
+            const uint32_t* px = (const uint32_t*)out.pixels;
+#define AT(cx, cy) px[(size_t)(r.top + (cy) * ch / JPT_UI_CANVAS_H) * (size_t)w + (size_t)(r.left + (cx) * cw / JPT_UI_CANVAS_W)]
+            CHECK(AT(320, 240) == 0xFFFF0000u, "%dx%d: the canvas is shown in its rectangle (%08X)", w, h, (unsigned)AT(320, 240));
+            CHECK(AT(104, 104) == 0xFFFF0000u && AT(536, 376) == 0xFFFF0000u, "%dx%d: its corners are where jpt_ui_canvas puts them", w, h);
+            CHECK(AT(40, 40) == 0xFF00FF00u, "%dx%d: an unwritten canvas pixel keeps the game's picture (%08X)", w, h, (unsigned)AT(40, 40));
+#undef AT
+            CHECK(r.left <= 0 || px[(size_t)(h / 2) * (size_t)w + (size_t)(r.left / 2)] == 0xFF00FF00u, "%dx%d: beside the canvas too", w, h);
+        }
+        lx_frontend_frame_done();
+        lx_frontend_set_ui_layer(NULL, 0, 0, 0);
+        CHECK(!lx_frontend_frame(w, h, w, h) && !lx_frontend_compose(&in, &out, w, h, 0), "%dx%d: nothing once the canvas is gone", w, h);
+        lx_virtual_reset();
+        lx_screen_reset();
+        CHECK(lx_screen_window_open("t", w, h), "%dx%d: a headless window", w, h);
+        main_menu_stack();
+        lx_screen_set_mode(w, h, 16);
+        lx_screen_present(&in);
+        lx_screen_set_ui_canvas(1);
+        {
+            int gx = -1, gy = -1;
+            CHECK(lx_screen_canvas_active() && lx_screen_client_to_guest(w / 2, h / 2, &gx, &gy) && gx >= 319 && gx <= 321 && gy >= 239 &&
+                      gy <= 241,
+                  "%dx%d: the pointer is in canvas coordinates (%d,%d)", w, h, gx, gy);
+            CHECK(lx_screen_press_accepted(w / 2, h / 2) && (r.left <= 0 || !lx_screen_press_accepted(r.left / 2, h / 2)),
+                  "%dx%d: a press beside the canvas is not taken", w, h);
+        }
+        lx_screen_window_close();
+        reset_game();
+        free(guest);
+    }
+    lx_frontend_enable(1);
+    free(canvas);
+}
+
 /* Frames after the first reuse their buffers (no allocation) and stay cheap. */
 static void test_performance(void) {
     static const int sizes[][2] = { { 1280, 720 }, { 1920, 1080 }, { 3840, 2160 } };
@@ -612,102 +669,10 @@ static void test_session(void) {
     reset_game();
 }
 
-
-/* ---- the controls card (F2) ---- */
-
-static unsigned changed_pixels(const uint32_t* px, int stride, int w, int h, uint32_t background) {
-    unsigned n = 0;
-    for (int y = 0; y < h; y++)
-        for (int x = 0; x < w; x++) n += px[(size_t)y * (size_t)stride + (size_t)x] != background;
-    return n;
-}
-
-static uint32_t buffer_hash(const uint32_t* px, size_t n) {
-    uint32_t hash = 2166136261u;
-    for (size_t i = 0; i < n; i++) hash = (hash ^ px[i]) * 16777619u;
-    return hash;
-}
-
-static void test_card(void) {
-    static const int sizes[][2] = { { 640, 480 }, { 1280, 720 }, { 1920, 1080 }, { 3840, 2160 }, { 1000, 1500 } };
-    const uint32_t background = 0xFF204060u, bar = 0xFF123456u;
-    const char* data;
-    size_t size;
-    uint32_t hash_en = 0, hash_ru = 0, hash_fr = 0;
-    lx_card_stats_t st;
-    lx_card_reset();
-    CHECK(!lx_card_shown() && !lx_card_hint_shown(), "no card or hint to begin with");
-    for (size_t i = 0; i < sizeof sizes / sizeof sizes[0]; i++) {
-        const int fw = sizes[i][0], fh = sizes[i][1];
-        const lx_view_t v = lx_present_view(fw, fh, 640, 480, 0);
-        uint32_t* fb = (uint32_t*)malloc((size_t)fw * (size_t)fh * 4);
-        int bars_intact = 1;
-        for (size_t k = 0; k < (size_t)fw * (size_t)fh; k++) fb[k] = bar;
-        for (int y = v.y; y < v.y + v.h; y++)
-            for (int x = v.x; x < v.x + v.w; x++) fb[(size_t)y * (size_t)fw + (size_t)x] = background;
-        lx_card_show();
-        CHECK(lx_card_shown(), "%dx%d: F2 shows the card", fw, fh);
-        CHECK(lx_card_draw(fb, fw, fw, fh, v.x, v.y, v.w, v.h), "%dx%d: the card is drawn", fw, fh);
-        lx_card_stats(&st);
-        CHECK(st.fits == 1 && st.rows >= 8 && st.columns >= 1 && st.text_h >= 9, "%dx%d: the card fits: %d rows, %d columns, text %d px", fw, fh, st.rows, st.columns, st.text_h);
-        CHECK(st.box_left >= 0 && st.box_top >= 0 && st.box_right <= v.w && st.box_bottom <= v.h, "%dx%d: inside the picture (%d,%d-%d,%d of %dx%d)", fw, fh, st.box_left, st.box_top, st.box_right, st.box_bottom, v.w, v.h);
-        CHECK(changed_pixels(fb + (size_t)v.y * (size_t)fw + (size_t)v.x, fw, v.w, v.h, background) > (unsigned)(v.w * v.h / 40), "%dx%d: text and glyphs are on the picture", fw, fh);
-        for (int y = 0; y < fh && bars_intact; y++)
-            for (int x = 0; x < fw; x++) {
-                const int inside = x >= v.x && x < v.x + v.w && y >= v.y && y < v.y + v.h;
-                if (!inside && fb[(size_t)y * (size_t)fw + (size_t)x] != bar) {
-                    bars_intact = 0;
-                    break;
-                }
-            }
-        CHECK(bars_intact, "%dx%d: nothing is drawn in the letterbox bars", fw, fh);
-        if (fw == 1280) hash_en = buffer_hash(fb, (size_t)fw * (size_t)fh);
-        lx_card_hide();
-        CHECK(!lx_card_shown() && !lx_card_draw(fb, fw, fw, fh, v.x, v.y, v.w, v.h), "%dx%d: hidden again, nothing drawn", fw, fh);
-        free(fb);
-    }
-    CHECK(lx_card_hint() == 1 && lx_card_hint_shown() && lx_card_hint() == 0, "the one-line hint is shown once, then refused while it is up");
-    lx_card_show();
-    CHECK(!lx_card_hint_shown() && lx_card_shown() && lx_card_hint() == 1, "the card takes the hint's place and a hint is not added over it");
-    lx_card_hide();
-    {
-        const int fw = 1280, fh = 720;
-        const lx_view_t v = lx_present_view(fw, fh, 640, 480, 0);
-        uint32_t* fb = (uint32_t*)malloc((size_t)fw * (size_t)fh * 4);
-        CHECK(l10n_asset("ru", "interface", &data, &size) && size > 100, "the Russian interface text is embedded");
-        jpt_tr_load(data, size, 1251);
-        jpt_l10n_set_display_codepage(1251);
-        lx_text_set_codepage(1251);
-        for (size_t k = 0; k < (size_t)fw * (size_t)fh; k++) fb[k] = background;
-        lx_card_show();
-        CHECK(lx_card_draw(fb, fw, fw, fh, v.x, v.y, v.w, v.h), "the card is drawn in Russian");
-        lx_card_stats(&st);
-        hash_ru = buffer_hash(fb, (size_t)fw * (size_t)fh);
-        CHECK(st.fits == 1 && st.rows >= 8, "Russian card: %d rows, text %d px", st.rows, st.text_h);
-        CHECK(hash_ru != hash_en, "the Russian card is not the English one");
-        lx_card_hide();
-        jpt_tr_reset();
-        jpt_l10n_set_display_codepage(0);
-        lx_text_set_codepage(1252);
-        if (l10n_asset("fr", "interface", &data, &size) && size > 100) {
-            jpt_tr_load(data, size, 1252);
-            for (size_t k = 0; k < (size_t)fw * (size_t)fh; k++) fb[k] = background;
-            lx_card_show();
-            CHECK(lx_card_draw(fb, fw, fw, fh, v.x, v.y, v.w, v.h), "the card is drawn in French");
-            hash_fr = buffer_hash(fb, (size_t)fw * (size_t)fh);
-            CHECK(hash_fr != hash_en && hash_fr != hash_ru, "the French card differs from the English and the Russian ones");
-            lx_card_hide();
-            jpt_tr_reset();
-        }
-        free(fb);
-    }
-    lx_card_reset();
-}
-
 int main(void) {
     char error[256];
     const jpt_game_version_t* v;
-    setvbuf(stdout, NULL, _IOLBF, 0);
+    setvbuf(stdout, NULL, _IONBF, 0);
     if (!gm_init(0, 0)) {
         printf("cannot reserve the guest window\n");
         return 2;
@@ -730,10 +695,10 @@ int main(void) {
     test_text();
     test_compose_geometry();
     test_pointer_and_mapping();
+    test_ui_canvas();
     test_performance();
     test_loading();
     test_session();
-    test_card();
     lx_frontend_reset();
     jpt_profile_reset();
     gm_shutdown();

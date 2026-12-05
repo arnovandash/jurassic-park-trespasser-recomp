@@ -8,7 +8,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#ifdef _WIN32
+#ifdef JPT_NATIVE32
 #include "native32.h"
 #else
 #include "recomp_types.h"
@@ -30,7 +30,7 @@ void host_log_perf(const char* tag, const char* fmt, ...);
 int host_perf_logging(void);
 
 /* Ends the session in an orderly way: the custom level cannot go on, and why is in the log. */
-#ifdef _MSC_VER
+#if defined(_MSC_VER) && defined(JPT_NATIVE32)
 __declspec(noreturn)
 #endif
 void host_stop_level(const char* message);
@@ -61,6 +61,8 @@ int guest_read_string(uint32_t va, char* out, int cap);
 int guest_write32(uint32_t va, uint32_t value);
 /* A dword of the guest image's own tables (a jump table, a vtable), whatever the protection of its page. */
 int guest_write_image32(uint32_t va, uint32_t value);
+/* Makes image bytes writable for the rest of the run; 0 when they are not part of the image. */
+int guest_unprotect_image(uint32_t va, uint32_t bytes);
 
 /* The game's own window stack: which window is in front (guest_ui_model.h). 1 when the stack was read. */
 int guest_ui_probe(guest_ui_view_t* out);

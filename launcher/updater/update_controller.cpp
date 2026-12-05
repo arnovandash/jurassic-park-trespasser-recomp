@@ -404,6 +404,9 @@ void UpdateController::StartDownload() {
       if (!ValidateStaging(content_root, config.required_staged_files, error)) {
         return error;
       }
+      if (!config.amd64_program.empty() && !IsAmd64Program(content_root / PathFromUtf8(config.amd64_program))) {
+        return std::string("The downloaded update is not a 64-bit build, so it was not installed.");
+      }
       const std::vector<std::string> files = ListStagingFiles(content_root, error);
       if (!error.empty()) {
         return error;

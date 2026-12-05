@@ -341,7 +341,7 @@ void TestPlayAnyway() {
     CHECK(CheckBeforePlay(user, game, moving, "move.scn").ok);
 
     // No command-line option of either host names a custom level: only the launcher's own request does.
-    for (const char* file : {"src/host/main.c", "src/linux/linux_main.c"}) {
+    for (const char* file : {"src/host/main.c", "src/linux/linux_main.c", "src/linux/linux_args.c"}) {
         const std::string source = Read(fs::path(JPT_SOURCE_DIR) / file);
         CHECK(!source.empty() && source.find("--custom-level") == std::string::npos && source.find("\"--level") == std::string::npos && source.find("experimental =") == std::string::npos);
     }

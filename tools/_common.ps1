@@ -11,6 +11,16 @@ function Write-Step([string]$Text) { Write-Host "==> $Text" -ForegroundColor Cya
 function Write-Ok([string]$Text)   { Write-Host "  [ok]   $Text" -ForegroundColor Green; Add-RunLog "  [ok]   $Text" }
 function Write-Warn([string]$Text) { Write-Host "  [warn] $Text" -ForegroundColor Yellow; Add-RunLog "  [warn] $Text" }
 
+# -Run is a switch, so `-Run True` leaves True among the remaining arguments: it is the switch's value, not a game argument.
+function Resolve-RunValue([bool]$Run, [bool]$RunGiven, [string[]]$Remaining) {
+    $rest = @($Remaining)
+    if ($RunGiven -and $rest.Count -gt 0 -and $rest[0] -match '^\$?(true|false)$') {
+        $Run = $rest[0] -match 'true'
+        $rest = @($rest | Select-Object -Skip 1)
+    }
+    @{ Run = $Run; Remaining = $rest }
+}
+
 function Stop-Tool([string]$Text, [int]$ExitCode = 1) {
     Write-Host "error: $Text" -ForegroundColor Red
     Add-RunLog "error: $Text"
@@ -232,6 +242,37 @@ function Enter-Msvc([ValidateSet('x86', 'x64')][string]$Arch = 'x86') {
 }
 
 function Enter-MsvcX86 { Enter-Msvc 'x86' }
+
+# The pinned LGPL-only Smacker FFmpeg of tools/ffmpeg-bootstrap.sh for the Windows AMD64 host: MSYS2's shell runs it with the
+# clang-cl of the Visual Studio environment already entered, once, into build\deps\ffmpeg. Returns the prefix, or $null with
+# the reason in $script:FFmpegProblem.
+function Sync-FFmpegX64([int]$Jobs = 0) {
+    $script:FFmpegProblem = $null
+    $msys = @($env:MSYS2_ROOT, 'C:\msys64', 'D:\msys64') | Where-Object { $_ -and (Test-Path -LiteralPath (Join-Path $_ 'usr\bin\make.exe')) } | Select-Object -First 1
+    if (-not $msys) { $script:FFmpegProblem = 'MSYS2 with make and git was not found (C:\msys64)'; return $null }
+    $names = 'MSYSTEM', 'MSYS2_PATH_TYPE', 'CHERE_INVOKING', 'JPT_FFMPEG_CACHE'
+    $saved = @{}
+    foreach ($name in $names) { $saved[$name] = [Environment]::GetEnvironmentVariable($name) }
+    $env:MSYSTEM = 'MSYS'
+    $env:MSYS2_PATH_TYPE = 'inherit'
+    $env:CHERE_INVOKING = '1'
+    $env:JPT_FFMPEG_CACHE = (Join-Path $script:RepoRoot 'build\deps\ffmpeg').Replace('\', '/')
+    $lines = [System.Collections.Generic.List[string]]::new()
+    Push-Location -LiteralPath $script:RepoRoot
+    try {
+        $command = 'tools/ffmpeg-bootstrap.sh' + $(if ($Jobs -gt 0) { " --jobs $Jobs" } else { '' })
+        $code = Invoke-Logged (Join-Path $msys 'usr\bin\bash.exe') @('-lc', $command) { param($l) $l -match 'ffmpeg-bootstrap' } $lines
+    } finally {
+        Pop-Location
+        foreach ($name in $names) { [Environment]::SetEnvironmentVariable($name, $saved[$name]) }
+    }
+    $prefix = @($lines | Where-Object { $_ }) | Select-Object -Last 1
+    if ($code -ne 0 -or -not $prefix -or -not (Test-Path -LiteralPath (Join-Path $prefix 'include\libavformat\avformat.h'))) {
+        $script:FFmpegProblem = "tools/ffmpeg-bootstrap.sh failed (exit $code)"
+        return $null
+    }
+    return $prefix.Replace('\', '/')
+}
 
 function Get-Sha256([string]$Path) { (Get-FileHash -Algorithm SHA256 -LiteralPath $Path).Hash.ToLowerInvariant() }
 

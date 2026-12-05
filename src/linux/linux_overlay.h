@@ -18,12 +18,13 @@ int lx_overlay_performance_on(void);
 void lx_overlay_frame_presented(uint64_t now_ms);
 /* The text of the counter ("FPS: 59.9"); 0 while it is off or no rate is measured yet. */
 int lx_overlay_frame_counter_text(char* out, unsigned capacity);
+/* The rate the title and the counter read; 0 until one is measured. */
+int lx_overlay_fps(double* fps);
 void lx_overlay_notice(const char* text, uint64_t now_ms);
-/* The guest picture's rectangle inside the next composed frame (the card and the hint sit in it); 0 for the whole frame. */
-void lx_overlay_set_picture(int x, int y, int w, int h);
 /* The frame with the overlay drawn in (XRGB8888, an internal buffer valid until the next call); 0 when nothing shows. */
 int lx_overlay_compose(const lx_frame_t* in, lx_frame_t* out, uint64_t now_ms);
-/* The overlay alone, as premultiplied RGBA of w x h (an internal buffer valid until the next call); NULL when nothing shows. */
-const uint8_t* lx_overlay_compose_layer(int w, int h, uint64_t now_ms);
+/* The overlay alone at the presentation's own size, premultiplied RGBA of w x h (an internal buffer valid until the next call);
+ * NULL when nothing shows. dpi_scale and scene as lx_panel_draw_layer's. */
+const uint8_t* lx_overlay_layer(int w, int h, float dpi_scale, const float* scene, uint64_t now_ms);
 
 #endif

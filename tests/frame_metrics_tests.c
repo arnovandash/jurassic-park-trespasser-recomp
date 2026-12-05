@@ -218,6 +218,8 @@ static void test_sections(void) {
     frame(20.0, 0);
     frame(20.0, 0);
     fm_summary(FM_SCOPE_SESSION, &s);
+    CHECK(close_to(perf_section_ms(0, five_ms), 5.0, 0.001) && close_to(perf_section_ms(five_ms, 3 * five_ms), 10.0, 0.001),
+          "counter stamps convert at the counter's own frequency (%.4f ms for 5)", perf_section_ms(0, five_ms));
     CHECK(close_to(s.timer_ms[FM_T_AI], 2.5, 0.01) && close_to(s.timer_ms[FM_T_PHYSICS], 5.0, 0.02), "guest sections become per-frame AI %.3f and physics %.3f ms (both skeleton steps)", s.timer_ms[FM_T_AI], s.timer_ms[FM_T_PHYSICS]);
 }
 

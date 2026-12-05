@@ -100,4 +100,8 @@ int hos_accessible(const uint8_t* at, size_t len, int writable) {
         if (s_state[first] < (writable ? HOS_PROT_RW : HOS_PROT_R)) return 0;
     return 1;
 }
+
+void hos_harden_dll_search(void) {}
+
+void hos_show_startup_error(const char* message) { (void)message; }
 #endif

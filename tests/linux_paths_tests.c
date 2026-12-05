@@ -104,6 +104,7 @@ static void test_prepare(void) {
         CHECK(lx_paths_resolve(&p, "/x/trespasser_recomp", NULL, user, NULL, err, sizeof err), "a root below a file");
         CHECK(!lx_paths_prepare(&p, err, sizeof err) && strstr(err, "cannot create folder"), "cannot be created: an error, not another folder (%s)", err);
     }
+#ifndef _WIN32
     if (geteuid() != 0) {
         char readonly_root[400], user[600];
         snprintf(readonly_root, sizeof readonly_root, "%s/readonly", root);
@@ -115,6 +116,7 @@ static void test_prepare(void) {
         chmod(readonly_root, 0755);
         jpt_fs_remove_dir(readonly_root);
     }
+#endif
     jpt_fs_remove(blocked);
     {
         const char* leaves[] = { "ud/launcher", "ud/saves", "ud/cache", "logs", "ud" };
@@ -361,6 +363,7 @@ static void test_linux_log(void) {
         CHECK(!lx_log_open(bad_dir, NULL), "path under regular file fails");
         CHECK(lx_log_fd() == -1 && !lx_log_path()[0], "failed open leaves no fd or stale path");
     }
+#ifndef _WIN32
     if (geteuid() != 0) {
         char ro_dir[400];
         snprintf(ro_dir, sizeof ro_dir, "%s/readonly", root);
@@ -370,6 +373,7 @@ static void test_linux_log(void) {
         chmod(ro_dir, 0755);
         jpt_fs_remove_dir(ro_dir);
     }
+#endif
     CHECK(!lx_log_open("", NULL), "empty dir fails");
     CHECK(!lx_log_open(dir, ""), "empty --log-file fails");
 

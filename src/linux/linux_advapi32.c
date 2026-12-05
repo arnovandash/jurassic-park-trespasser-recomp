@@ -5,11 +5,13 @@
 #include <string.h>
 #include <strings.h>
 
+#include "engine_mode.h"
 #include "guest_ptr.h"
 #include "host_policy.h"
 #include "jpt_reg_store.h"
 #include "linux_advapi32.h"
 #include "linux_d3d.h"
+#include "linux_display.h"
 #include "linux_log.h"
 #include "linux_smack.h"
 
@@ -49,9 +51,15 @@ typedef struct {
 static const uint8_t k_hal_guid[16] = { 0xE0, 0x3D, 0xE6, 0x84, 0xAA, 0x46, 0xCF, 0x11,
                                         0x81, 0x6F, 0x00, 0x00, 0xC0, 0x20, 0x15, 0x6E };
 
-static int s_skip_video;
+static int s_skip_video, s_software_water, s_ddraw_cert_dialog, s_legacy_safemode;
 
 void guest_skip_video(int on) { s_skip_video = on; }
+
+void hle_advapi32_options(int software_water, int ddraw_cert_dialog, int legacy_safemode) {
+    s_software_water = software_water;
+    s_ddraw_cert_dialog = ddraw_cert_dialog;
+    s_legacy_safemode = legacy_safemode;
+}
 
 static void dword_policy(policy_t* p, uint32_t value) {
     p->type = JPT_REG_DWORD;
@@ -68,15 +76,17 @@ static int value_policy(const char* name, int stored, policy_t* p) {
         memcpy(p->data, k_hal_guid, sizeof k_hal_guid);
         return 1;
     }
-    if (!strcasecmp(name, "Safemode") && safemode_value_virtual(0)) value = 0;
+    if (!strcasecmp(name, "Max Recommended Tex Dim") && engine_texture_dim_policy(engine_limits_modern()))
+        value = engine_texture_dim_policy(1);
+    else if (!strcasecmp(name, "Safemode") && safemode_value_virtual(s_legacy_safemode)) value = 0;
     else if (!strcasecmp(name, "AudioEnable3D")) value = 0;
     else if (!strcasecmp(name, "Use D3D")) value = hardware ? 1u : 0u;
     else if (!strcasecmp(name, "RenderQuality") && engine_render_quality_policy(hardware, stored)) value = engine_render_quality_policy(1, 0);
-    else if (!strcasecmp(name, "Hardware Water") && hardware_water_policy(hardware, stored, 0) == 1) value = 1;
-    else if (!strcasecmp(name, "DDrawCertIgnore") && !stored) value = 1;
+    else if (!strcasecmp(name, "Hardware Water") && hardware_water_policy(hardware, stored, s_software_water) == 1) value = 1;
+    else if (!strcasecmp(name, "DDrawCertIgnore") && !stored && !s_ddraw_cert_dialog) value = 1;
     else if (!strcasecmp(name, "UseSubTitles") && !stored) value = 1;
     else if (!strcasecmp(name, "NoVideo") && (s_skip_video || !lx_smack_videos_enabled())) value = 1;
-    else return 0;
+    else if (!lx_display_registry_value(name, &value)) return 0;
     dword_policy(p, value);
     return 1;
 }
@@ -151,7 +161,7 @@ static uint64_t a_RegSetValueExA(const uint32_t* a, void* u) {
     const void* data = a[5] ? gm_ptr_checked(a[4], a[5], 0) : (const void*)"";
     (void)u;
     if (a[0] != GAME_KEY_TOKEN) return ERROR_ACCESS_DENIED_G;
-    if (!strcasecmp(name, "Safemode") || !data) return ERROR_SUCCESS_G;
+    if ((!strcasecmp(name, "Safemode") && safemode_value_virtual(s_legacy_safemode)) || !data) return ERROR_SUCCESS_G;
     if (!jpt_reg_set(s_store, name, a[3], data, a[5])) return ERROR_INVALID_PARAMETER_G;
     jpt_reg_save(s_store, s_path);
     return ERROR_SUCCESS_G;

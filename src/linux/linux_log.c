@@ -103,7 +103,12 @@ int lx_log_fd(void) { return s_file ? fileno(s_file) : -1; }
 
 static void log_line(const char* tag, const char* fmt, va_list args) {
     char line[2048];
-    int n = snprintf(line, sizeof line, "[%8.3f] [%s] ", (double)jpt_time_ms() / 1000.0, tag);
+    int n;
+#ifdef _WIN32
+    /* The 64-bit host's HLE tags name Linux, where it ran first; the Windows log names the subsystem only. */
+    if (!strncmp(tag, "Linux ", 6)) tag += 6;
+#endif
+    n = snprintf(line, sizeof line, "[%8.3f] [%s] ", (double)jpt_time_ms() / 1000.0, tag);
     if (n > 0 && (size_t)n < sizeof line) vsnprintf(line + n, sizeof line - (size_t)n, fmt, args);
     if (!s_quiet) fprintf(stderr, "%s\n", line);
     if (s_file) {

@@ -13,6 +13,10 @@ int lx_panel_wanted(int frame_counter_on);
 /* Draws it into pixels (XRGB8888, width x height, pitch in pixels); counter is the frame counter's text or NULL. 1 when anything
  * was drawn. */
 int lx_panel_draw(uint32_t* pixels, int width, int height, int pitch, const char* counter);
+/* Draws it at the presentation's own size into straight-alpha RGBA (width x height x 4, cleared by the caller), dpi_scale as
+ * the display's, under the game's text of the frame (text_layer.h). scene: x, y, w, h of the 3D view as fractions; NULL for
+ * the whole layer. 1 when anything was drawn. */
+int lx_panel_draw_layer(uint8_t* rgba, int width, int height, float dpi_scale, const float* scene, const char* counter);
 /* Where the drawn menu can be clicked. */
 const dml_hits_t* lx_panel_hits(void);
 void lx_panel_release(void);

@@ -3,8 +3,10 @@
  * use (world textures and impostors) and the texture memory the game divides among them. Only guest data and
  * overridden functions change; the software renderer keeps the original values.
  */
+#include "engine_mode.h"
+#include "guest_abi.h"
+#include "guest_features.h"
 #include "guest_va.h"
-#include "host.h"
 #include "host_policy.h"
 #include "jpt_config.h"
 
@@ -107,12 +109,9 @@ void engine_limits_level_loaded(void) {
 static float read_float(uint32_t va) { return *(volatile float*)ADDR(va); }
 
 static int write_float(uint32_t va, float value) {
-    volatile float* p = (volatile float*)ADDR(va);
-    DWORD old;
-    if (!VirtualProtect((void*)p, sizeof *p, PAGE_READWRITE, &old)) return 0;
-    *p = value;
-    VirtualProtect((void*)p, sizeof *p, old, &old);
-    return 1;
+    uint32_t bits;
+    memcpy(&bits, &value, sizeof bits);
+    return guest_write_image32(va, bits);
 }
 
 /* Only a value the game itself still holds (original or ours) is replaced. */
@@ -590,11 +589,10 @@ void engine_limits_install(int hardware) {
         { IN_RANGE_VA, in_range, &s_in_range_lifted },
         { SHOULD_CACHE_VA, should_cache, &s_should_cache_lifted },
     };
-    DWORD old;
     for (size_t i = 0; i < sizeof policy / sizeof policy[0]; i++)
         if (guest_override_install(policy[i].va, policy[i].replacement, policy[i].lifted) &&
             policy[i].va == SHOULD_CACHE_VA)
-            s_cache_distance_writable = VirtualProtect((void*)ADDR(CACHE_MIN_DISTANCE), 4, PAGE_READWRITE, &old) != 0;
+            s_cache_distance_writable = guest_unprotect_image(CACHE_MIN_DISTANCE, 4);
     s_installed = !s_keep_original;
     for (size_t i = 0; s_installed && i < sizeof k / sizeof k[0]; i++)
         s_installed = guest_override_install(k[i].va, k[i].replacement, k[i].lifted);
@@ -604,6 +602,12 @@ void engine_limits_install(int hardware) {
     for (size_t i = 0; s_fixed_split && i < sizeof split / sizeof split[0]; i++)
         s_fixed_split = guest_override_install(split[i].va, split[i].replacement, split[i].lifted);
     engine_limits_apply(hardware);
+}
+
+const char* engine_filter_label(int texture_filter) {
+    static const char* const labels[JPT_FILTER_COUNT] = { "original", "nearest", "bilinear", "anisotropic 4x",
+                                                         "anisotropic 8x", "anisotropic 16x" };
+    return labels[texture_filter];
 }
 
 void engine_limits_log(int hardware, const char* filter, unsigned msaa, int vsync) {

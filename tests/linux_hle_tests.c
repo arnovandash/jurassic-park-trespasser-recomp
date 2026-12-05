@@ -277,6 +277,13 @@ static void test_crt_scan(void) {
     CHECK(CRT(sscanf, 3, put_string(text, "1"), put_string(fmt, "%i"), 0u) == 0, "an unwritable pointer is refused before the host writes");
 }
 
+/* A Linux install folder may hold ':'; a Windows one cannot. */
+#ifdef _WIN32
+#define GAME_FOLDER "Jurassic Park - Trespasser"
+#else
+#define GAME_FOLDER "Jurassic Park: Trespasser"
+#endif
+
 static void test_media_check_and_spaces(void) {
     char base[400], spaced[512], data_dir[540], menu_dir[560], smk[580], log_path[440];
     uint32_t path = s_scratch + 1024;
@@ -286,7 +293,7 @@ static void test_media_check_and_spaces(void) {
     size_t n;
 
     snprintf(base, sizeof base, "%s/jpt_hle_space_%d", getenv("TMPDIR") && *getenv("TMPDIR") ? getenv("TMPDIR") : "/tmp", (int)getpid());
-    snprintf(spaced, sizeof spaced, "%s/\xD0\x98\xD0\xB3\xD1\x80\xD1\x8B/Jurassic Park: Trespasser/versions/en-116", base);
+    snprintf(spaced, sizeof spaced, "%s/\xD0\x98\xD0\xB3\xD1\x80\xD1\x8B/" GAME_FOLDER "/versions/en-116", base);
     snprintf(data_dir, sizeof data_dir, "%s/data", spaced);
     snprintf(menu_dir, sizeof menu_dir, "%s/menu", data_dir);
     snprintf(smk, sizeof smk, "%s/tpassintro.smk", menu_dir);
@@ -334,9 +341,9 @@ static void test_media_check_and_spaces(void) {
     jpt_fs_remove_dir(menu_dir);
     jpt_fs_remove_dir(data_dir);
     jpt_fs_remove_dir(spaced);
-    snprintf(spaced, sizeof spaced, "%s/\xD0\x98\xD0\xB3\xD1\x80\xD1\x8B/Jurassic Park: Trespasser/versions", base);
+    snprintf(spaced, sizeof spaced, "%s/\xD0\x98\xD0\xB3\xD1\x80\xD1\x8B/" GAME_FOLDER "/versions", base);
     jpt_fs_remove_dir(spaced);
-    snprintf(spaced, sizeof spaced, "%s/\xD0\x98\xD0\xB3\xD1\x80\xD1\x8B/Jurassic Park: Trespasser", base);
+    snprintf(spaced, sizeof spaced, "%s/\xD0\x98\xD0\xB3\xD1\x80\xD1\x8B/" GAME_FOLDER, base);
     jpt_fs_remove_dir(spaced);
     snprintf(spaced, sizeof spaced, "%s/\xD0\x98\xD0\xB3\xD1\x80\xD1\x8B", base);
     jpt_fs_remove_dir(spaced);

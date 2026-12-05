@@ -5,12 +5,12 @@
 #include "pad_glyphs.h"
 
 #ifdef _WIN32
+#ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
+#endif
 #include <windows.h>
 #else
 #include <pthread.h>
-
-#include "frontend_text_stb.h"
 
 #define LF_FACESIZE 32
 #define FW_NORMAL 400
@@ -18,6 +18,9 @@
 #define FW_SEMIBOLD 600
 #define FW_BOLD 700
 typedef int LONG;
+#endif
+#ifndef JPT_NATIVE32
+#include "frontend_text_stb.h"
 #endif
 
 #include <math.h>
@@ -110,7 +113,7 @@ typedef struct {
 
 #define FACE_CHOICES 6
 
-#ifdef _WIN32
+#ifdef JPT_NATIVE32
 typedef struct {
     int role, face, px, weight;
     HFONT font;
@@ -125,7 +128,7 @@ struct fe_painter {
     int boost[FE_FONT_COUNT][FACE_CHOICES];
     glyphs_t glyphs[GLYPH_CACHE];
     unsigned stamp;
-#ifdef _WIN32
+#ifdef JPT_NATIVE32
     HDC dc;
     uint32_t chosen_key[FE_FONT_COUNT];
     int chosen_face[FE_FONT_COUNT];
@@ -492,7 +495,7 @@ static void run_op(const band_t* b, const op_t* o) {
     }
 }
 
-#ifdef _WIN32
+#ifdef JPT_NATIVE32
 /* After the faces of the look come faces with Cyrillic (Impact, Courier New, Georgia, Arial) for the Russian text. */
 static const char* const k_faces[FE_FONT_COUNT][FACE_CHOICES] = {
     { "Stencil", "Rockwell Extra Bold", "Impact", "Georgia", "Times New Roman", "Arial" },
@@ -736,7 +739,7 @@ static const glyphs_t* glyphs(fe_painter_t* p, int role, int px, int weight, int
 
 const char* fe_painter_face(const fe_painter_t* p, int role) { return role >= 0 && role < FE_FONT_COUNT ? p->faces[role][0] : ""; }
 
-#ifndef _WIN32
+#ifndef JPT_NATIVE32
 fe_painter_t* fe_painter_create(void) {
     fe_painter_t* p = (fe_painter_t*)calloc(1, sizeof *p);
     if (!p) return NULL;
@@ -880,7 +883,7 @@ typedef struct {
     rgb_t shadow_color;
 } text_style_t;
 
-#ifdef _WIN32
+#ifdef JPT_NATIVE32
 static int measure(fe_painter_t* p, const text_style_t* st, const char* text, int len) {
     int px = (int)floor(st->px + 0.5);
     SIZE size;

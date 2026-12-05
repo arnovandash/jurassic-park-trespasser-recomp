@@ -207,15 +207,16 @@ class PackagingTests(unittest.TestCase):
     def test_the_windows_package_is_built_from_release_and_verified_as_the_asset(self):
         package = text("tools/package.ps1")
         self.assertIn("Config = 'Release'", package)
-        self.assertIn("Toolchain = 'clang-cl'", package)
-        self.assertIn("clangcl-x86-release", package)
-        self.assertNotIn("msvc-x86-release", package, "the release host is the clang-cl build")
+        self.assertIn("Arch = 'x64'", package)
+        self.assertIn("clangcl-x64-release", package)
+        self.assertNotIn("x86-release", package, "the release program is the AMD64 build")
         self.assertIn("CMAKE_BUILD_TYPE", package)
         self.assertIn(r"'CMAKE_LINKER', '^lld-link(\.exe)?$'", package)
-        self.assertIn("'i686-pc-windows-msvc'", package)
+        self.assertIn("lgpl-smacker-win64", package)
+        self.assertIn("FFMPEG-SOURCE.txt", package)
         self.assertIn("config\\release.json", package)
         self.assertIn(r"project\(trespasser_recomp VERSION", package)
-        for step in ("vcruntime140.dll", "msvcp140.dll", "licenses", "README.txt", "assets", "Get-Sha256", ".sha256", "verify-release.ps1",
+        for step in ("vcruntime140.dll", "vcruntime140_1.dll", "msvcp140.dll", "msvcp140_2.dll", "licenses", "README.txt", "assets", "Get-Sha256", ".sha256", "verify-release.ps1",
                      "build-updater.ps1", "trg-updater.debug", "updaterBuild"):
             self.assertIn(step, package, step)
         self.assertLess(package.index("& $verify -Path $stage"), package.index("CreateEntryFromFile"))
@@ -263,7 +264,8 @@ class UpdaterTests(unittest.TestCase):
         cmake = text("CMakeLists.txt")
         self.assertIn("config/release.json", cmake)
         self.assertIn("generated/jpt_release.h", cmake)
-        for value in (release["asset_prefix"], release["windows_suffix"], release["repository"]):
+        self.assertEqual(release["windows_bridge_suffix"], "windows-x86", "the name the v0.1.6 updater asks for")
+        for value in (release["asset_prefix"], release["windows_suffix"], release["windows_bridge_suffix"], release["repository"]):
             for path in ("launcher/update_config.cpp", "tools/package.ps1", "tools/package-release.ps1", "tools/verify-release.ps1"):
                 self.assertNotIn(value, text(path), f"{path} spells {value} itself: config/release.json is the one source")
         updater = release["updater"]

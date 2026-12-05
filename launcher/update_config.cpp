@@ -94,6 +94,8 @@ trg::update::UpdateConfig MakeUpdateConfig(const std::filesystem::path& install_
     // Every later package must keep these, or the installed updater refuses it.
     config.required_staged_files = {JPT_RELEASE_PROGRAM, JPT_RELEASE_UPDATER};
     config.install_supported = std::filesystem::exists(install_dir / JPT_RELEASE_UPDATER);
+    // A 32-bit program, the earlier releases' architecture, is never installed over the 64-bit one.
+    if (sizeof(void*) == 8) config.amd64_program = JPT_RELEASE_PROGRAM;
     if (!config.install_supported) {
         config.install_unsupported_reason =
             "The update helper is missing from this installation. Reinstall this release to enable automatic updates.";

@@ -2,10 +2,11 @@
 
 ## Requirements
 
-- Windows 10/11 x64
-- Visual Studio 2022 or later with "Desktop development with C++" (MSVC x86/x64 tools, the
-  Windows SDK, and the bundled CMake and Ninja)
-- MSYS2 CLANG64 (`clang++`, LLD, `llvm-objcopy`, `llvm-objdump`, `llvm-readobj`, `windres`) for the release update helper
+- Windows 10 (1903 or later) or 11, x64
+- Visual Studio 2022 or later with "Desktop development with C++" and the "C++ Clang tools for Windows" component
+  (x64 MSVC libraries, the Windows SDK, clang-cl, lld-link and the bundled CMake and Ninja)
+- MSYS2 in `C:\msys64` (or `MSYS2_ROOT`): its shell with `make` and `git` builds the pinned FFmpeg once, and CLANG64
+  (`clang++`, LLD, `llvm-objcopy`, `llvm-objdump`, `llvm-readobj`, `windres`) builds the release update helper
   (`tools\build-updater.ps1`)
 - Python 3.10+ through the `py` launcher (it checks the lift archives)
 - Git
@@ -15,10 +16,10 @@ No original game executable and no disc image are needed to build: the lifted bu
 
 About 1.5 GB of disk: 230 MB of unpacked lifted C (three lifts), the rest build output.
 
-The game host is a 32-bit process on pcrecomp's `native32` runtime, so it is built with the
-x64-hosted x86 MSVC. `tools\build.ps1` finds the newest Visual Studio with those tools and
-switches to it for the session. The standalone update helper is the exception: it ships as a
-64-bit, static CLANG64 build (`tools\build-updater.ps1`), the pipeline of the other ports.
+The program is native 64-bit (AMD64): the host shared with Linux, with the 32-bit lifted game in its own 4 GB window
+(`docs\X64_MIGRATION.md`). It has not yet been validated in gameplay and does not yet match every feature of the
+published 32-bit releases. The earlier 32-bit host still builds with `-Arch x86` as the reference for that work; it needs
+the x64-hosted x86 MSVC tools.
 
 ## Build
 
@@ -27,9 +28,10 @@ switches to it for the session. The standalone update helper is the exception: i
 .\tools\build.ps1           # build only
 ```
 
-Neither needs another option: the configuration is MSVC x86, RelWithDebInfo, with the lifted C compiled at `/Od`
-for fast incremental builds. `.\tools\run.ps1` is an optional shortcut that starts the existing
-`build\cmake\msvc-x86\trespasser_recomp.exe` without building or checking anything; its arguments go to the game unchanged.
+Neither needs another option: the configuration is AMD64, RelWithDebInfo, built with clang-cl + lld-link in
+`build\cmake\clangcl-x64`. `.\tools\run.ps1` is an optional shortcut that starts the existing
+`build\cmake\clangcl-x64\bin\trespasser_recomp.exe` without building or checking anything; its arguments go to the game
+unchanged. `-Run True` and `-Run $true` mean the same as `-Run`.
 
 The original executables are development inputs only; neither the build nor the launcher nor the game opens one (see
 "Regenerating a lift" below).
@@ -41,8 +43,9 @@ The original executables are development inputs only; neither the build nor the 
 | pcrecomp | `external\pcrecomp` | the checkout is missing, not at the commit in `config\target.json`, or `patches\pcrecomp` (applied in `series` order, recorded in `external\pcrecomp.patches`) changed |
 | Lifts | `lifts\manifest.json`, `lifts\*.tar.xz` | always checked (a few hundred ms): each archive's SHA-256 against the manifest, its generator format and source metadata |
 | Launcher sources | `external\imgui`, `external\trg-launcher`, `external\SDL`, `external\squirrel` | missing, at another commit than `config\launcher_deps.txt`, or `launcher\patches\` changed |
-| CMake configure | `build\cmake\msvc-x86\` | the cache is missing, or the configuration, `-GenOpt`, `-Trace` or the source folder changed |
-| Build | `build\cmake\msvc-x86\trespasser_recomp.exe` | always asked of Ninja, which compiles only what changed |
+| FFmpeg | `build\deps\ffmpeg` | missing or another pin: built once by `tools/ffmpeg-bootstrap.sh` (needs network the first time); without it the build warns and skips the videos |
+| CMake configure | `build\cmake\clangcl-x64\` | the cache is missing, or the configuration, `-GenOpt`, the FFmpeg prefix or the source folder changed |
+| Build | `build\cmake\clangcl-x64\bin\trespasser_recomp.exe` | always asked of Ninja, which compiles only what changed |
 
 CMake unpacks the three lifts (`lift116` for English and Russian, `lift_es117`, `lift_ptbr117`) into `src\recomp\gen`, `gen_es117`
 and `gen_ptbr117` when a folder is missing or comes from another archive, then the one program, `trespasser_recomp.exe`,
@@ -64,42 +67,40 @@ from before this layout stay in `logs\`.
 |---|---|
 | `-Run` | after a successful build, start `trespasser_recomp.exe --run` and wait for it |
 | `-VerboseRuntime` | with `-Run`, show the runtime output in the terminal too |
-| `-Arch x86` / `-Arch x64` | `x86` (default) is the playable 32-bit host in `build\cmake\msvc-x86`. `x64` builds only the 64-bit host groundwork (`trespasser_x64_probe`, `x64_tests`) in `build\cmake\msvc-x64` with the native x64 tools; it cannot run the game, so `-Run` is refused (`docs\X64_MIGRATION.md`) |
+| `-Arch x86` | build the 32-bit reference host instead of the 64-bit program (`-Arch x64`, the default) |
 | `-Clean` | delete this configuration's build folder first; `game\`, `lifts\` and `logs\` are kept |
-| `-Config Release` | build the shipped Windows executable with clang-cl + lld-link in `build\cmake\clangcl-x86-release` instead of the MSVC RelWithDebInfo development build |
-| `-Toolchain auto` / `-Toolchain msvc` / `-Toolchain clang-cl` | `auto` (default) uses clang-cl for Release and MSVC for RelWithDebInfo; `msvc` keeps an MSVC build in `build\cmake\msvc-x86-release` for diagnosis; `clang-cl` is the Release toolchain and is refused with another `-Config` |
-| `-GenOpt /O2` | advanced: optimisation of the lifted C (compiler flags only, it never regenerates the C, but changing it recompiles all of it). Default: what the build folder already uses, else `/Od` for RelWithDebInfo and `/O2` for Release. Every lifted file runs during gameplay, so with `/Od` each is still compiled with `/O2 /Ob1`; `/Ob1` is added to any other value |
-| `-Trace` | build with `RECOMP_TRACE` (`--calltrace`, `--firsthit`); default: what the build folder already uses |
+| `-Config Release` | build the shipped Windows program in `build\cmake\clangcl-x64-release` (`-Arch x86`: `clangcl-x86-release`) |
+| `-Toolchain auto` / `msvc` / `clang-cl` | the 64-bit program always uses clang-cl + lld-link. With `-Arch x86`: `auto` uses clang-cl for Release and MSVC for RelWithDebInfo, `msvc` keeps an MSVC build for diagnosis, `clang-cl` is refused with another `-Config` than Release |
+| `-GenOpt` | advanced: optimisation of the lifted C (compiler flags only, it never regenerates the C, but changing it recompiles all of it). Default: what the build folder already uses, else `/clang:-O1` for RelWithDebInfo and `/clang:-O2` for Release (`-Arch x86`: `/Od` and `/O2`) |
+| `-Trace` | `-Arch x86` only: build with `RECOMP_TRACE` (`--calltrace`, `--firsthit`) |
 | `-BuildDir`, `-Jobs N` | another build folder (`-Clean` only removes folders under `build\`); parallel compile jobs |
 | `-GameArgs a,b,...` | with `-Run`, passed to `trespasser_recomp.exe` in order after `--run --log-file`, for example `-GameArgs "--renderer","d3d11"` |
 
-Equivalent manual build, from an "x64_x86 Cross Tools" developer prompt:
+Equivalent manual build, from an "x64 Native Tools" developer prompt with the Visual Studio LLVM tools on `PATH`
+(add `-DFFMPEG_ROOT=<prefix>` for the videos):
 
 ```bat
-cmake -S . -B build\cmake\msvc-x86 -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo -DCMAKE_C_COMPILER=cl
-cmake --build build\cmake\msvc-x86
+cmake -S . -B build\cmake\clangcl-x64 -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo -DCMAKE_C_COMPILER=clang-cl -DCMAKE_CXX_COMPILER=clang-cl -DCMAKE_LINKER=lld-link
+cmake --build build\cmake\clangcl-x64 --target trespasser_recomp -j 4
 ```
 
 The stages can also be run by hand: `py -3 tools\fetch_pcrecomp.py`, `py -3 tools\lifts.py verify`.
 
 ### Release toolchain
 
-The Windows release is built with Visual Studio's clang-cl and lld-link in the MSVC i686 ABI. Development builds stay
-MSVC RelWithDebInfo; the MSVC Release stays available for diagnosis:
-
 ```powershell
-.\tools\build.ps1 -Config Release                   # clang-cl x86 + lld-link, build\cmake\clangcl-x86-release
+.\tools\build.ps1 -Config Release                   # AMD64, ThinLTO for the host libraries, build\cmake\clangcl-x64-release
 .\tools\build.ps1 -Config Release -Clean            # delete that build folder first
-.\tools\build.ps1 -Config Release -Toolchain msvc   # MSVC Release, build\cmake\msvc-x86-release
-.\tools\build-clang-cl.ps1                          # shorthand for -Config Release -Toolchain clang-cl
 ```
 
-`tools\build.ps1` enters the Visual Studio x86 environment, puts `VC\Tools\Llvm\x64\bin` first in `PATH`, and the CMake
-configuration pins `clang-cl`, `lld-link`, `llvm-lib`, `llvm-mt` and rc.exe with `CMAKE_<LANG>_COMPILER_TARGET=i686-pc-windows-msvc`.
-CMakePresets.json's `clang-cl-x86-release` preset configures the same folder. The executable keeps the PE32 image at
-`0x60000000`, the guest at `0x00400000`, `DYNAMICBASE:NO`/`/FIXED`, the GUI subsystem, the icon, the VERSIONINFO and the
-manifest; `trg-updater.exe` (CLANG64 x64) keeps its own pipeline. `tools\package.ps1` refuses a build
-folder that is not clang-cl + lld-link i686 Release, also with `-SkipBuild`.
+The Windows release is the AMD64 program with dynamic base, high-entropy ASLR and DEP, the GUI subsystem, the icon, the
+VERSIONINFO and the manifest, with the pinned LGPL FFmpeg linked statically and the x64 Visual C++ runtime beside it.
+`tools\package.ps1` packages it as `...-windows-x64.zip` and refuses a build folder that is not a clang-cl + lld-link
+Release with that FFmpeg, also with `-SkipBuild`; `trg-updater.exe` (CLANG64 x64) keeps its own pipeline. A 64-bit
+installation never accepts a 32-bit package as an update.
+
+The 32-bit reference host: `.\tools\build.ps1 -Arch x86` (MSVC, `build\cmake\msvc-x86`), `.\tools\build-clang-cl.ps1`
+(its Release, `build\cmake\clangcl-x86-release`, also the `clang-cl-x86-release` CMake preset).
 
 ### Regenerating a lift (maintainers)
 
@@ -125,15 +126,16 @@ Without the script, from the repository root:
 
 ```powershell
 # Dry run: fingerprint, map, bind imports, then stop. Executes no game code, opens no window.
-.\build\cmake\msvc-x86\trespasser_recomp.exe --dry-run
+.\build\cmake\clangcl-x64\bin\trespasser_recomp.exe --dry-run
 
 # The launcher (docs/LAUNCHER.md), then the game. The desktop mode is never changed.
-.\build\cmake\msvc-x86\trespasser_recomp.exe
+.\build\cmake\clangcl-x64\bin\trespasser_recomp.exe
 ```
 
-Settings come from `user\trespasser.ini`, which the launcher writes; the options below override
+Settings come from `user_data\launcher\trespasser.ini`, which the launcher writes; the options below override
 them for one run. `--run` is still accepted and changes nothing: starting without `--dry-run` runs
-the game.
+the game. The table is the 32-bit reference host's; the 64-bit program does not accept every one of these options yet
+(`--help` lists its own).
 
 | Option | Effect |
 |---|---|
@@ -222,12 +224,17 @@ ninja -C build\cmake\msvc-x86 translation_pack
 .\tools\test-release-check.ps1              # tools\verify-release.ps1 refuses user data, downloaded archives and game files in a release
 ```
 
-The x64 groundwork has its own, from an x64 developer prompt (or after `build.ps1 -Arch x64`):
+The 64-bit program has its own (`tools\test.ps1` builds and runs them under "Windows AMD64 host", with the gate's
+`TMPDIR`); by hand, after `build.ps1` and with clang-cl on `PATH`:
 
 ```powershell
-ninja -C build\cmake\msvc-x64 x64_tests
-.\build\cmake\msvc-x64\x64_tests.exe     # guest address space, pointer marshalling, leak detection, guest COM handles
+ninja -C build\cmake\clangcl-x64 -j 4 x64_tests linux_hle_tests
+.\build\cmake\clangcl-x64\x64_tests.exe   # guest address space, pointer marshalling, leak detection, guest COM handles
 ```
+
+Run suites that write files with `TMPDIR` set to an empty temporary folder; the guest suites (`linux_boot_tests`,
+`linux_session_tests`, `linux_features_tests`, `linux_shutdown_tests`) read `TRESPASSER_GAME_DIR` and write only under
+`build\` of their working folder.
 
 Settings the game would keep in the registry are in `user_data\saves\recomp-registry.txt` (copied once from
 `game\` when an older layout had it there). Deleting the file resets them. The port's own settings
@@ -254,6 +261,10 @@ FFmpeg (`libavformat`, `libavcodec`, `libavutil`) is optional: with it the game'
 game skips them. Install `libavformat-dev libavcodec-dev libavutil-dev` (Ubuntu/Debian), or point the configure step at a prefix with
 `JPT_CMAKE_ARGS=-DFFMPEG_ROOT=<prefix> tools/build-linux.sh`. A release must use an LGPL-only FFmpeg (`-DJPT_FFMPEG_REQUIRE_LGPL=ON`
 checks it).
+
+The Windows build (`.\tools\build.ps1`) builds the same pinned FFmpeg itself, once, into `build\deps\ffmpeg`
+(`tools/ffmpeg-bootstrap.sh` in MSYS2's shell, with clang-cl). It needs MSYS2 with `make` and `git` in `C:\msys64` (or `MSYS2_ROOT`)
+and network for the first build; without them it warns and that build skips the videos.
 
 ## Vulkan renderer
 

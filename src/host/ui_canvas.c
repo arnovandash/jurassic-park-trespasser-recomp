@@ -4,10 +4,7 @@
  * renderer scales that canvas over the frame (d3dr_set_ui_layer). The frozen gameplay picture, the HUD and the
  * gameplay text stay on the game's screen, and so do the loading windows, which draw themselves straight to it.
  */
-#include "guest_va.h"
-#include "host.h"
-
-#include <stdlib.h>
+#include "ui_canvas_platform.h"
 
 #include "ddraw/target_sync.h"
 #include "debug_menu.h"
@@ -48,33 +45,22 @@ static recomp_func_t s_frame_lifted, s_windows_lifted, s_cursor_lifted, s_backgr
 static int s_enabled, s_in_frame, s_logged, s_screen_blt_write_only;
 static uint32_t s_canvas;
 
-static void call_guest(uint32_t va, uint32_t self, const uint32_t* args, int count) {
-    recomp_func_t f = recomp_lookup(va);
-    uint32_t ecx = g_ecx;
-    for (int i = count - 1; i >= 0; i--) PUSH32(g_esp, args[i]);
-    PUSH32(g_esp, RECOMP_RETADDR);
-    g_ecx = self;
-    f();
-    g_ecx = ecx;
-}
-
 static int make_canvas(void) {
-    uint32_t object, args[4];
-    HDC dc;
+    uint32_t object, dc, args[4];
     if (s_canvas) return 1;
-    object = (uint32_t)(uintptr_t)calloc(1, RASTER_OBJECT_SIZE);
-    dc = GetDC(NULL);
+    object = ui_host_object(RASTER_OBJECT_SIZE);
+    dc = ui_host_screen_dc();
     if (!object || !dc) {
-        if (dc) ReleaseDC(NULL, dc);
-        free((void*)(uintptr_t)object);
+        if (dc) ui_host_release_dc(dc);
+        if (object) ui_host_object_free(object);
         return 0;
     }
-    args[0] = (uint32_t)(uintptr_t)dc;
+    args[0] = dc;
     args[1] = JPT_UI_CANVAS_W;
     args[2] = JPT_UI_CANVAS_H;
     args[3] = PIXEL_BITS;
-    call_guest(RASTER_DC_CTOR, object, args, 4);
-    ReleaseDC(NULL, dc);
+    ui_host_thiscall(RASTER_DC_CTOR, object, args, 4);
+    ui_host_release_dc(dc);
     if (!MEM32(object + RASTER_BITS) || MEM32(object + RASTER_WIDTH) != JPT_UI_CANVAS_W ||
         MEM32(object + RASTER_HEIGHT) != JPT_UI_CANVAS_H) {
         host_log("ui", "the 640x480 UI canvas raster could not be created: menus stay at the game's screen size");
@@ -88,7 +74,7 @@ static int make_canvas(void) {
 static int scaling_wanted_for(uint32_t* screen_w, uint32_t* screen_h, guest_ui_view_t* view) {
     uint32_t raster;
     view->kind = GUEST_WND_NONE;
-    if (!s_enabled || !d3dr_hardware() || !guest_display_built()) return 0;
+    if (!s_enabled || !ui_host_hardware() || !guest_display_built()) return 0;
     raster = MEM32(SCREEN_RASTER);
     *screen_w = MEM32(raster + RASTER_DISPLAY_W);
     *screen_h = MEM32(raster + RASTER_DISPLAY_H);
@@ -113,7 +99,7 @@ int ui_canvas_present_held(void) {
         return 0;
     }
     menu = scaling_wanted_for(&screen_w, &screen_h, &view);
-    held = jpt_present_hold_step(&hold, ui_present_held(0, menu, view.kind), 0, GetTickCount64());
+    held = jpt_present_hold_step(&hold, ui_present_held(0, menu, view.kind), 0, ui_host_ms());
     if (hold.released_now && s_hold_logs++ < 3)
         host_log("ui", "menu frames are presented outside the UI frame (window in front kind %d): the hold on them is "
                  "released so the menu keeps updating", (int)view.kind);
@@ -145,11 +131,10 @@ static void ui_frame(void) {
         s_frame_lifted();
         return;
     }
-    video_test_ui_frame();
-    loading_hd_ui_frame();
+    ui_host_frame_begin();
     if (!scaling_wanted(&screen_w, &screen_h) || !make_canvas()) {
-        window_host_set_ui_canvas(0);
-        d3dr_set_ui_layer(NULL, 0, 0, 0);
+        ui_host_set_canvas(0);
+        ui_host_set_layer(NULL, 0, 0, 0);
         frontend_hd_idle();
         s_frame_lifted();
         return;
@@ -160,14 +145,14 @@ static void ui_frame(void) {
         log_canvas(screen_w, screen_h);
     }
     clear_canvas();
-    window_host_set_ui_canvas(1);
+    ui_host_set_canvas(1);
     hd = frontend_hd_frame((int)screen_w, (int)screen_h);
-    d3dr_set_ui_layer((const uint16_t*)ADDR(MEM32(s_canvas + RASTER_BITS)), (long)MEM32(s_canvas + RASTER_PITCH),
+    ui_host_set_layer((const uint16_t*)ADDR(MEM32(s_canvas + RASTER_BITS)), (long)MEM32(s_canvas + RASTER_PITCH),
                       (int)screen_w, (int)screen_h);
     s_in_frame = 1;
     s_frame_lifted();
     s_in_frame = 0;
-    d3dr_set_ui_layer(NULL, 0, 0, 0);
+    ui_host_set_layer(NULL, 0, 0, 0);
     if (hd) frontend_hd_frame_done();
 }
 
@@ -211,9 +196,9 @@ static int frozen_picture_on_gpu(void) {
         MEM32(still + RASTER_HEIGHT) != MEM32(screen + RASTER_HEIGHT) || !MEM32(still + RASTER_BITS))
         return 0;
     return covers_raster(rect, screen) &&
-           d3dr_draw_still_picture((void*)(uintptr_t)MEM32(screen + RASTER_SURFACE),
-                                   (const uint16_t*)ADDR(MEM32(still + RASTER_BITS)), (long)MEM32(still + RASTER_PITCH),
-                                   (int)MEM32(still + RASTER_WIDTH), (int)MEM32(still + RASTER_HEIGHT));
+           ui_host_draw_still(MEM32(screen + RASTER_SURFACE), (const uint16_t*)ADDR(MEM32(still + RASTER_BITS)),
+                              (long)MEM32(still + RASTER_PITCH), (int)MEM32(still + RASTER_WIDTH),
+                              (int)MEM32(still + RASTER_HEIGHT));
 }
 
 int ui_frozen_picture(const uint16_t** bits, int* w, int* h, long* pitch) {
@@ -225,7 +210,7 @@ int ui_frozen_picture(const uint16_t** bits, int* w, int* h, long* pitch) {
     if (!sb || !jpt_raster_565_valid(sw, sh, bpp, sp, 16384) ||
         !guest_readable(sb, (sp * (sh - 1) + sw) * 2u))
         return 0;
-    *bits = (const uint16_t*)(uintptr_t)sb;
+    *bits = (const uint16_t*)ADDR(sb);
     *w = (int)sw;
     *h = (int)sh;
     *pitch = (long)sp;
@@ -267,25 +252,29 @@ static void raster_blt(void) {
     uint32_t source = MEM32(g_esp + 4), rect_slot = g_esp + 8, rect = MEM32(g_esp + 8);
     uint32_t destination = MEM32(g_esp + 12), screen = MEM32(SCREEN_RASTER);
     int32_t clipped[4];
+    uint32_t copy = 0;
     int outer = s_screen_blt_write_only;
     if (g_alias_entry) {
         s_blt_lifted();
         return;
     }
     if (source && rect) {
+        int cut = 0;
         for (int i = 0; i < 4; i++) clipped[i] = (int32_t)MEM32(rect + 4u * (uint32_t)i);
         if (!raster_source_clip(clipped, (int32_t)MEM32(source + RASTER_WIDTH), (int32_t)MEM32(source + RASTER_HEIGHT))) {
             g_eax = 0;
             g_esp += 4;
             return;
         }
-        MEM32(rect_slot) = (uint32_t)(uintptr_t)clipped;
+        for (int i = 0; i < 4; i++) cut |= clipped[i] != (int32_t)MEM32(rect + 4u * (uint32_t)i);
+        if (cut && (copy = ui_host_rect(clipped)) != 0) MEM32(rect_slot) = copy;
     }
     s_screen_blt_write_only = screen && destination == screen && source != screen;
     if (s_screen_blt_write_only) debug_menu_console_backing(source);
     s_blt_lifted();
     s_screen_blt_write_only = outer;
     MEM32(rect_slot) = rect;
+    if (copy) ui_host_rect_release(copy);
 }
 
 int ui_screen_blt_writes_only(void) { return s_screen_blt_write_only; }
@@ -303,6 +292,11 @@ static void button_hit_test(void) {
         }
     }
     s_button_hit_lifted();
+}
+
+void ui_canvas_reset(void) {
+    s_enabled = s_in_frame = s_logged = s_screen_blt_write_only = 0;
+    s_canvas = 0;
 }
 
 void ui_canvas_install(void) {

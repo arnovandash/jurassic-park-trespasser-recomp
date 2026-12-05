@@ -9,7 +9,7 @@
     {
       "name": "clang-cl-x86-release",
       "displayName": "clang-cl x86 Release",
-      "description": "Ninja + clang-cl + lld-link in the MSVC ABI, 32-bit, Release. Same build folder as tools\\build.ps1 -Config Release; run tools\\build-clang-cl.ps1 first so the Visual Studio x86 environment and its LLVM tools are on PATH.",
+      "description": "The 32-bit reference host: Ninja + clang-cl + lld-link in the MSVC ABI, Release. Same build folder as tools\\build.ps1 -Arch x86 -Config Release; run tools\\build-clang-cl.ps1 first so the Visual Studio x86 environment and its LLVM tools are on PATH.",
       "generator": "Ninja",
       "binaryDir": "${sourceDir}/build/cmake/clangcl-x86-release",
       "cacheVariables": {

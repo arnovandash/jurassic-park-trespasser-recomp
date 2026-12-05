@@ -12,6 +12,9 @@ typedef enum { LX_QUIT_STEP_NONE, LX_QUIT_STEP_ENDED_WINDOW, LX_QUIT_STEP_SKIP_V
  * caller must hand the game an Escape key-up, which its video player takes as "skip". */
 lx_quit_step_t lx_guest_quit_step(uint32_t pumping_function);
 
+/* The polling function is the game's video player loop (CVideoWnd::Play, every lift). */
+int lx_guest_at_video(uint32_t pumping_function);
+
 /* How many screens the host ended in this run. */
 unsigned lx_guest_quit_windows_ended(void);
 void lx_guest_quit_reset(void);

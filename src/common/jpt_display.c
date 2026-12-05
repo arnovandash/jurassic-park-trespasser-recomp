@@ -442,6 +442,57 @@ jpt_surface_source_t jpt_surface_shown(const jpt_surface_t* s, int frame_ready, 
     return s->presented ? JPT_SURFACE_LAST_FRAME : JPT_SURFACE_BLACK;
 }
 
+jpt_size_t jpt_display_box(int preset, int custom_w, int custom_h, int aspect, int monitor_w, int monitor_h) {
+    jpt_size_t box = { 0, 0 };
+    if (preset < 0) {
+        box.width = custom_w;
+        box.height = custom_h;
+        return box;
+    }
+    return jpt_render_box(preset, aspect, monitor_w, monitor_h);
+}
+
+jpt_display_plan_t jpt_display_plan(jpt_size_t box, int aspect, int native_gameplay) {
+    jpt_display_plan_t plan;
+    plan.box = box;
+    plan.software = jpt_gameplay_mode(box, aspect, 0);
+    plan.gameplay = native_gameplay ? jpt_gameplay_mode(box, aspect, 1) : plan.software;
+    plan.target = box.width > 0 && box.height > 0 ? jpt_render_target(box, plan.gameplay.width, plan.gameplay.height) : plan.gameplay;
+    return plan;
+}
+
+static const jpt_size_t k_base_modes[] = {
+    { 320, 240 }, { 400, 300 }, { 512, 384 }, { 640, 480 }, { 800, 600 }, { 1024, 768 },
+    { 1152, 864 }, { 1280, 960 }, { 1280, 1024 }, { 1600, 1200 },
+};
+
+static int same_size(jpt_size_t a, int w, int h) { return a.width > 0 && a.width == w && a.height == h; }
+
+static int fits_screen(jpt_size_t s, int screen_w, int screen_h) {
+    return (screen_w <= 0 || s.width <= screen_w) && (screen_h <= 0 || s.height <= screen_h);
+}
+
+int jpt_display_modes(jpt_size_t hardware, jpt_size_t software, int screen_w, int screen_h, jpt_size_t* out, int cap) {
+    int n = 0;
+    const int one_mode = software.width == hardware.width && software.height == hardware.height;
+    for (size_t i = 0; i < sizeof k_base_modes / sizeof k_base_modes[0] && n < cap; i++) {
+        const jpt_size_t m = k_base_modes[i];
+        if (fits_screen(m, screen_w, screen_h) && !same_size(hardware, m.width, m.height) &&
+            !(!one_mode && same_size(software, m.width, m.height)))
+            out[n++] = m;
+    }
+    if (hardware.width > 0 && n < cap) out[n++] = hardware;
+    if (!one_mode && software.width > 0 && n < cap) out[n++] = software;
+    return n;
+}
+
+int jpt_display_mode_listed(jpt_size_t hardware, jpt_size_t software, int screen_w, int screen_h, int width, int height) {
+    if (same_size(hardware, width, height) || same_size(software, width, height)) return 1;
+    for (size_t i = 0; i < sizeof k_base_modes / sizeof k_base_modes[0]; i++)
+        if (same_size(k_base_modes[i], width, height)) return fits_screen(k_base_modes[i], screen_w, screen_h);
+    return 0;
+}
+
 int jpt_surface_source_allowed(jpt_surface_source_t source) {
     return source == JPT_SURFACE_BLACK || source == JPT_SURFACE_LAST_FRAME || source == JPT_SURFACE_NEW_FRAME;
 }

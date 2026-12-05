@@ -230,6 +230,21 @@ bool ResolveStagingRoot(const std::filesystem::path& staging, const std::vector<
   return true;
 }
 
+bool IsAmd64Program(const std::filesystem::path& file) {
+  std::ifstream in(file, std::ios::binary);
+  unsigned char dos[0x40] = {};
+  unsigned char header[6] = {};
+  if (!in.read(reinterpret_cast<char*>(dos), sizeof dos) || dos[0] != 'M' || dos[1] != 'Z') {
+    return false;
+  }
+  const std::uint32_t at = std::uint32_t(dos[0x3C]) | std::uint32_t(dos[0x3D]) << 8 | std::uint32_t(dos[0x3E]) << 16 |
+                           std::uint32_t(dos[0x3F]) << 24;
+  if (!in.seekg(at) || !in.read(reinterpret_cast<char*>(header), sizeof header)) {
+    return false;
+  }
+  return header[0] == 'P' && header[1] == 'E' && !header[2] && !header[3] && header[4] == 0x64 && header[5] == 0x86;
+}
+
 bool ValidateStaging(const std::filesystem::path& staging, const std::vector<std::string>& required_files,
                      std::string& error) {
   error.clear();

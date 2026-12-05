@@ -1,8 +1,9 @@
-# The native Linux x86_64 build (tools/build-linux.sh). Included by the top-level CMakeLists.txt on Linux only; the Windows
-# build never reads this file.
+# The 64-bit host build: native Linux x86_64 (tools/build-linux.sh) and native Windows AMD64 (tools/build.ps1 -Arch x64,
+# clang-cl). The Windows x86 build (native32) never reads this file.
 #
 # The guest stays a 32-bit Win32 program laid out in one 4 GB window of a 64-bit process (src/host64); the lifted C is
-# compiled for x86_64 with guest addresses based on that window. Targets:
+# compiled for x86_64 with guest addresses based on that window. Both 64-bit platforms run the same guest execution model
+# and HLE (src/linux); Windows adds only its POSIX substitutes (src/compat/win64). Targets:
 #   jpt_host64        guest address space, pointer marshalling, thunks (src/host64)
 #   jpt_common_linux  settings, display maths, user data, guest path resolution, registry store, synchronisation
 #   trespasser_recomp the Linux executable: guest bring-up, import binding and the Linux HLE (src/linux)
@@ -12,14 +13,21 @@ if(NOT CMAKE_BUILD_TYPE)
   set(CMAKE_BUILD_TYPE RelWithDebInfo)
 endif()
 if(NOT CMAKE_SIZEOF_VOID_P EQUAL 8)
-  message(FATAL_ERROR "the Linux host is a 64-bit process: guest addresses are 32-bit offsets into a 4 GB window")
+  message(FATAL_ERROR "the 64-bit host is a 64-bit process: guest addresses are 32-bit offsets into a 4 GB window")
+endif()
+if(WIN32 AND NOT CMAKE_C_COMPILER_ID STREQUAL "Clang")
+  message(FATAL_ERROR "the Windows AMD64 host is built with clang-cl (tools/build.ps1 -Arch x64): the shared host uses GNU C atomics")
 endif()
 
 option(JPT_LINUX_LIFTED "compile and link the lifted guest (about a minute at -O0, several at -O2)" ON)
 option(JPT_LINUX_SANITIZE "build the host and the suites with AddressSanitizer and UndefinedBehaviorSanitizer (the lifted guest stays plain)" OFF)
 option(JPT_LINUX_SDL_VIDEO "build SDL3 with its video and joystick subsystems (the window and the gamepad)" ON)
 option(JPT_LINUX_LAUNCHER "build the launcher (TRG Launcher over SDL3 and Dear ImGui) into the executable; needs JPT_LINUX_SDL_VIDEO" ON)
-set(JPT_LINUX_GEN_OPT "-O1" CACHE STRING "optimisation of the lifted C")
+if(WIN32)
+  set(JPT_LINUX_GEN_OPT "/clang:-O1" CACHE STRING "optimisation of the lifted C")
+else()
+  set(JPT_LINUX_GEN_OPT "-O1" CACHE STRING "optimisation of the lifted C")
+endif()
 set(PCRECOMP "${CMAKE_SOURCE_DIR}/external/pcrecomp" CACHE PATH "pcrecomp checkout (tools/fetch_pcrecomp.py)")
 
 list(APPEND CMAKE_MODULE_PATH "${CMAKE_SOURCE_DIR}/cmake")
@@ -31,16 +39,44 @@ find_package(Threads REQUIRED)
 set(CMAKE_C_STANDARD 11)
 set(CMAKE_C_STANDARD_REQUIRED ON)
 set(CMAKE_C_EXTENSIONS ON)
-set(JPT_LINUX_WARNINGS -Wall -Wextra -Wshadow -Wpedantic -Werror)
-# No path of this machine in any artifact: debug info and __FILE__ name the source and build trees relatively.
-set(JPT_LINUX_COMPAT -include ${CMAKE_SOURCE_DIR}/src/common/jpt_compat.h)
+add_compile_definitions(JPT_HOST64=1)
+if(WIN32)
+  # clang-cl: /W4 is clang's -Wall -Wextra. The POSIX headers the shared host includes come from src/compat/win64.
+  set(JPT_LINUX_WARNINGS /W4 /WX -Wshadow)
+  set(JPT_LINUX_COMPAT /FI${CMAKE_SOURCE_DIR}/src/common/jpt_compat.h)
+  set(JPT_NO_WARNINGS /w)
+  set(JPT_LIBM "")
+  set(JPT_CXX_NO_RTTI /GR-)
+  set(JPT_CXX_WARNINGS /W4 /WX)
+  set(JPT_CXX_LAX_WARNINGS /W4)
+  set(JPT_STATIC_CXX_RUNTIME "")
+  set(JPT_PREFIX_MAP /clang:-ffile-prefix-map=)
+  add_compile_definitions(_CRT_SECURE_NO_WARNINGS _CRT_NONSTDC_NO_WARNINGS NOMINMAX)
+  include_directories(BEFORE SYSTEM ${CMAKE_SOURCE_DIR}/src/compat/win64)
+  # Files are binary by default, as on POSIX (open, fopen without "t").
+  add_link_options(binmode.obj)
+  if(JPT_LINUX_SANITIZE)
+    message(FATAL_ERROR "JPT_LINUX_SANITIZE is for the Linux build")
+  endif()
+else()
+  set(JPT_LINUX_WARNINGS -Wall -Wextra -Wshadow -Wpedantic -Werror)
+  set(JPT_LINUX_COMPAT -include ${CMAKE_SOURCE_DIR}/src/common/jpt_compat.h)
+  set(JPT_NO_WARNINGS -w)
+  set(JPT_LIBM m)
+  set(JPT_CXX_NO_RTTI -fno-exceptions -fno-rtti)
+  set(JPT_CXX_WARNINGS -Wall -Wextra -Werror)
+  set(JPT_CXX_LAX_WARNINGS -Wall -Wextra)
+  set(JPT_STATIC_CXX_RUNTIME -static-libstdc++ -static-libgcc)
+  set(JPT_PREFIX_MAP -ffile-prefix-map=)
+endif()
 if(JPT_LINUX_SANITIZE)
   add_compile_options(-fsanitize=address,undefined -fno-omit-frame-pointer -fno-sanitize-recover=undefined)
   add_link_options(-fsanitize=address,undefined)
 endif()
-add_compile_options(-ffile-prefix-map=${CMAKE_SOURCE_DIR}=. -ffile-prefix-map=${CMAKE_BINARY_DIR}=build)
+# No path of this machine in any artifact: debug info and __FILE__ name the source and build trees relatively.
+add_compile_options(${JPT_PREFIX_MAP}${CMAKE_SOURCE_DIR}=. ${JPT_PREFIX_MAP}${CMAKE_BINARY_DIR}=build)
 if(FFMPEG_ROOT)
-  add_compile_options(-ffile-prefix-map=${FFMPEG_ROOT}=ffmpeg)
+  add_compile_options(${JPT_PREFIX_MAP}${FFMPEG_ROOT}=ffmpeg)
 endif()
 
 # SDL3 from the pinned checkout, static: the window, the keyboard and mouse, the gamepad and the audio come from it and
@@ -50,15 +86,18 @@ set(SDL_STATIC ON CACHE BOOL "" FORCE)
 set(SDL_TESTS OFF CACHE BOOL "" FORCE)
 set(SDL_TEST_LIBRARY OFF CACHE BOOL "" FORCE)
 set(SDL_RENDER ON CACHE BOOL "" FORCE)
-set(SDL_GPU OFF CACHE BOOL "" FORCE)
-set(SDL_CAMERA OFF CACHE BOOL "" FORCE)
-set(SDL_HAPTIC OFF CACHE BOOL "" FORCE)
-set(SDL_HIDAPI OFF CACHE BOOL "" FORCE)
-set(SDL_POWER OFF CACHE BOOL "" FORCE)
-set(SDL_SENSOR OFF CACHE BOOL "" FORCE)
-set(SDL_DIALOG OFF CACHE BOOL "" FORCE)
-set(SDL_TRAY OFF CACHE BOOL "" FORCE)
-set(SDL_UNIX_CONSOLE_BUILD ON CACHE BOOL "" FORCE)
+# Windows keeps the subsystems the Windows x86 build has (HIDAPI, haptics: the same gamepads and rumble).
+if(NOT WIN32)
+  set(SDL_GPU OFF CACHE BOOL "" FORCE)
+  set(SDL_CAMERA OFF CACHE BOOL "" FORCE)
+  set(SDL_HAPTIC OFF CACHE BOOL "" FORCE)
+  set(SDL_HIDAPI OFF CACHE BOOL "" FORCE)
+  set(SDL_POWER OFF CACHE BOOL "" FORCE)
+  set(SDL_SENSOR OFF CACHE BOOL "" FORCE)
+  set(SDL_DIALOG OFF CACHE BOOL "" FORCE)
+  set(SDL_TRAY OFF CACHE BOOL "" FORCE)
+  set(SDL_UNIX_CONSOLE_BUILD ON CACHE BOOL "" FORCE)
+endif()
 if(JPT_LINUX_SDL_VIDEO)
   set(SDL_VIDEO ON CACHE BOOL "" FORCE)
   set(SDL_JOYSTICK ON CACHE BOOL "" FORCE)
@@ -68,8 +107,15 @@ else()
 endif()
 add_subdirectory("${CMAKE_SOURCE_DIR}/external/SDL" "${CMAKE_BINARY_DIR}/SDL" EXCLUDE_FROM_ALL)
 
+if(WIN32)
+  set(JPT_HOST_OS_SOURCE src/host64/host_os_win.c)
+  set(JPT_FS_SOURCE src/common/jpt_fs_win.c)
+else()
+  set(JPT_HOST_OS_SOURCE src/host64/host_os_posix.c)
+  set(JPT_FS_SOURCE src/common/jpt_fs_posix.c)
+endif()
 add_library(jpt_host64 STATIC
-  src/host64/guest_memory.c src/host64/guest_ptr.c src/host64/guest_thunks.c src/host64/host_os_posix.c)
+  src/host64/guest_memory.c src/host64/guest_ptr.c src/host64/guest_thunks.c ${JPT_HOST_OS_SOURCE})
 target_include_directories(jpt_host64 PUBLIC src/host64 ${PCRECOMP}/runtime/win32hle)
 target_compile_options(jpt_host64 PRIVATE ${JPT_LINUX_WARNINGS})
 target_link_libraries(jpt_host64 PUBLIC Threads::Threads)
@@ -81,20 +127,25 @@ add_custom_command(OUTPUT ${JPT_APP_ICON_C}
           -DSYMBOL=jpt_app_icon_png -P ${CMAKE_SOURCE_DIR}/cmake/embed_binary.cmake
   DEPENDS ${CMAKE_SOURCE_DIR}/cmake/embed_binary.cmake ${CMAKE_SOURCE_DIR}/packaging/icons/app-icon-256.png
   COMMENT "embedding the window icon")
-set_source_files_properties(${JPT_APP_ICON_C} PROPERTIES COMPILE_OPTIONS "-w")
+set_source_files_properties(${JPT_APP_ICON_C} PROPERTIES COMPILE_OPTIONS "${JPT_NO_WARNINGS}")
 
 add_library(jpt_common_linux STATIC
   src/common/jpt_hash.c src/common/jpt_game_version.c src/common/jpt_lift_meta.c src/common/jpt_string_table.c
   src/common/jpt_restored_audio.c src/common/jpt_cheats.c src/common/jpt_config.c src/common/jpt_display.c
   src/common/jpt_gamepad.c src/common/jpt_prompt_text.c src/common/jpt_l10n.c src/common/jpt_tr.c
-  src/common/jpt_video_subtitles.c src/common/jpt_user_data.c src/common/jpt_port.c src/common/jpt_gpu.c src/common/jpt_monitors_sdl.c src/common/jpt_app_identity.c ${JPT_APP_ICON_C} src/common/jpt_fs_posix.c src/common/jpt_vpath.c
+  src/common/jpt_video_subtitles.c src/common/jpt_user_data.c src/common/jpt_port.c src/common/jpt_gpu.c src/common/jpt_monitors_sdl.c src/common/jpt_app_identity.c ${JPT_APP_ICON_C} ${JPT_FS_SOURCE} src/common/jpt_vpath.c
   src/common/jpt_custom_level.c src/common/jpt_endgame.c src/common/jpt_sky.c src/common/jpt_picture.c src/common/jpt_lit.c src/common/jpt_texhw.c src/common/jpt_szdd.c src/common/jpt_scene.c src/common/jpt_level_features.c src/common/jpt_level_compat.c src/common/jpt_content_exclusion.c src/common/jpt_alloc.c src/common/jpt_groff.c src/common/jpt_level_world.c src/common/jpt_save.c src/common/jpt_level_gate.c src/common/jpt_level_session.c src/common/jpt_launch_handoff.c
   src/common/jpt_reg_store.c src/common/jpt_sync.c src/common/jpt_renderer.c src/common/jpt_present_policy.c
   src/common/jpt_render_queue.c src/common/jpt_worker_pool.c src/common/jpt_blob_cache.c src/common/jpt_frame_pacer.c src/common/jpt_perf_policy.c)
 target_include_directories(jpt_common_linux PUBLIC src/common)
 target_sources(jpt_common_linux PRIVATE src/common/jpt_geometry_bridge.c src/common/jpt_guest_dep.c)
+if(WIN32)
+  target_sources(jpt_common_linux PRIVATE src/compat/win64/posix_win.c)
+  # jpt_gpu.c and the launcher name the graphics cards through DXGI, as the x86 program does.
+  target_link_libraries(jpt_common_linux PUBLIC dxgi d3d11 dxguid)
+endif()
 target_compile_options(jpt_common_linux PRIVATE ${JPT_LINUX_WARNINGS} ${JPT_LINUX_COMPAT})
-target_link_libraries(jpt_common_linux PUBLIC SDL3::SDL3-static m)
+target_link_libraries(jpt_common_linux PUBLIC SDL3::SDL3-static ${JPT_LIBM})
 
 add_library(jpt_vulkan_linux STATIC
   src/vulkan/vk_policy.c src/vulkan/vk_loader.c src/vulkan/vk_alloc.c
@@ -104,7 +155,7 @@ target_include_directories(jpt_vulkan_linux PUBLIC src/vulkan)
 target_include_directories(jpt_vulkan_linux SYSTEM PUBLIC third_party/vulkan)
 target_include_directories(jpt_vulkan_linux PRIVATE src/host)
 target_compile_options(jpt_vulkan_linux PRIVATE ${JPT_LINUX_WARNINGS} ${JPT_LINUX_COMPAT})
-target_link_libraries(jpt_vulkan_linux PUBLIC jpt_common_linux SDL3::SDL3-static m)
+target_link_libraries(jpt_vulkan_linux PUBLIC jpt_common_linux SDL3::SDL3-static ${JPT_LIBM})
 
 set(JPT_RECOMP_DEFINES RECOMP_LOCAL_REGS RECOMP_X87_RING RECOMP_X87_RING_DEPTH RECOMP_ICALL_SITE_RANGE)
 set(AUDIO_DIR ${CMAKE_SOURCE_DIR}/src/host/audio)
@@ -142,11 +193,11 @@ set(JPT_GUEST_FEATURE_SOURCES src/host/geometry_guest.c
   src/host/patch117.c src/host/patch117_objects.c src/host/patch117_physics.c src/host/patch117_player.c
   src/host/patch117_rules.c src/host/patch117_policy.c src/host/physics_fixes.c src/host/physics_watch.c
   src/host/physics_watch_policy.c src/host/terrain_quality.c src/host/engine_heaps.c src/host/level_abort.c src/host/missing_textures.c src/host/widescreen.c src/host/fov_policy.c
-  src/host/perf_sections.c src/host/frame_metrics.c src/host/frame_pacing.c src/host/resource_workers.c src/host/override_registry.c src/host/cheats.c src/host/cheats_policy.c src/host/console_cheats.c src/host/console_cheats_policy.c src/host/skip_intro.c
+  src/host/perf_sections.c src/host/frame_metrics.c src/host/frame_pacing.c src/host/resource_workers.c src/host/override_registry.c src/host/menu_audio.c src/host/menu_audio_policy.c src/host/cheats.c src/host/cheats_policy.c src/host/console_cheats.c src/host/console_cheats_policy.c src/host/skip_intro.c
   src/host/debug_menu.c src/host/debug_menu_policy.c src/host/objectives.c src/host/custom_level_guide.c
   src/host/objective_policy.c src/host/overlay.c src/host/overlay_policy.c
-  src/host/overlay_text.c src/host/guest_ui_actions.c src/host/water_kernels.c
-  src/linux/linux_host.c src/linux/linux_overrides.c src/linux/linux_engine.c src/linux/linux_features.c src/linux/linux_panel.c src/host/l10n.c)
+  src/host/overlay_text.c src/host/guest_ui_actions.c src/host/guest_kernels.c src/host/water_kernels.c src/host/occlusion_kernel.c src/host/polygon_submit.c
+  src/linux/linux_host.c src/linux/linux_game_text.c src/host/game_text.c src/host/text_layout.c src/linux/linux_overrides.c src/host/engine_limits.c src/host/planar_gradient.c src/linux/linux_features.c src/linux/linux_panel.c src/host/l10n.c)
 # Dear ImGui and the host's panel code (src/host/debug_menu_panel.cpp, the one the Windows host draws with) over a CPU backend
 # (src/host/imgui_software.cpp). C++17 without exceptions or RTTI; the C++ runtime is linked statically, so the executable needs no
 # libstdc++ of the machine.
@@ -155,7 +206,7 @@ add_library(jpt_imgui_linux STATIC ${JPT_IMGUI_DIR}/imgui.cpp ${JPT_IMGUI_DIR}/i
   ${JPT_IMGUI_DIR}/imgui_widgets.cpp)
 target_include_directories(jpt_imgui_linux SYSTEM PUBLIC ${JPT_IMGUI_DIR})
 set_target_properties(jpt_imgui_linux PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON)
-target_compile_options(jpt_imgui_linux PRIVATE -w -fno-exceptions -fno-rtti)
+target_compile_options(jpt_imgui_linux PRIVATE ${JPT_NO_WARNINGS} ${JPT_CXX_NO_RTTI})
 add_library(jpt_panel_model_linux STATIC src/host/minimap.c src/host/minimap_terrain.c src/host/compass_policy.c src/host/debug_menu_layout.c)
 target_include_directories(jpt_panel_model_linux PUBLIC src/host)
 target_compile_options(jpt_panel_model_linux PRIVATE ${JPT_LINUX_WARNINGS} ${JPT_LINUX_COMPAT})
@@ -164,12 +215,12 @@ add_library(jpt_panel_linux STATIC src/host/debug_menu_panel.cpp src/host/imgui_
 target_include_directories(jpt_panel_linux PUBLIC src/host)
 target_include_directories(jpt_panel_linux PRIVATE src/common)
 set_target_properties(jpt_panel_linux PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON)
-target_compile_options(jpt_panel_linux PRIVATE -Wall -Wextra -Werror -fno-exceptions -fno-rtti -include ${CMAKE_SOURCE_DIR}/src/common/jpt_compat.h)
+target_compile_options(jpt_panel_linux PRIVATE ${JPT_CXX_WARNINGS} ${JPT_CXX_NO_RTTI} ${JPT_LINUX_COMPAT})
 target_link_libraries(jpt_panel_linux PUBLIC jpt_imgui_linux jpt_panel_model_linux)
 
-add_library(jpt_linux_core STATIC ${JPT_STREAM_SOURCES} src/linux/linux_hle.c src/linux/linux_paths.c src/linux/linux_log.c src/linux/linux_crash.c src/linux/linux_shutdown.c src/linux/linux_guest_quit.c src/linux/linux_spine.c src/linux/linux_msvcrt.c src/linux/linux_modules.c src/linux/linux_msvcrt_io.c src/linux/linux_user32.c src/linux/linux_advapi32.c src/linux/linux_signatures.c src/linux/linux_processor.c src/linux/linux_window.c src/linux/linux_screen.c src/linux/linux_gdi32.c src/linux/linux_text.c src/linux/linux_stb_truetype.c ${JPT_LINUX_FONT_C} src/linux/linux_dsound.c src/linux/linux_smack.c src/linux/linux_video_subtitles.c src/linux/linux_mouse.c src/linux/linux_guest_ui.c src/linux/linux_overlay.c src/linux/linux_quick.c src/linux/linux_hostkeys.c src/linux/linux_settings.c src/host/guest_ui_model.c src/host/host_policy.c src/host/ce_policy.c src/host/window_title.c ${JPT_GUEST_FEATURE_SOURCES} ${JPT_AUDIO_CORE} ${AUDIO_DIR}/sdl_audio.c ${JPT_SMACKER_PORTABLE_SOURCES} src/linux/linux_ddraw.c src/linux/linux_d3d.c src/linux/linux_d3d_target.c src/linux/linux_d3d_guest.c src/linux/linux_vulkan.c src/host/ce_effects.c src/host/ddraw/d3d_translate.c src/host/ddraw/target_sync.c src/linux/linux_lz32.c src/linux/linux_resource.c)
+add_library(jpt_linux_core STATIC ${JPT_STREAM_SOURCES} src/linux/linux_hle.c src/linux/linux_paths.c src/linux/linux_args.c src/linux/linux_display.c src/linux/linux_log.c src/linux/linux_crash.c src/linux/linux_shutdown.c src/linux/linux_guest_quit.c src/linux/linux_spine.c src/linux/linux_msvcrt.c src/linux/linux_modules.c src/linux/linux_msvcrt_io.c src/linux/linux_user32.c src/linux/linux_advapi32.c src/linux/linux_signatures.c src/linux/linux_processor.c src/linux/linux_window.c src/linux/linux_screen.c src/linux/linux_gdi32.c src/linux/linux_text.c src/linux/linux_stb_truetype.c ${JPT_LINUX_FONT_C} src/linux/linux_dsound.c src/linux/linux_smack.c src/linux/linux_video_subtitles.c src/linux/linux_video_hd.c src/host/video_hd.c src/host/video_layout.c src/linux/linux_mouse.c src/linux/linux_guest_ui.c src/linux/linux_overlay.c src/linux/linux_quick.c src/linux/linux_hostkeys.c src/linux/linux_settings.c src/host/guest_ui_model.c src/host/host_policy.c src/host/ce_policy.c src/host/window_title.c ${JPT_GUEST_FEATURE_SOURCES} ${JPT_AUDIO_CORE} ${AUDIO_DIR}/sdl_audio.c ${JPT_SMACKER_PORTABLE_SOURCES} src/linux/linux_ddraw.c src/linux/linux_d3d.c src/linux/linux_d3d_target.c src/linux/linux_d3d_guest.c src/linux/linux_vulkan.c src/host/ce_effects.c src/host/ddraw/d3d_translate.c src/host/ddraw/target_sync.c src/host/text_layer.c src/host/gpu_polygons.c src/host/texture_gpu_policy.c src/linux/linux_lz32.c src/linux/linux_resource.c)
 if(JPT_LINUX_SDL_VIDEO)
-  target_sources(jpt_linux_core PRIVATE src/linux/linux_sdl_window.c src/linux/linux_gamepad.c src/host/pad_sdl.c src/host/gamepad_policy.c src/host/gamepad_ui.c src/host/gamepad_menu.c src/host/frontend_layout.c src/host/frontend_assets.c src/host/frontend_art.c src/host/frontend_plaque.c src/host/frontend_text_stb.c src/host/loading_layout.c src/host/pad_glyphs.c src/host/save_preview.c src/host/frontend_hd.c src/host/loading_hd.c src/linux/linux_frontend.c src/linux/linux_card.c)
+  target_sources(jpt_linux_core PRIVATE src/linux/linux_sdl_window.c src/linux/linux_gamepad.c src/host/pad_sdl.c src/host/gamepad_policy.c src/host/gamepad_ui.c src/host/gamepad_menu.c src/host/frontend_layout.c src/host/frontend_assets.c src/host/frontend_art.c src/host/frontend_plaque.c src/host/frontend_text_stb.c src/host/loading_layout.c src/host/pad_glyphs.c src/host/save_preview.c src/host/frontend_hd.c src/host/loading_hd.c src/linux/linux_frontend.c src/host/tutorial_prompts.c src/linux/linux_prompts.c src/host/ui_canvas.c src/linux/linux_ui_canvas.c)
   target_compile_definitions(jpt_linux_core PUBLIC JPT_LINUX_SDL_VIDEO=1)
 endif()
 target_include_directories(jpt_linux_core PUBLIC src/linux src/host src/common)
@@ -178,12 +229,45 @@ target_include_directories(jpt_linux_core PUBLIC ${AUDIO_DIR} src/host/video)
 jpt_smacker_use_ffmpeg(jpt_linux_core)
 set_source_files_properties(src/linux/linux_crash.c PROPERTIES COMPILE_DEFINITIONS _GNU_SOURCE)
 set_source_files_properties(src/host/save_preview.c PROPERTIES COMPILE_OPTIONS "-I${CMAKE_SOURCE_DIR}/external/SDL/src/video")
-set_source_files_properties(src/linux/linux_stb_truetype.c ${JPT_LINUX_FONT_C} ${JPT_LINUX_TRANSLATIONS_C} ${JPT_LINUX_RESTORED_C} PROPERTIES COMPILE_OPTIONS "-w")
+set_source_files_properties(src/linux/linux_stb_truetype.c ${JPT_LINUX_FONT_C} ${JPT_LINUX_TRANSLATIONS_C} ${JPT_LINUX_RESTORED_C} PROPERTIES COMPILE_OPTIONS "${JPT_NO_WARNINGS}")
 target_include_directories(jpt_linux_core SYSTEM PUBLIC ${PCRECOMP}/runtime/recomp32)
 target_compile_definitions(jpt_linux_core PUBLIC ${JPT_RECOMP_DEFINES})
 target_compile_options(jpt_linux_core PRIVATE ${JPT_LINUX_WARNINGS} ${JPT_LINUX_COMPAT})
 target_link_libraries(jpt_linux_core PUBLIC jpt_script jpt_panel_linux jpt_vulkan_linux jpt_host64 jpt_common_linux jpt_profile_linux)
-target_link_options(jpt_linux_core PUBLIC -static-libstdc++ -static-libgcc)
+target_link_options(jpt_linux_core PUBLIC ${JPT_STATIC_CXX_RUNTIME})
+if(WIN32)
+  # Save previews keep the Windows build's JPEG files (WIC), so both Windows hosts read each other's.
+  target_link_libraries(jpt_linux_core PUBLIC windowscodecs ole32 uuid)
+  target_sources(jpt_linux_core PRIVATE src/host/crash_dump.c)
+endif()
+if(WIN32 AND JPT_LINUX_SDL_VIDEO)
+  # Direct3D 11, the Windows default as on the x86 host: its renderer and Intel ASSAO (third_party/assao) behind the GPU
+  # operations of src/linux/linux_d3d.h (src/linux/linux_d3d11.c over src/host/ddraw/d3d11_seam.h).
+  set(JPT_ASSAO_DIR "${CMAKE_SOURCE_DIR}/third_party/assao")
+  set(JPT_ASSAO_SHADER_LIST ${CMAKE_BINARY_DIR}/generated/assao_shader.txt)
+  file(CONFIGURE OUTPUT ${JPT_ASSAO_SHADER_LIST} CONTENT "${JPT_ASSAO_DIR}/ASSAO.hlsl")
+  set(JPT_ASSAO_SHADER_SOURCE ${CMAKE_BINARY_DIR}/generated/assao_shader_data.cpp)
+  add_custom_command(OUTPUT ${JPT_ASSAO_SHADER_SOURCE}
+    COMMAND ${CMAKE_COMMAND} -DINPUT_LIST=${JPT_ASSAO_SHADER_LIST} -DOUTPUT=${JPT_ASSAO_SHADER_SOURCE}
+            -DSYMBOL=kAssaoShaderFiles -P ${CMAKE_SOURCE_DIR}/launcher/embed_files.cmake
+    DEPENDS ${JPT_ASSAO_SHADER_LIST} ${JPT_ASSAO_DIR}/ASSAO.hlsl ${CMAKE_SOURCE_DIR}/launcher/embed_files.cmake
+    COMMENT "embedding ASSAO.hlsl")
+  add_library(jpt_assao_x64 STATIC ${JPT_ASSAO_DIR}/ASSAODX11.cpp src/host/ddraw/assao_host.cpp src/host/ddraw/assao_shader.cpp
+    ${JPT_ASSAO_SHADER_SOURCE})
+  target_include_directories(jpt_assao_x64 PUBLIC ${JPT_ASSAO_DIR} PRIVATE src/host/ddraw src/host src/common launcher)
+  target_compile_definitions(jpt_assao_x64 PRIVATE NDEBUG ASSAO_SHADER_ERROR_HANDLER=assao_shader_error)
+  set_target_properties(jpt_assao_x64 PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON)
+  target_compile_options(jpt_assao_x64 PRIVATE ${JPT_CXX_WARNINGS} ${JPT_CXX_NO_RTTI} ${JPT_LINUX_COMPAT})
+  set_source_files_properties(${JPT_ASSAO_DIR}/ASSAODX11.cpp ${JPT_ASSAO_SHADER_SOURCE} PROPERTIES COMPILE_OPTIONS "${JPT_NO_WARNINGS}")
+  target_link_libraries(jpt_assao_x64 PUBLIC d3d11 d3dcompiler dxguid)
+
+  target_sources(jpt_linux_core PRIVATE src/linux/linux_d3d11.c src/linux/linux_render_host.c src/host/ddraw/d3d11_renderer.c
+    src/host/ddraw/d3d11_present.c src/host/ddraw/d3d11_render_thread.c src/host/ddraw/d3d11_shaders.c
+    src/host/ddraw/page_guard.c src/host/ddraw/page_arena.c src/host/ddraw/dd_common.c src/host/ddraw/video_gpu.c)
+  target_include_directories(jpt_linux_core PRIVATE src/host/ddraw)
+  target_compile_definitions(jpt_linux_core PRIVATE JPT_LX_D3D11=1)
+  target_link_libraries(jpt_linux_core PUBLIC jpt_assao_x64 d3d11 dxgi d3dcompiler dxguid)
+endif()
 
 add_library(jpt_profile_linux STATIC src/host/active_profile.c src/host/profiles/guest_profile_data.c)
 target_include_directories(jpt_profile_linux PUBLIC src/host)
@@ -194,21 +278,37 @@ target_compile_options(jpt_profile_linux PRIVATE ${JPT_LINUX_WARNINGS} ${JPT_LIN
 enable_testing()
 add_custom_target(jpt_linux_tests)
 
+if(WIN32)
+  set(JPT_HOST64_MANIFEST ${CMAKE_SOURCE_DIR}/src/compat/win64/host64.manifest)
+else()
+  set(JPT_HOST64_MANIFEST "")
+endif()
+
 function(jpt_linux_test name)
   cmake_parse_arguments(T "" "" "SOURCES;LIBS;INCLUDES;DEFINES" ${ARGN})
-  add_executable(${name} EXCLUDE_FROM_ALL ${T_SOURCES})
+  add_executable(${name} EXCLUDE_FROM_ALL ${T_SOURCES} ${JPT_HOST64_MANIFEST})
   target_include_directories(${name} PRIVATE src/common ${T_INCLUDES})
   target_compile_options(${name} PRIVATE ${JPT_LINUX_WARNINGS} ${JPT_LINUX_COMPAT})
   target_compile_definitions(${name} PRIVATE "JPT_SOURCE_DIR=\"${CMAKE_SOURCE_DIR}\"" ${T_DEFINES})
-  target_link_libraries(${name} PRIVATE ${T_LIBS} m)
+  target_link_libraries(${name} PRIVATE ${T_LIBS} ${JPT_LIBM})
   add_dependencies(jpt_linux_tests ${name})
   add_test(NAME ${name} COMMAND ${name})
   set_tests_properties(${name} PROPERTIES ENVIRONMENT "SDL_AUDIODRIVER=dummy;SDL_VIDEODRIVER=dummy"
                        WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}")
 endfunction()
+# A suite of the Windows AMD64 build only: tests/linux_suites.json lists it under windows_specific, tools/test.ps1 runs it.
+function(jpt_windows_test name)
+  jpt_linux_test(${name} ${ARGN})
+endfunction()
 
 
 jpt_linux_test(x64_tests SOURCES tests/x64_tests.c LIBS jpt_host64 INCLUDES tests)
+if(WIN32)
+  add_executable(trespasser_x64_probe EXCLUDE_FROM_ALL src/host64/probe_main.c ${CMAKE_SOURCE_DIR}/src/compat/win64/host64.manifest)
+  target_link_libraries(trespasser_x64_probe PRIVATE jpt_host64)
+  target_compile_options(trespasser_x64_probe PRIVATE ${JPT_LINUX_WARNINGS} ${JPT_LINUX_COMPAT})
+  target_compile_definitions(trespasser_x64_probe PRIVATE TRESPASSER_DEFAULT_GAME_DIR="${CMAKE_SOURCE_DIR}/game")
+endif()
 jpt_linux_test(vpath_tests SOURCES tests/vpath_tests.c LIBS jpt_common_linux)
 jpt_linux_test(level_session_tests SOURCES tests/level_session_tests.c LIBS jpt_common_linux)
 jpt_linux_test(geometry_bridge_tests SOURCES tests/geometry_bridge_tests.c src/host/geometry_guest.c src/host/host_policy.c src/host/override_registry.c
@@ -269,17 +369,21 @@ jpt_linux_test(original_cheats_tests SOURCES tests/original_cheats_tests.c src/h
                LIBS jpt_profile_linux INCLUDES src/host tests)
 jpt_linux_test(frame_metrics_tests SOURCES tests/frame_metrics_tests.c src/host/frame_metrics.c src/host/perf_sections.c INCLUDES src/host)
 jpt_linux_test(render_queue_tests SOURCES tests/render_queue_tests.c src/host/frame_metrics.c src/host/perf_sections.c
-  src/host/frame_pacing.c src/common/jpt_render_queue.c src/common/jpt_frame_pacer.c LIBS pthread INCLUDES src/host src/common)
+  src/host/frame_pacing.c src/common/jpt_render_queue.c src/common/jpt_frame_pacer.c LIBS Threads::Threads INCLUDES src/host src/common)
 jpt_linux_test(resource_tests SOURCES tests/resource_tests.c src/host/resource_workers.c
   src/host/frame_metrics.c src/host/perf_sections.c src/host/ddraw/d3d_translate.c src/common/jpt_worker_pool.c
-  src/common/jpt_blob_cache.c src/common/jpt_render_queue.c src/common/jpt_fs_posix.c LIBS pthread m INCLUDES src/host src/common)
+  src/common/jpt_blob_cache.c src/common/jpt_render_queue.c ${JPT_FS_SOURCE} LIBS Threads::Threads ${JPT_LIBM} INCLUDES src/host src/common)
 jpt_linux_test(active_ai_tests SOURCES tests/active_ai_tests.c src/host/active_ai_policy.c LIBS jpt_profile_linux INCLUDES src/host tests)
 
 jpt_linux_test(profile_dispatch_tests SOURCES tests/profile_dispatch_tests.c LIBS jpt_profile_linux INCLUDES tests)
 jpt_linux_test(linux_paths_tests SOURCES tests/linux_paths_tests.c LIBS jpt_linux_core)
+jpt_linux_test(linux_startup_tests SOURCES tests/linux_startup_tests.c LIBS jpt_linux_core INCLUDES tests)
 jpt_linux_test(linux_hle_tests SOURCES tests/linux_hle_tests.c LIBS jpt_linux_core)
 jpt_linux_test(linux_video_subtitle_tests SOURCES tests/linux_video_subtitle_tests.c LIBS jpt_linux_core)
-jpt_linux_test(linux_overrides_tests SOURCES tests/linux_overrides_tests.c LIBS jpt_linux_core INCLUDES tests)
+jpt_linux_test(linux_overrides_tests SOURCES tests/linux_overrides_tests.c tests/linux_fake_text.c src/host/profiles/guest_gsub_tables.c
+  LIBS jpt_linux_core INCLUDES tests)
+jpt_linux_test(linux_prompts_tests SOURCES tests/linux_prompts_tests.c tests/linux_fake_text.c tests/linux_fake_guest.c
+  LIBS jpt_linux_core INCLUDES tests)
 jpt_linux_test(linux_panel_tests SOURCES tests/linux_panel_tests.c LIBS jpt_linux_core INCLUDES tests)
 jpt_linux_test(linux_frontend_tests SOURCES tests/linux_frontend_tests.c LIBS jpt_linux_core INCLUDES tests)
 jpt_linux_test(linux_hotkey_tests SOURCES tests/linux_hotkey_tests.c tests/linux_fake_guest.c LIBS jpt_linux_core INCLUDES tests)
@@ -294,18 +398,33 @@ jpt_linux_test(linux_call_spine_tests SOURCES tests/linux_call_spine_tests.c tes
 jpt_linux_test(linux_user32_tests SOURCES tests/linux_user32_tests.c tests/linux_fake_guest.c LIBS jpt_linux_core INCLUDES tests)
 jpt_linux_test(linux_gdi_tests SOURCES tests/linux_gdi_tests.c tests/linux_fake_guest.c LIBS jpt_linux_core INCLUDES tests)
 jpt_linux_test(linux_ddraw_tests SOURCES tests/linux_ddraw_tests.c tests/linux_fake_guest.c LIBS jpt_linux_core INCLUDES tests)
+jpt_linux_test(linux_display_tests SOURCES tests/linux_display_tests.c tests/linux_fake_guest.c LIBS jpt_linux_core INCLUDES tests)
 jpt_linux_test(sky_tests SOURCES tests/sky_tests.c LIBS jpt_common_linux INCLUDES src/host)
 jpt_linux_test(minimap_terrain_tests SOURCES tests/minimap_terrain_tests.cpp launcher/level_guide.cpp LIBS jpt_panel_model_linux INCLUDES src/host src/common tests launcher)
 set_target_properties(minimap_terrain_tests PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON)
 jpt_linux_test(linux_d3d_tests SOURCES tests/linux_d3d_tests.c tests/linux_fake_guest.c LIBS jpt_linux_core INCLUDES tests)
+if(WIN32)
+  jpt_windows_test(win64_timing_tests SOURCES tests/win64_timing_tests.c LIBS jpt_common_linux)
+endif()
+if(WIN32 AND JPT_LINUX_SDL_VIDEO)
+  # The renderer on a WARP device with the test's offscreen presentation: no window, no swap chain, no host core.
+  jpt_windows_test(d3d11_seam_tests SOURCES tests/d3d11_seam_tests.c tests/renderer_benchmark_d3d11_stubs.c
+      src/host/ddraw/d3d11_renderer.c src/host/ddraw/d3d11_render_thread.c src/host/ddraw/d3d11_shaders.c
+      src/host/ddraw/page_guard.c src/host/ddraw/page_arena.c src/host/ddraw/dd_common.c
+      src/host/ddraw/d3d_translate.c src/host/ddraw/target_sync.c src/host/text_layer.c src/host/texture_gpu_policy.c
+      src/host/ddraw/video_gpu.c src/host/video_layout.c src/host/ao_policy.c src/host/ce_effects.c src/host/host_policy.c src/host/frame_metrics.c src/host/resource_workers.c
+    LIBS jpt_assao_x64 jpt_common_linux user32 gdi32 d3d11 dxgi d3dcompiler dxguid
+    INCLUDES tests src/host src/host/ddraw src/vulkan third_party/vulkan ${PCRECOMP}/runtime/recomp32)
+endif()
 jpt_linux_test(linux_present_tests SOURCES tests/linux_present_tests.c LIBS jpt_linux_core)
 jpt_linux_test(linux_crash_tests SOURCES tests/linux_crash_tests.c tests/linux_fake_guest.c LIBS jpt_linux_core INCLUDES tests)
 if(JPT_LINUX_SDL_VIDEO)
   jpt_linux_test(linux_sdl_window_tests SOURCES tests/linux_sdl_window_tests.c LIBS jpt_linux_core)
-  jpt_linux_test(linux_gamepad_tests SOURCES tests/linux_gamepad_tests.c tests/linux_fake_guest.c LIBS jpt_linux_core INCLUDES tests)
+  jpt_linux_test(linux_gamepad_tests SOURCES tests/linux_gamepad_tests.c tests/linux_fake_guest.c tests/linux_fake_text.c
+    LIBS jpt_linux_core INCLUDES tests)
 endif()
 jpt_linux_test(linux_audio_stress_tests SOURCES tests/linux_audio_stress_tests.c tests/linux_fake_guest.c LIBS jpt_linux_core INCLUDES tests ${AUDIO_DIR})
-set_source_files_properties(tests/linux_fake_guest.c PROPERTIES COMPILE_OPTIONS "-w")
+set_source_files_properties(tests/linux_fake_guest.c PROPERTIES COMPILE_OPTIONS "${JPT_NO_WARNINGS}")
 
 # ---- the lifted guest, compiled for x86_64 -----------------------------------------------------------------------
 if(JPT_LINUX_LIFTED)
@@ -316,21 +435,57 @@ if(JPT_LINUX_LIFTED)
   add_library(jpt_lifted_objects OBJECT ${GEN_SOURCES})
   target_include_directories(jpt_lifted_objects PRIVATE ${PCRECOMP}/runtime/recomp32 src/common)
   target_compile_definitions(jpt_lifted_objects PRIVATE ${JPT_RECOMP_DEFINES})
-  target_compile_options(jpt_lifted_objects PRIVATE -w ${JPT_LINUX_GEN_OPT})
+  target_compile_options(jpt_lifted_objects PRIVATE ${JPT_NO_WARNINGS} ${JPT_LINUX_GEN_OPT})
   if(JPT_LINUX_SANITIZE)
     target_compile_options(jpt_lifted_objects PRIVATE -fno-sanitize=all)
   endif()
   add_library(jpt_lifted_linux STATIC $<TARGET_OBJECTS:jpt_lifted_objects>)
 
+  # The host kernels against the lifted functions they replace, as on x86 (CMakeLists.txt water_tests), in a guest window.
+  set(JPT_WATER_COPIES)
+  foreach(copy IN ITEMS "lifted_|sub_0060E3F0;sub_00638670;sub_00630D90;sub_00559240|water_lifted.c"
+                        "lifted_alt_|sub_0060E3F0;sub_00638670;sub_00630D90;sub_00559240|water_lifted_alt.c"
+                        "|sub_00626BA0;sub_00626B92|water_callees.c")
+    string(REPLACE "|" "#" copy "${copy}")
+    string(REGEX MATCH "^([^#]*)#([^#]*)#([^#]*)$" _ "${copy}")
+    set(prefix "${CMAKE_MATCH_1}")
+    set(functions "${CMAKE_MATCH_2}")
+    set(out "${CMAKE_BINARY_DIR}/generated/${CMAKE_MATCH_3}")
+    add_custom_command(OUTPUT ${out}
+      COMMAND ${CMAKE_COMMAND} "-DGEN_DIR=${CMAKE_SOURCE_DIR}/src/recomp/gen" "-DLIFT_PREFIX=lift116_" "-DFUNCS=${functions}"
+              "-DPREFIX=${prefix}" "-DOUT=${out}" -P "${CMAKE_SOURCE_DIR}/tools/extract_lifted.cmake"
+      DEPENDS ${lift116_SOURCES} tools/extract_lifted.cmake
+      VERBATIM)
+    list(APPEND JPT_WATER_COPIES ${out})
+  endforeach()
+  jpt_linux_test(water_tests SOURCES tests/water_tests.c src/host/water_kernels.c src/host/occlusion_kernel.c
+                 src/host/polygon_submit.c src/host/bump_spans.c ${JPT_WATER_COPIES}
+                 LIBS jpt_profile_linux INCLUDES src/host tests ${PCRECOMP}/runtime/recomp32
+                 DEFINES RECOMP_MEM_BASE=0x10000000u WATER_QUICK_DEFAULT=1 ${JPT_RECOMP_DEFINES} "WATER_ALT_OPT=\"O0\"" "WATER_GEN_OPT=\"gen\""
+                         "WATER_GAME_EXE=\"${CMAKE_SOURCE_DIR}/game/trespass.exe\"")
+  list(GET JPT_WATER_COPIES 0 _water_lifted)
+  list(GET JPT_WATER_COPIES 1 _water_alt)
+  list(GET JPT_WATER_COPIES 2 _water_callees)
+  # The copies call their callees by name, which the generated sources declare in headers the copies leave out.
+  set(_water_copy "${JPT_NO_WARNINGS};-Wno-implicit-function-declaration")
+  set_source_files_properties(${_water_lifted} ${_water_callees} PROPERTIES COMPILE_OPTIONS "${_water_copy};${JPT_LINUX_GEN_OPT}")
+  if(MSVC)
+    set(_water_alt_opt /Od)
+  else()
+    set(_water_alt_opt -O0)
+  endif()
+  set_source_files_properties(${_water_alt} PROPERTIES COMPILE_OPTIONS "${_water_copy};${_water_alt_opt}")
+
   # The lifted guest with its Linux bindings and the bootstrap, one archive so the guest's references to the runtime
   # (jpt_linux_core) and the bindings' references to the lifted bodies resolve in either order.
-  add_library(jpt_linux_guest STATIC $<TARGET_OBJECTS:jpt_lifted_objects> src/linux/linux_lift.c src/linux/linux_boot.c src/linux/linux_override_table.c)
+  add_library(jpt_linux_guest STATIC $<TARGET_OBJECTS:jpt_lifted_objects> src/linux/linux_lift.c src/linux/linux_boot.c src/linux/linux_override_table.c
+    src/host/profiles/guest_gsub_tables.c)
   target_compile_options(jpt_linux_guest PRIVATE ${JPT_LINUX_WARNINGS} ${JPT_LINUX_COMPAT})
   target_link_libraries(jpt_linux_guest PUBLIC jpt_linux_core)
   jpt_linux_test(linux_boot_tests SOURCES tests/linux_boot_tests.c LIBS jpt_linux_guest)
   jpt_linux_test(linux_shutdown_tests SOURCES tests/linux_shutdown_tests.c tests/linux_fake_guest.c LIBS jpt_linux_guest INCLUDES tests)
   jpt_linux_test(linux_module_tests SOURCES tests/linux_module_tests.c LIBS jpt_linux_guest)
-  jpt_linux_test(linux_session_tests SOURCES tests/linux_session_tests.c LIBS jpt_linux_guest)
+  jpt_linux_test(linux_session_tests SOURCES tests/linux_session_tests.c LIBS jpt_linux_guest INCLUDES ${AUDIO_DIR})
   jpt_linux_test(linux_features_tests SOURCES tests/linux_features_tests.c LIBS jpt_linux_guest INCLUDES src/host)
   jpt_linux_test(linux_video_tests SOURCES tests/linux_video_tests.c LIBS jpt_linux_guest INCLUDES src/host/video src/host/audio)
 endif()
@@ -350,9 +505,9 @@ if(JPT_LINUX_LAUNCHER AND JPT_LINUX_SDL_VIDEO)
   add_library(trg_ui_linux STATIC ${JPT_TRG_DIR}/src/launcher.cpp ${JPT_TRG_DIR}/src/headers.cpp)
   target_link_libraries(trg_ui_linux PUBLIC trg_core_linux imgui_sdl_linux)
   set_target_properties(trg_core_linux imgui_sdl_linux trg_ui_linux PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON)
-  target_compile_options(trg_core_linux PRIVATE -w)
-  target_compile_options(imgui_sdl_linux PRIVATE -w -fno-exceptions -fno-rtti)
-  target_compile_options(trg_ui_linux PRIVATE -w)
+  target_compile_options(trg_core_linux PRIVATE ${JPT_NO_WARNINGS})
+  target_compile_options(imgui_sdl_linux PRIVATE ${JPT_NO_WARNINGS} ${JPT_CXX_NO_RTTI})
+  target_compile_options(trg_ui_linux PRIVATE ${JPT_NO_WARNINGS})
 
   file(GLOB JPT_PAGE_ICONS CONFIGURE_DEPENDS ${CMAKE_SOURCE_DIR}/assets/launcher/icons/*.svg)
   list(SORT JPT_PAGE_ICONS)
@@ -379,11 +534,16 @@ if(JPT_LINUX_LAUNCHER AND JPT_LINUX_SDL_VIDEO)
   # artifact. A Release build, or JPT_LINUX_REQUIRE_BUG_REPORT=ON, refuses to configure without it.
   option(JPT_LINUX_REQUIRE_BUG_REPORT "fail the configure when OpenSSL is missing (always for Release)" OFF)
   set(OPENSSL_USE_STATIC_LIBS ON)
-  find_package(OpenSSL COMPONENTS SSL Crypto)
-  if(OpenSSL_FOUND)
+  if(NOT WIN32)
+    find_package(OpenSSL COMPONENTS SSL Crypto)
+  endif()
+  if(WIN32)
+    set(JPT_BUG_REPORT_TRANSPORT winhttp)
+    target_link_libraries(jpt_launcher_core_linux PUBLIC winhttp bcrypt shell32 ole32 comdlg32)
+  elseif(OpenSSL_FOUND)
     set(JPT_BUG_REPORT_TRANSPORT openssl)
     target_compile_definitions(jpt_launcher_core_linux PRIVATE JPT_HAVE_OPENSSL=1)
-    target_compile_options(jpt_launcher_core_linux PRIVATE -ffile-prefix-map=${OPENSSL_INCLUDE_DIR}=openssl)
+    target_compile_options(jpt_launcher_core_linux PRIVATE ${JPT_PREFIX_MAP}${OPENSSL_INCLUDE_DIR}=openssl)
     target_link_libraries(jpt_launcher_core_linux PUBLIC OpenSSL::SSL OpenSSL::Crypto ${CMAKE_DL_LIBS} Threads::Threads)
   else()
     set(JPT_BUG_REPORT_TRANSPORT none)
@@ -397,7 +557,7 @@ if(JPT_LINUX_LAUNCHER AND JPT_LINUX_SDL_VIDEO)
   set(JPT_LZMA_SOURCES 7zArcIn.c 7zBuf.c 7zCrc.c 7zCrcOpt.c 7zDec.c 7zStream.c Bcj2.c Bra.c Bra86.c BraIA64.c CpuArch.c Delta.c Lzma2Dec.c LzmaDec.c)
   list(TRANSFORM JPT_LZMA_SOURCES PREPEND launcher/third_party/lzma/)
   add_library(jpt_lzma_linux STATIC ${JPT_LZMA_SOURCES})
-  target_compile_options(jpt_lzma_linux PRIVATE -w)
+  target_compile_options(jpt_lzma_linux PRIVATE ${JPT_NO_WARNINGS})
   set(JPT_ARCHIVE_SOURCES launcher/archive_reader.cpp launcher/archive_spool.cpp launcher/rar_blake2.cpp launcher/rar_ppm.cpp launcher/rar_reader.cpp launcher/rar_stream.cpp launcher/rar_unpack.cpp launcher/seven_zip_block.cpp)
   set(JPT_CUSTOM_LEVEL_SOURCES launcher/custom_levels.cpp launcher/level_analysis.cpp launcher/level_check.cpp launcher/level_corpus.cpp launcher/level_import_log.cpp launcher/level_ini.cpp launcher/level_limits.cpp launcher/level_link.cpp launcher/level_listing.cpp launcher/level_manifest.cpp
     launcher/level_picture.cpp launcher/level_readme.cpp launcher/level_settings.cpp launcher/level_guide.cpp)
@@ -406,17 +566,17 @@ if(JPT_LINUX_LAUNCHER AND JPT_LINUX_SDL_VIDEO)
     launcher/updater/third_party/miniz/miniz.c launcher/updater/update_controller.cpp launcher/updater/update_job.cpp
     launcher/updater/update_paths.cpp launcher/updater/update_platform.cpp launcher/updater/update_ui.cpp
     launcher/updater/update_zip.cpp launcher/updater/version.cpp)
-  set_source_files_properties(launcher/updater/third_party/miniz/miniz.c PROPERTIES COMPILE_OPTIONS "-w")
+  set_source_files_properties(launcher/updater/third_party/miniz/miniz.c PROPERTIES COMPILE_OPTIONS "${JPT_NO_WARNINGS}")
   target_include_directories(jpt_launcher_linux PRIVATE launcher ${CMAKE_BINARY_DIR}/generated)
   target_link_libraries(jpt_launcher_linux PUBLIC jpt_launcher_core_linux trg_ui_linux jpt_lzma_linux)
   target_compile_definitions(jpt_launcher_linux PRIVATE JPT_PORT_VERSION="${PROJECT_VERSION}")
   set_target_properties(jpt_launcher_core_linux jpt_launcher_linux PROPERTIES CXX_STANDARD 20 CXX_STANDARD_REQUIRED ON)
   foreach(lib jpt_launcher_core_linux jpt_launcher_linux)
-    target_compile_options(${lib} PRIVATE -Wall -Wextra)
-    target_compile_options(${lib} PRIVATE -ffile-prefix-map=${CMAKE_SOURCE_DIR}=.)
+    target_compile_options(${lib} PRIVATE ${JPT_CXX_LAX_WARNINGS})
+    target_compile_options(${lib} PRIVATE ${JPT_PREFIX_MAP}${CMAKE_SOURCE_DIR}=.)
   endforeach()
-  set_source_files_properties(launcher/page_icons.cpp ${JPT_PAGE_ICON_SOURCE} PROPERTIES COMPILE_OPTIONS "-w")
-  target_link_options(jpt_launcher_linux PUBLIC -static-libstdc++ -static-libgcc)
+  set_source_files_properties(launcher/page_icons.cpp ${JPT_PAGE_ICON_SOURCE} PROPERTIES COMPILE_OPTIONS "${JPT_NO_WARNINGS}")
+  target_link_options(jpt_launcher_linux PUBLIC ${JPT_STATIC_CXX_RUNTIME})
 
   jpt_linux_test(linux_launcher_tests SOURCES tests/linux_launcher_tests.cpp LIBS jpt_launcher_core_linux INCLUDES launcher)
   set_target_properties(linux_launcher_tests PROPERTIES CXX_STANDARD 20 CXX_STANDARD_REQUIRED ON)
@@ -442,9 +602,9 @@ if(JPT_LINUX_LAUNCHER AND JPT_LINUX_SDL_VIDEO)
   target_include_directories(jpt_updater_core_linux PUBLIC launcher ${CMAKE_BINARY_DIR}/generated)
   target_compile_definitions(jpt_updater_core_linux PRIVATE JPT_PORT_VERSION="${PROJECT_VERSION}")
   target_link_libraries(jpt_updater_core_linux PUBLIC trg_core_linux Threads::Threads)
-  target_compile_options(jpt_updater_core_linux PRIVATE -Wall -Wextra)
+  target_compile_options(jpt_updater_core_linux PRIVATE ${JPT_CXX_LAX_WARNINGS})
   set_target_properties(jpt_updater_core_linux PROPERTIES CXX_STANDARD 20 CXX_STANDARD_REQUIRED ON)
-  set_source_files_properties(launcher/updater/third_party/miniz/miniz.c PROPERTIES COMPILE_OPTIONS "-w")
+  set_source_files_properties(launcher/updater/third_party/miniz/miniz.c PROPERTIES COMPILE_OPTIONS "${JPT_NO_WARNINGS}")
   jpt_linux_test(bug_report_tests SOURCES tests/bug_report_tests.cpp LIBS jpt_launcher_core_linux INCLUDES launcher
                  DEFINES JPT_PORT_VERSION="${PROJECT_VERSION}")
   jpt_linux_test(process_probe_tests SOURCES tests/process_probe_tests.cpp LIBS jpt_launcher_core_linux INCLUDES launcher)
@@ -471,15 +631,29 @@ endif()
 
 # ---- the executable ----------------------------------------------------------------------------------------------
 find_program(JPT_PYTHON NAMES python3 python REQUIRED)
+if(WIN32)
+  set(JPT_BUILD_TARGET "windows-amd64")
+else()
+  set(JPT_BUILD_TARGET "linux-${CMAKE_SYSTEM_PROCESSOR}")
+endif()
 set(JPT_BUILD_INFO_DIR ${CMAKE_BINARY_DIR}/buildinfo)
 add_custom_target(jpt_build_info
   COMMAND ${JPT_PYTHON} -I ${CMAKE_SOURCE_DIR}/tools/gen_build_info.py --out ${JPT_BUILD_INFO_DIR}/jpt_build_info.h
           --version ${PROJECT_VERSION} --compiler "${CMAKE_C_COMPILER_ID} ${CMAKE_C_COMPILER_VERSION}"
-          --target "linux-${CMAKE_SYSTEM_PROCESSOR}" --config "${CMAKE_BUILD_TYPE}"
+          --target "${JPT_BUILD_TARGET}" --config "${CMAKE_BUILD_TYPE}"
           --bug-report-transport "${JPT_BUG_REPORT_TRANSPORT}"
   BYPRODUCTS ${JPT_BUILD_INFO_DIR}/jpt_build_info.h
   VERBATIM)
-add_executable(trespasser_recomp src/linux/linux_main.c src/linux/linux_selfcheck.c)
+if(WIN32)
+  # The icon and version resources of the x86 program; the manifest is host64.manifest (UTF-8 code page).
+  enable_language(RC)
+  set_source_files_properties(src/trespasser_recomp.rc PROPERTIES OBJECT_DEPENDS
+    "${CMAKE_SOURCE_DIR}/packaging/icons/app-icon.ico;${CMAKE_BINARY_DIR}/generated/jpt_version.h")
+  set(JPT_HOST64_RESOURCES src/trespasser_recomp.rc ${JPT_HOST64_MANIFEST})
+else()
+  set(JPT_HOST64_RESOURCES "")
+endif()
+add_executable(trespasser_recomp WIN32 src/linux/linux_main.c src/linux/linux_selfcheck.c ${JPT_HOST64_RESOURCES})
 add_dependencies(trespasser_recomp jpt_build_info)
 jpt_smacker_use_ffmpeg(trespasser_recomp)
 target_include_directories(trespasser_recomp PRIVATE ${JPT_BUILD_INFO_DIR})
@@ -497,3 +671,21 @@ if(JPT_LINUX_LAUNCHER AND JPT_LINUX_SDL_VIDEO)
 endif()
 set_target_properties(trespasser_recomp PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
                       BUILD_RPATH "" INSTALL_RPATH "" SKIP_BUILD_RPATH ON)
+
+if(WIN32)
+  target_include_directories(trespasser_recomp PRIVATE ${CMAKE_BINARY_DIR}/generated)
+  # The GUI subsystem entered through main(), as the x86 program. ASLR (high entropy) and DEP stay on: the guest's 4 GB
+  # window is a reservation of its own, so the program itself relocates freely.
+  target_link_options(trespasser_recomp PRIVATE /ENTRY:mainCRTStartup /DYNAMICBASE /HIGHENTROPYVA /NXCOMPAT
+    "$<$<CONFIG:Release>:/INCREMENTAL:NO;/OPT:REF;/OPT:NOICF>")
+  # Release: ThinLTO across the host libraries, as in the x86 Release; the lifted C keeps its per-file code generation.
+  foreach(lto_target jpt_host64 jpt_common_linux jpt_vulkan_linux jpt_imgui_linux jpt_panel_model_linux jpt_panel_linux
+                     jpt_profile_linux jpt_linux_core trg_core_linux imgui_sdl_linux trg_ui_linux jpt_launcher_core_linux
+                     jpt_launcher_linux jpt_updater_core_linux trespasser_recomp)
+    if(TARGET ${lto_target})
+      target_compile_options(${lto_target} PRIVATE "$<$<AND:$<CONFIG:Release>,$<COMPILE_LANGUAGE:C,CXX>>:-flto=thin>")
+    endif()
+  endforeach()
+  target_link_options(trespasser_recomp PRIVATE
+    "$<$<CONFIG:Release>:/opt:lldlto=2;/opt:lldltojobs=4;/lldltocache:${CMAKE_BINARY_DIR}/lto-cache>")
+endif()

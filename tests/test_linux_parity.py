@@ -83,7 +83,7 @@ class ApplicationIdentity(unittest.TestCase):
 
 
 class PortableFolders(unittest.TestCase):
-    FILES = ("src/common/jpt_port.c", "src/common/jpt_user_data.c", "src/linux/linux_paths.c", "src/linux/linux_main.c",
+    FILES = ("src/common/jpt_port.c", "src/common/jpt_user_data.c", "src/linux/linux_paths.c", "src/linux/linux_main.c", "src/linux/linux_args.c",
              "src/linux/linux_log.c", "launcher/user_data.cpp", "launcher/launcher_log.cpp", "launcher/settings.cpp")
     FORBIDDEN = (r'getenv\s*\(\s*"HOME"', r"\bXDG_[A-Z_]+", r"\.config\b", r"\.local/share", r"SDL_GetPrefPath", r"SDL_GetUserFolder",
                  r"\bgetpwuid\b", r'"~/', r"%APPDATA%|%LOCALAPPDATA%|SHGetKnownFolderPath")
@@ -133,7 +133,7 @@ class LauncherOnLinux(unittest.TestCase):
         cmake = raw("cmake/JptLinux.cmake")
         self.assertIn("jpt_launcher_linux", cmake)
         self.assertIn("JPT_LINUX_LAUNCHER=1", cmake)
-        main = text("src/linux/linux_main.c")
+        main = text("src/linux/linux_main.c") + text("src/linux/linux_args.c")
         self.assertIn("jpt_launcher_run(", main)
         self.assertIn("--launcher", main)
         self.assertIn("--skip-launcher", main)
@@ -195,12 +195,16 @@ class SettingsReachTheLinuxRuntime(unittest.TestCase):
         table = re.search(r"settings\[\]\s*=\s*\{(.*?)\};", windows, re.S).group(1)
         expected = dict(re.findall(r'\{\s*"(--[\w-]+)"\s*,\s*(JPT_KEY_\w+)\s*\}', table))
         expected.pop("--renderer")
-        linux = gs.strip_comments(raw("src/linux/linux_main.c"))
+        for option in ("--render-resolution", "--texture-filter"):
+            self.assertIn('!strcmp(argv[i], "%s")' % option, windows)
+        expected["--render-resolution"] = "JPT_KEY_RENDER_RESOLUTION"
+        expected["--texture-filter"] = "JPT_KEY_TEXTURE_FILTER"
+        linux = gs.strip_comments(raw("src/linux/linux_args.c"))
         block = re.search(r"k_setting_options\[\]\s*=\s*\{(.*?)\};", linux, re.S).group(1)
         found = dict(re.findall(r'\{\s*"(--[\w-]+)"\s*,\s*(JPT_KEY_\w+)\s*\}', block))
         self.assertEqual(found, expected)
         self.assertIn('"--renderer"', linux)
-        self.assertIn("TRESPASSER_RENDERER", linux)
+        self.assertIn("TRESPASSER_RENDERER", raw("src/linux/linux_main.c"))
 
     def test_monitor_mode_and_size_are_applied_to_the_window(self):
         screen = text("src/linux/linux_screen.c")

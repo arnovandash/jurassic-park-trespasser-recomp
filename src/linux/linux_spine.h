@@ -47,6 +47,9 @@ typedef struct lx_thread lx_thread_t;
 /* Installs the dispatch of the active lift and points the lifted code's memory base at the guest window. */
 void lx_spine_init(lx_table_t main_table, lx_table_t selfmod_table);
 lx_guest_fn lx_find_entry(uint32_t va);
+/* While set on this thread, every call into SelfMod code goes to the function returned instead (NULL: none). */
+typedef lx_guest_fn (*lx_selfmod_interceptor_t)(uint32_t va);
+void lx_spine_intercept_selfmod(lx_selfmod_interceptor_t interceptor);
 /* Another module's lifted functions (a guest DLL), sorted by address; the lookup tries each table whose address range holds va. */
 void lx_spine_add_table(lx_table_t table);
 

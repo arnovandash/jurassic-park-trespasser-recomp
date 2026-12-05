@@ -1,10 +1,19 @@
 #ifdef _WIN32
 #include "host_os.h"
 
-void hos_rdlock(hos_rwlock_t* lock) { AcquireSRWLockShared(lock); }
-void hos_wrlock(hos_rwlock_t* lock) { AcquireSRWLockExclusive(lock); }
-void hos_unlock_rd(hos_rwlock_t* lock) { ReleaseSRWLockShared(lock); }
-void hos_unlock_wr(hos_rwlock_t* lock) { ReleaseSRWLockExclusive(lock); }
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <windows.h>
+
+#pragma comment(lib, "user32.lib")
+
+_Static_assert(sizeof(hos_rwlock_t) == sizeof(SRWLOCK), "hos_rwlock_t is an SRWLOCK");
+
+void hos_rdlock(hos_rwlock_t* lock) { AcquireSRWLockShared((PSRWLOCK)lock); }
+void hos_wrlock(hos_rwlock_t* lock) { AcquireSRWLockExclusive((PSRWLOCK)lock); }
+void hos_unlock_rd(hos_rwlock_t* lock) { ReleaseSRWLockShared((PSRWLOCK)lock); }
+void hos_unlock_wr(hos_rwlock_t* lock) { ReleaseSRWLockExclusive((PSRWLOCK)lock); }
 void hos_atomic_inc(volatile int32_t* value) { InterlockedIncrement((volatile LONG*)value); }
 
 static DWORD win_prot(int prot) {
@@ -42,5 +51,11 @@ int hos_accessible(const uint8_t* at, size_t len, int writable) {
         a = (uint64_t)(uintptr_t)mbi.BaseAddress + mbi.RegionSize;
     }
     return 1;
+}
+
+void hos_harden_dll_search(void) { SetDllDirectoryA(""); }
+
+void hos_show_startup_error(const char* message) {
+    MessageBoxA(NULL, message, "Trespasser", MB_OK | MB_ICONERROR | MB_SETFOREGROUND);
 }
 #endif

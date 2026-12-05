@@ -13,13 +13,17 @@
 #include <unistd.h>
 
 #include "active_profile.h"
+#include "guest_memory.h"
+#include "guest_ptr.h"
 #include "guest_thunks.h"
 #include "guest_va.h"
 #include "jpt_fs.h"
 #include "jpt_game_version.h"
 #include "jpt_hash.h"
+#include "jpt_l10n.h"
 #include "jpt_user_data.h"
 #include "linux_boot.h"
+#include "linux_gdi32.h"
 #include "linux_hle.h"
 #include "linux_lift.h"
 #include "linux_log.h"
@@ -453,6 +457,138 @@ cleanup:
     if (miss_root[0]) jpt_fs_remove_dir(miss_root);
 }
 
+/* The gameplay text font (0x0050E750) and word wrap (0x0050E8C0). The wrap keeps its line records in a 28-entry array on its own
+ * frame, so a font whose widths were never measured (a line per character) overruns it. */
+#define TEXT_LINE_LIMIT 28u
+#define TEXT_FONT_BYTES 0x500u
+#define TEXT_FONT_WIDTHS 0x90u
+#define TEXT_FIRST_CHAR 0x20u
+#define TEXT_END_CHAR 0xFFu
+#define TEXT_ALIGN_LEFT 2u
+
+typedef struct {
+    uint32_t font, raster, text, blob;
+} text_probe_t;
+
+typedef struct {
+    const char* id;
+    int ran;
+} text_run_t;
+
+static uint32_t guest_u32(uint32_t va) {
+    uint32_t v = 0;
+    gp_read_u32(va, &v);
+    return v;
+}
+
+static uint32_t advance_of_char(const text_probe_t* p, unsigned char c) {
+    if (c >= TEXT_FIRST_CHAR && c < TEXT_END_CHAR) return guest_u32(p->font + TEXT_FONT_WIDTHS + (c - TEXT_FIRST_CHAR) * 4u);
+    return c == TEXT_END_CHAR ? (uint32_t)lx_gdi_font_char_width(guest_u32(p->font), c) : 0u;
+}
+
+static uint32_t lay_out(const text_probe_t* p, const char* text, uint32_t width) {
+    const uint32_t raster_ptr = GVA(0x0073DC40), saved = guest_u32(raster_ptr);
+    uint32_t args[3];
+    gp_write_u32(p->raster + 0x08u, width);
+    gp_write_u32(p->raster + 0x0Cu, 480u);
+    gp_copy_out(p->text, text, (uint32_t)strlen(text) + 1);
+    args[0] = p->text, args[1] = p->blob, args[2] = TEXT_ALIGN_LEFT;
+    gp_write_u32(raster_ptr, p->raster);
+    lx_call_guest(GVA(0x0050E8C0), LX_THISCALL, 3, args, p->font, NULL);
+    gp_write_u32(raster_ptr, saved);
+    return guest_u32(p->blob + 4u);
+}
+
+/* Every line fits the raster and, put back together, the lines are the text (CR only ends a line). */
+static void check_lines(const char* id, const text_probe_t* p, const char* text, uint32_t width) {
+    const uint32_t lines = lay_out(p, text, width);
+    uint32_t at = p->blob + 8u, widest = 0;
+    char joined[1024] = "", expected[1024];
+    size_t used = 0, n = 0;
+    CHECK(lines >= 1 && lines <= TEXT_LINE_LIMIT, "%s: %u px wraps %u characters into %u lines", id, width, (unsigned)strlen(text), lines);
+    if (lines > TEXT_LINE_LIMIT) return;
+    for (uint32_t i = 0; i < lines; i++) {
+        const char* line = gp_string(at + 12u, sizeof joined);
+        uint32_t sum = 0;
+        if (!line) break;
+        for (const char* c = line; *c; c++) sum += advance_of_char(p, (unsigned char)*c);
+        if (sum > widest) widest = sum;
+        if (used + strlen(line) < sizeof joined) used += (size_t)snprintf(joined + used, sizeof joined - used, "%s", line);
+        at += 12u + (uint32_t)strlen(line) + 1u;
+    }
+    for (const char* c = text; *c && n + 1 < sizeof expected; c++)
+        if (*c != '\r') expected[n++] = *c;
+    expected[n] = 0;
+    CHECK(widest < width - 0x10u, "%s: no line is wider than the %u px raster allows (%u)", id, width, widest);
+    CHECK(!strcmp(joined, expected), "%s: %u px keeps every character in order (\"%s\")", id, width, joined);
+}
+
+static void probe_text(const char* id) {
+    static const char message[] = "The monorail is out of power. Find the generator building beyond the river, restore the supply and return to "
+                                  "the station before the raptors learn how the doors open.\rKeep the rifle dry, count your rounds, and do not "
+                                  "trust a quiet jungle; something large has been walking beside the path since the harbour.";
+    static const char translated[] = "\xC0\xC1\xC2\xC3\xC4 \xE0\xE1\xE2\xE3\xE4\xE5\xE6\xE7 \xE9\xE9\xE9\xE9\xE9 \xFF\xFF\xFF\xFF, "
+                                     "\xF0\xF1\xF2\xF3\xF4\xF5\xF6\xF7\xF8\xF9\xFA\xFB\xFC\xFD\xFE\xFF \xC0\xC1\xC2\xC3\xC4\xC5\xC6\xC7 "
+                                     "\xE0\xE1\xE2\xE3\xE4\xE5\xE6\xE7 \xE9\xE9\xE9\xE9\xE9\xE9\xE9\xE9 \xFF\xFF\xFF\xFF\xFF\xFF.";
+    static const uint32_t widths[] = { 640u, 800u, 1024u };
+    text_probe_t p;
+    uint32_t arg = 15u, stale[TEXT_END_CHAR - TEXT_FIRST_CHAR], poisoned[TEXT_END_CHAR - TEXT_FIRST_CHAR], tallest, unmeasured = 0;
+    p.font = gm_alloc_pages(0, 0x10000u, "text probe");
+    CHECK(p.font != 0, "%s: the probe's guest memory", id);
+    if (!p.font) return;
+    p.raster = p.font + TEXT_FONT_BYTES;
+    p.text = p.font + 0x1000u;
+    p.blob = p.font + 0x4000u;
+    lx_call_guest(GVA(0x0050E750), LX_THISCALL, 1, &arg, p.font, NULL);
+    gp_copy_in(stale, p.font + TEXT_FONT_WIDTHS, sizeof stale);
+    for (unsigned i = 0; i < TEXT_END_CHAR - TEXT_FIRST_CHAR; i++) unmeasured += stale[i] == 0 || stale[i] >= 64u;
+    tallest = guest_u32(p.font + 0x0Cu);
+    CHECK(guest_u32(p.font) != 0 && !unmeasured && tallest > 0 && tallest < 64u,
+          "%s: the game's font constructor measured every width (%u unmeasured, tallest %u)", id, unmeasured, tallest);
+    if (unmeasured) return;
+
+    for (unsigned i = 0; i < TEXT_END_CHAR - TEXT_FIRST_CHAR; i++) poisoned[i] = (640u - 0x10u) / 2u + 1u;
+    gp_copy_out(p.font + TEXT_FONT_WIDTHS, poisoned, sizeof poisoned);
+    CHECK(lay_out(&p, "abcdefghijklmnopqrst", 640u) == 20u,
+          "%s: with unmeasured-sized widths the wrap starts a line per character, so 29 characters would overrun its table", id);
+    gp_copy_out(p.font + TEXT_FONT_WIDTHS, stale, sizeof stale);
+
+    for (size_t i = 0; i < sizeof widths / sizeof widths[0]; i++) check_lines(id, &p, message, widths[i]);
+    if (jpt_l10n_display_codepage())
+        for (size_t i = 0; i < sizeof widths / sizeof widths[0]; i++) check_lines(id, &p, translated, widths[i]);
+    printf("  %s: text layout probed (code page %d%s)\n", id, jpt_l10n_display_codepage(),
+           jpt_l10n_display_codepage() ? ", translated text included" : "");
+}
+
+static void text_hook(unsigned frame, void* user) {
+    text_run_t* run = (text_run_t*)user;
+    if (frame != 2u) return;
+    run->ran = 1;
+    probe_text(run->id);
+}
+
+static void test_text_layout_profiles(const char* game_dir, const char* user_root) {
+    unsigned probed = 0;
+    for (size_t i = 0; i < sizeof k_versions / sizeof k_versions[0]; i++) {
+        const jpt_game_version_t* version = jpt_game_version_by_id(k_versions[i].id);
+        text_run_t run = { k_versions[i].id, 0 };
+        lx_boot_options_t o;
+        lx_boot_result_t r;
+        char dir[1024];
+        if (!version || !jpt_game_version_installed(game_dir, version, dir, sizeof dir)) continue;
+        lx_boot_options_init(&o, game_dir, k_versions[i].id, user_root, NULL, NULL, 0);
+        o.use_features = 1;
+        o.frame_limit = 3;
+        o.frame_hook = text_hook;
+        o.hook_user = &run;
+        lx_boot_headless(&o, &r);
+        CHECK(run.ran && r.status == LX_BOOT_FRAME_PRESENTED, "%s: the text probe ran and the guest went on: %s (%s)", k_versions[i].id,
+              lx_boot_status_name(r.status), r.detail);
+        probed += (unsigned)run.ran;
+    }
+    CHECK(probed >= 1, "the text layout was probed on an installed profile (%u)", probed);
+}
+
 static void test_features_on_after_off(const char* game_dir, const char* user_root) {
     static const char* const ids[] = { "en-116", "ptbr-117" };
     for (size_t i = 0; i < sizeof ids / sizeof ids[0]; i++) {
@@ -495,6 +631,9 @@ int main(int argc, char** argv) {
     CHECK(first.entry == 0x00626BE2u, "the lifted entry point is the executable's (0x%08X)", first.entry);
     CHECK(first.selfmod_entries == 46, "46 SelfMod entries are in the dispatch (%u)", first.selfmod_entries);
     CHECK(first.imports_total == 297, "all 297 imports are bound (%u)", first.imports_total);
+    CHECK(first.imports_from_modules == 26 && first.imports_implemented >= 270,
+          "the implemented imports include msvcirt.dll's 26 bound through the lifted DLL (%u of %u, %u from modules)", first.imports_implemented,
+          first.imports_total, first.imports_from_modules);
     CHECK(first.imports_reached >= 100, "the guest got through start-up, the window, DirectDraw and into its loop (%u imports called)",
           first.imports_reached);
     CHECK(first.detail[0] != 0, "the stop says why");
@@ -504,8 +643,8 @@ int main(int argc, char** argv) {
     CHECK(first.dll_attach_count == 1, "DllMain(DLL_PROCESS_ATTACH) ran once (%u)", first.dll_attach_count);
     CHECK(v->presents == 1 && v->last.width == 640 && v->last.height == 480 && v->last.format == LX_PF_RGB565,
           "one 640x480 RGB565 frame reached the virtual window (%u presents, %dx%d)", v->presents, v->last.width, v->last.height);
-    CHECK(!strcmp(v->title, "Trespasser") && v->width == 640 && v->height == 480, "the host window is the guest's: \"%s\" %dx%d", v->title,
-          v->width, v->height);
+    CHECK(!strncmp(v->title, "Jurassic Park: Trespasser Recompiled | x64 | ", 45) && v->width == 640 && v->height == 480,
+          "the host window has the host's title and the guest's size: \"%s\" %dx%d", v->title, v->width, v->height);
 
     {
         const uint32_t* vas;
@@ -562,6 +701,7 @@ int main(int argc, char** argv) {
         printf("\n");
         CHECK(ng.status == LX_BOOT_FRAME_PRESENTED, "New Game runs without a missing import: %s (%s)", lx_boot_status_name(ng.status), ng.detail);
     }
+    test_text_layout_profiles(o.game_dir, o.user_root);
     test_features_on_after_off(o.game_dir, o.user_root);
     test_isolated_version_layout(o.game_dir, o.user_root);
     printf("linux_boot_tests: %d checks, %d failures\n", g_checks, g_failures);

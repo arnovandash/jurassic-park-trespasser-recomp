@@ -123,7 +123,11 @@ void hle_smack_init(void) {
                         smk_dsound_mixer_for_device, now_us, NULL, log_line, handle_name, video_opened, video_frame, video_closed };
     smacker_hle_stats_reset();
     if (!host.backend) {
+#ifdef _WIN32
+        lx_log("Linux SMACK", "no FFmpeg in this build (JPT_HAS_FFMPEG=0): Smacker videos are not decoded and the game skips them (NoVideo = 1); tools\\build.ps1 -Arch x64 builds it with MSYS2");
+#else
         lx_log("Linux SMACK", "no FFmpeg in this build (JPT_HAS_FFMPEG=0): Smacker videos are not decoded and the game skips them (NoVideo = 1); install libavformat-dev libavcodec-dev libavutil-dev and rebuild");
+#endif
         return;
     }
     s_installed = smacker_hle_install(&host);

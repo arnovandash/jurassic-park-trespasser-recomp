@@ -38,6 +38,7 @@ static unsigned char s_logged_render[LX_D3D_RENDER_STATES], s_logged_stage[LX_D3
 void lx_d3d_set_gpu(const lx_gpu_ops_t* ops) { s_gpu = ops; }
 const lx_gpu_ops_t* lx_d3d_gpu(void) { return s_gpu; }
 int lx_d3d_hardware(void) { return s_gpu && s_gpu->available(); }
+const char* d3dr_name(void) { return s_gpu ? s_gpu->name : "Software"; }
 void lx_d3d_set_fog_sync(int (*sync)(uint32_t* color)) { s_fog_sync = sync; }
 
 void lx_d3d_reset(void) {
@@ -61,10 +62,10 @@ void lx_d3d_log_summary(void) {
     if (!s.draws && !s.clears) return;
     lx_log("d3d",
            "%llu GPU frames, %llu CPU frames, %llu draws (%llu skipped), %llu clears; textures: %llu uploads (%llu partial), %llu "
-           "dynamic; water %llu draws, %llu wave uploads; sky %llu draws; software polygons %llu; %llu readbacks, %llu composites, "
+           "dynamic; water %llu draws, %llu wave uploads; sky %llu draws; software polygons %llu (%llu on the GPU); %llu readbacks, %llu composites, "
            "%llu uploads of the CPU picture; %llu refused states, %llu unsupported calls",
            s.gpu_frames, s.cpu_frames, s.draws, s.skipped_draws, s.clears, s.texture_uploads, s.partial_uploads, s.dynamic_textures,
-           s.water_draws, s.wave_uploads, s.sky_draws, s.cpu_polygons, s.readbacks, s.composites, s.uploads, s.refused_states,
+           s.water_draws, s.wave_uploads, s.sky_draws, s.cpu_polygons, s.gpu_polygons, s.readbacks, s.composites, s.uploads, s.refused_states,
            s.unsupported_calls);
 }
 

@@ -89,7 +89,7 @@ static uint64_t p_bGetProcessorInfo(const uint32_t* a, void* u) {
     rec[3] = flags;
     rec[4] = host_mhz();
     memcpy((char*)rec + NAME_OFFSET, name, strlen(name) + 1);
-    lx_log("hle", "Linux HLE: Processor.dll record from host CPUID (family %u, vendor %u, flags 0x%08X, %u MHz)", family, vendor, flags,
+    lx_log("hle", "HLE: Processor.dll record from host CPUID (family %u, vendor %u, flags 0x%08X, %u MHz)", family, vendor, flags,
            (unsigned)rec[4]);
     return gp_copy_out(a[0], rec, sizeof rec) ? 1 : 0;
 }

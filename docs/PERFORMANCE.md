@@ -702,8 +702,8 @@ Values from the engine's own measures (1440 lines, about 1251 px per metre at 1 
 Every distance stays within the level's far clip, which is never changed, and static meshes under 1.5 px are still not
 drawn. A scene at 85% of its polygon or vertex capacity lowers Maximum to High for the rest of that level (logged);
 the heaps' commits stay inside their reservations as before. Address space: Maximum reserves about 34 MB more than
-Standard (log 449's peak was 1511 MB of 2048 MB). On Linux only the mesh LOD part applies: the Linux host runs the
-1998 engine limits (`src/linux/linux_engine.c`).
+Standard (log 449's peak was 1511 MB of 2048 MB). The 64-bit host (Windows x64 and Linux) builds the same
+`engine_limits.c` and applies it with a hardware renderer; this is not yet validated in play there.
 
 Not done, and why: mesh LOD counters need an override of the LOD choice 0x004A7F10 (new lift artifacts), so the log
 says LOD levels are not visible to the host; keeping an impostor's texture while its object is 3D needs the render

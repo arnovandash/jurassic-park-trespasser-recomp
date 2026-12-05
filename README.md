@@ -388,7 +388,7 @@ All four versions pass the headless first-frame boot tests on Linux. Full gamepl
 
 ## Windows installation
 
-Windows 10 or 11, 64-bit. The Windows program is a 32-bit (x86) host that runs on 64-bit Windows.
+Windows 10 or 11, 64-bit. The published v0.1.6 package below is a 32-bit (x86) program. The current source builds a native 64-bit program instead (Windows 10 1903 or later), to be packaged as `windows-x64`; it has not been released or validated in gameplay yet. Releases of it also carry the same ZIP under a `windows-x86` name, so that the updater of the 32-bit releases can move an installation to the 64-bit program; `game`, `user_data`, `logs` and custom levels are kept. That upgrade has been tested on synthetic installations only. If it is interrupted while files are being replaced (power loss, the helper being killed) and the program no longer starts, extract the new ZIP and copy its files over your installation folder.
 
 1. Download **JurassicParkTrespasserRecompiled-v0.1.6-windows-x86.zip** from the [latest release](https://github.com/saulob/jurassic-park-trespasser-recomp/releases/latest) and extract it into a writable folder.
 2. Run **trespasser_recomp.exe**, keeping `trg-updater.exe` beside it.
@@ -417,7 +417,7 @@ Verified limits on Linux in v0.1.6:
 
 - Linux support is still experimental, and the Steam Deck has not been validated on physical hardware.
 - The guest keeps its 4:3 presentation, scaled to the window; there is no native True Ultrawide on Linux.
-- The Windows HD video pipeline is not part of the Linux build; Linux plays the original videos with subtitles.
+- The HD video presentation of the Windows host is in the Linux build (Vulkan) but has not been validated in play; the Software renderer plays the original videos with subtitles.
 - Real Vulkan GPU validation is not available in WSL; Software rendering is validated in the headless environment, and real desktops, GPUs, audio devices and controllers still need manual validation.
 
 ## Known limitations
@@ -426,7 +426,8 @@ Verified limits on Linux in v0.1.6:
 - **"HD" means the front end, loading screens and videos**, not a texture pack; the 3D world uses the original textures.
 - No dedicated ultrawide HUD, no HDR, no vibration, no mods other than custom levels, no custom waypoints.
 - **Custom levels:** not every community level is supported, Ready is a scanner result, not a play-through, and Limited Compatibility levels play without what the port lacks. Some Trespasser CE features are not implemented ([Custom Levels](#custom-levels)); encrypted, multi-volume and RAR 1.5 archives must be extracted and imported as a folder.
-- Windows Vulkan is selectable but D3D11 is recommended; the playable host is 32-bit (the 64-bit host is groundwork only).
+- Windows Vulkan is selectable but D3D11 is recommended.
+- The 64-bit Windows program built from the current source has not been validated in gameplay and does not yet match every feature of the v0.1.6 32-bit package ([X64_MIGRATION](docs/X64_MIGRATION.md)).
 - The Windows executable and updater are unsigned.
 
 See the [v0.1.6 release notes](docs/RELEASE_NOTES_v0.1.6.md#known-limitations), the [v0.1.5 release notes](docs/RELEASE_NOTES_v0.1.5.md#known-limitations), the [v0.1.4 release notes](docs/RELEASE_NOTES_v0.1.4.md#known-limitations), the [v0.1.3 release notes](docs/RELEASE_NOTES_v0.1.3.md#known-limitations), the [v0.1.2 release notes](docs/RELEASE_NOTES_v0.1.2.md#known-limitations), the [v0.1.1 release notes](docs/RELEASE_NOTES_v0.1.1.md#known-limitations) and the [v0.1.0 release notes](docs/RELEASE_NOTES_v0.1.0.md#known-issues-and-limitations) for the full list.
@@ -437,7 +438,7 @@ Use the launcher's **Bug Report** page: describe the problem, choose a log and p
 
 ## Downloads
 
-Get the published release files from the [latest release](https://github.com/saulob/jurassic-park-trespasser-recomp/releases/latest) page. The Windows port is x86; the Linux build is x86_64.
+Get the published release files from the [latest release](https://github.com/saulob/jurassic-park-trespasser-recomp/releases/latest) page. The published v0.1.6 Windows package is x86; the Linux build is x86_64.
 
 v0.1.6 release assets:
 
@@ -462,10 +463,12 @@ For the published **v0.1.0** release, the four files (the Windows ZIP, `trespass
   [pcrecomp](https://github.com/sp00nznet/pcrecomp), which recovers the functions in `.text` and lifts them to C. They
   are project artifacts (`lifts\`); the original executables are development inputs only and are not required to
   install, build or play the recomp.
-- The host is one 32-bit program, `trespasser_recomp.exe`, that carries every lift, maps the guest image the launcher
-  installed from your disc at `0x00400000`, forwards its imports to the real Windows DLLs, and runs the lifted C of the
-  selected game version in place of `.text`.
-- `SelfMod`, the self-patching rasteriser section, runs as the original machine code.
+- The host is one program, `trespasser_recomp.exe`, that carries every lift and runs the lifted C of the selected game
+  version in place of `.text`. Built from the current source it is 64-bit on Windows and Linux: the 32-bit game lives in
+  the host's own 4 GB window and its imports are served by the host. The published v0.1.6 Windows program is a 32-bit
+  host that maps the guest image at `0x00400000` and forwards its imports to the Windows DLLs.
+- `SelfMod`, the self-patching rasteriser section, runs as lifted C in the 64-bit program and as the original machine
+  code in the 32-bit one.
 
 [ARCHITECTURE](docs/ARCHITECTURE.md) lists exactly which parts are recompiled, which are
 original code, and which are Windows.

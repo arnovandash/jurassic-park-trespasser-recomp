@@ -10,6 +10,7 @@
 #include "engine_mode.h"
 #include "guest_abi.h"
 #include "guest_features.h"
+#include "guest_kernels.h"
 #include "guest_memory.h"
 #include "guest_ui_model.h"
 #include "guest_abi.h"
@@ -19,6 +20,7 @@
 #include "l10n.h"
 #include "level_actions.h"
 #include "linux_d3d.h"
+#include "linux_display.h"
 #include "linux_gamepad.h"
 #include "linux_guest_ui.h"
 #include "linux_host.h"
@@ -26,23 +28,26 @@
 #include "linux_mouse.h"
 #include "linux_overrides.h"
 #include "linux_panel.h"
+#include "linux_prompts.h"
 #include "linux_resource.h"
-#include "linux_card.h"
 #include "linux_frontend.h"
+#include "linux_settings.h"
 #include "linux_text.h"
+#include "linux_ui_canvas.h"
 #include "jpt_l10n.h"
 #include "linux_user32.h"
 #include "minimap.h"
-#include "overlay_text.h"
 #include "tutorial_prompts.h"
+#include "linux_game_text.h"
+#include "video_hd_platform.h"
 
 #define RT_STRING 6u
 #define STRING_BLOCK 16u
 #define DATA_DIR_MAX 512
 
 static char s_game_dir[DATA_DIR_MAX], s_settings_file[DATA_DIR_MAX];
-static int s_started;
-static recomp_func_t s_cinput_lifted, s_blt_lifted;
+static int s_started, s_lifted_kernels;
+static recomp_func_t s_cinput_lifted;
 
 int guest_ui_probe(guest_ui_view_t* out) { return lx_guest_ui_probe(out); }
 
@@ -143,20 +148,23 @@ void host_post_mouse(int kind) {
     lx_user32_post(window, messages[kind], kind == HOST_MOUSE_UP ? 0u : 1u, ((uint32_t)(y & 0xFFFF) << 16) | (uint32_t)(x & 0xFFFF));
 }
 
-void tutorial_prompts_overlay_state(int* card, int* game_text) {
-    overlay_text_state(card, game_text);
-    if (card) *card = lx_card_shown();
-}
-
-int tutorial_prompts_card_shown(void) { return lx_card_shown(); }
-
-void tutorial_prompts_show_card(void) { lx_card_show(); }
-
-void tutorial_prompts_hide_card(void) { lx_card_hide(); }
-
-int tutorial_prompts_hint(void) { return lx_card_hint(); }
-
 static int loc_text_active(void) { return g_cur_func == GVA(0x0040C780); }
+
+void lx_features_lifted_kernels(int on) { s_lifted_kernels = on; }
+
+static const lx_lift_call_t (*s_lift_calls)[JPT_GSUB_COUNT];
+
+void lx_features_lift_calls(const lx_lift_call_t (*by_lift)[JPT_GSUB_COUNT]) { s_lift_calls = by_lift; }
+
+static int bind_lift_calls(void) {
+    const lx_lift_call_t* row;
+    if (!s_lift_calls || jpt_active_lift() == JPT_LIFT_NONE) return 0;
+    row = s_lift_calls[jpt_active_lift()];
+    for (int i = 0; i < JPT_GSUB_COUNT; i++)
+        if (!row[i]) return 0;
+    memcpy(jpt_gsub, row, sizeof jpt_gsub);
+    return 1;
+}
 
 int lx_features_start(const jpt_config_t* cfg, const char* game_dir, const char* version, const char* settings_file, const char* cache_dir) {
     char error[256];
@@ -165,6 +173,11 @@ int lx_features_start(const jpt_config_t* cfg, const char* game_dir, const char*
     snprintf(s_settings_file, sizeof s_settings_file, "%s", settings_file ? settings_file : "");
     if (!v || !jpt_profile_activate(v, error, sizeof error)) {
         lx_log("host", "no profile for %s: %s", version ? version : "en-116", v ? error : "unknown version");
+        return 0;
+    }
+    if (!bind_lift_calls() && !s_lifted_kernels) {
+        lx_log("host", "%s: the host kernels have no lifted functions to call (GSUB table not bound)", v->id);
+        jpt_profile_reset();
         return 0;
     }
     if (!guest_overrides_enable()) {
@@ -183,16 +196,28 @@ int lx_features_start(const jpt_config_t* cfg, const char* game_dir, const char*
     minimap_configure(cfg->minimap);
     cp_configure(cfg->compass, cfg->waypoints);
     guest_features_install();
-    widescreen_install_camera(cfg->aspect);
+    {
+        const int wide = widescreen_install_modes() && widescreen_install_camera(cfg->aspect);
+        lx_display_configure(cfg, wide);
+        terrain_quality_set_render_height(lx_display_hardware_mode().height);
+    }
     terrain_quality_install();
+    engine_limits_install(lx_d3d_hardware());
     engine_heaps_install();
+    if (!s_lifted_kernels) guest_kernels_install();
     lx_d3d_guest_install(cfg);
-    skip_intro_install();
+    video_hd_install();
+    menu_audio_install();
     l10n_install();
+    lx_game_text_install();
+    lx_prompts_install();
     lx_frontend_install();
+    lx_ui_canvas_install();
     debug_menu_set_hooks(lx_mouse_update, lx_panel_hits);
     lx_features_install_cinput();
     lx_gdi_set_text_boost(loc_text_active);
+    lx_gdi_set_text_layer(lx_game_text_drawing);
+    engine_limits_log(lx_d3d_hardware(), engine_filter_label(cfg->texture_filter), cfg->msaa, cfg->vsync);
     s_started = 1;
     return 1;
 }
@@ -200,14 +225,17 @@ int lx_features_start(const jpt_config_t* cfg, const char* game_dir, const char*
 void lx_features_stop(void) {
     if (!s_started) return;
     s_started = 0;
+    engine_limits_cache_summary();
     guest_features_stop();
     lx_d3d_guest_remove();
     lx_panel_release();
+    lx_ui_canvas_remove();
     lx_frontend_reset();
-    lx_card_reset();
+    lx_prompts_reset();
     jpt_l10n_set_display_codepage(0);
     lx_text_set_codepage(1252);
     lx_overrides_reset();
+    lx_display_reset();
     lx_host_reset();
     jpt_profile_reset();
 }
@@ -250,16 +278,7 @@ static void cinput_read(void) {
     g_eax = result;
 }
 
-/* RasterBlt(source, rect, destination, ...): the console's raster gets its backing just before it is copied. */
-static void raster_blt(void) {
-    if (!g_alias_entry) debug_menu_console_backing(MEM32(g_esp + 4));
-    s_blt_lifted();
-}
-
-int lx_features_install_cinput(void) {
-    guest_override_install(GVA(0x004128A0), raster_blt, &s_blt_lifted);
-    return guest_override_install(GVA(0x005F80B0), cinput_read, &s_cinput_lifted);
-}
+int lx_features_install_cinput(void) { return guest_override_install(GVA(0x005F80B0), cinput_read, &s_cinput_lifted); }
 
 int lx_features_pointer_move(int x, int y) { return s_started && debug_menu_visible() && debug_menu_pointer(0, x, y); }
 
@@ -267,6 +286,10 @@ int lx_features_pointer_button(unsigned button, int down, int x, int y) {
     if (!s_started || !debug_menu_visible()) return 0;
     if (button == 1 && down) debug_menu_pointer(1, x, y);
     return 1;
+}
+
+void lx_features_display_mode_changed(int fullscreen) {
+    if (s_started && s_settings_file[0]) lx_settings_save_display_mode(s_settings_file, fullscreen);
 }
 
 void lx_features_toggle_minimap(const char* source) {

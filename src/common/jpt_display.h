@@ -246,6 +246,25 @@ jpt_surface_source_t jpt_surface_shown(const jpt_surface_t* s, int frame_ready, 
 /* BLACK and presented frames only. */
 int jpt_surface_source_allowed(jpt_surface_source_t source);
 
+/* The render box a configuration names: the preset's, a custom size (preset < 0), or the monitor's for Native. */
+jpt_size_t jpt_display_box(int preset, int custom_w, int custom_h, int aspect, int monitor_w, int monitor_h);
+
+/* What a configuration draws with. gameplay is the size of the guest's own screen: the render box itself when
+ * native_gameplay is set (the Windows x86 Direct3D 11 path), else the aspect ratio's compatibility mode. target is the
+ * 3D render target for that screen; it is the box whenever the two share a shape, so the picture is never stretched. */
+typedef struct {
+    jpt_size_t box, gameplay, software, target;
+} jpt_display_plan_t;
+jpt_display_plan_t jpt_display_plan(jpt_size_t box, int aspect, int native_gameplay);
+
+/* The display modes the game's mode table and options list can hold: its options list has 20 entries, unchecked. */
+#define JPT_DISPLAY_MODE_LIMIT 20
+/* The sizes DirectDraw lists: the base sizes that fit the screen (0 = no limit) and are not a gameplay mode, then the
+ * gameplay modes (hardware first, the software one only when it differs). Returns the count. */
+int jpt_display_modes(jpt_size_t hardware, jpt_size_t software, int screen_w, int screen_h, jpt_size_t* out, int cap);
+/* 1 when SetDisplayMode accepts the size. */
+int jpt_display_mode_listed(jpt_size_t hardware, jpt_size_t software, int screen_w, int screen_h, int width, int height);
+
 #ifdef __cplusplus
 }
 #endif

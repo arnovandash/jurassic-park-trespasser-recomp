@@ -23,6 +23,7 @@ unsigned lx_ddraw_restore_count(void);
 /* What linux_d3d.c sees of the objects: slots, reference counts and faces. */
 #define LX_DDRAW_OBJECTS 8192
 #define LX_DDRAW_FACE_TEXTURE2 5 /* a surface's IDirect3DTexture2; faces 1 to 4 are its surface interfaces */
+#define LX_DDRAW_FACE_GAMMA 6    /* the front surface's IDirectDrawGammaControl */
 
 typedef struct {
     uint32_t width, height, caps, bytes; /* bytes per pixel */

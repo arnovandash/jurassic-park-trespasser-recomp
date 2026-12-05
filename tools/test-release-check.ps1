@@ -2,7 +2,7 @@
 .SYNOPSIS
   Headless test of tools\verify-release.ps1 on scratch folders in build\release-check-test: a fresh release passes, and
   user data, downloaded archives, game files and wrong PE metadata (subsystem, architecture, imports, a named PDB) are
-  each refused, and a release ZIP is checked as the updater asset.
+  each refused, and a release ZIP is checked as the updater asset, also under the 32-bit updater's name.
 #>
 $ErrorActionPreference = 'Stop'
 $Root = Split-Path $PSScriptRoot -Parent
@@ -20,14 +20,15 @@ function New-Release([string]$Name) {
     Set-Content -LiteralPath (Join-Path $dir 'assets\launcher\sponsor-heart.png') -Value 'png' -NoNewline
     New-Item -ItemType Directory -Force (Join-Path $dir 'licenses') | Out-Null
     Set-Content -LiteralPath (Join-Path $dir 'licenses\THIRD-PARTY-LICENSES.txt') -Value 'MIT' -NoNewline
-    foreach ($text in 'LICENSE.txt', 'LEGAL.txt') { Set-Content -LiteralPath (Join-Path $dir "licenses\$text") -Value 'notice' -NoNewline }
-    foreach ($dll in 'vcruntime140.dll', 'msvcp140.dll') { Set-Content -LiteralPath (Join-Path $dir $dll) -Value 'runtime' -NoNewline }
+    foreach ($text in 'LICENSE.txt', 'LEGAL.txt', 'FFmpeg-LGPL-2.1.txt', 'FFMPEG-SOURCE.txt') { Set-Content -LiteralPath (Join-Path $dir "licenses\$text") -Value 'notice' -NoNewline }
+    foreach ($dll in 'vcruntime140.dll', 'vcruntime140_1.dll', 'msvcp140.dll', 'msvcp140_2.dll') { Set-Content -LiteralPath (Join-Path $dir $dll) -Value 'runtime' -NoNewline }
     return $dir
 }
 
 $Release = Get-Content -LiteralPath (Join-Path $Root 'config\release.json') -Raw | ConvertFrom-Json
 $null = (Get-Content -LiteralPath (Join-Path $Root 'CMakeLists.txt') -Raw) -match '(?m)^project\(trespasser_recomp VERSION ([0-9]+\.[0-9]+\.[0-9]+)'
 $AssetName = "$($Release.asset_prefix)-v$($Matches[1])-$($Release.windows_suffix)"
+$BridgeName = "$($Release.asset_prefix)-v$($Matches[1])-$($Release.windows_bridge_suffix)"
 
 # A release ZIP as the updater downloads it: <asset>/<files>, with its .sha256. $Mutate changes the staged folder first.
 function New-ReleaseZip([string]$Name, [scriptblock]$Mutate = {}, [string]$ZipName = "$AssetName.zip", [string]$RootName = $AssetName, [string]$Checksum = 'good') {
@@ -58,6 +59,17 @@ function Expect-Zip([string]$Name, [bool]$Clean, [string]$Zip) {
         $script:failures++
         Write-Host "FAIL zip $Name (expected $(if ($Clean) { 'clean' } else { 'refused' }))" -ForegroundColor Red
     }
+}
+
+# The release ZIP copied under the name the 32-bit updater asks for; $Alter makes it something other than that copy.
+function New-BridgeZip([string]$Name, [scriptblock]$Alter = {}) {
+    $zip = New-ReleaseZip $Name
+    $bridge = Join-Path (Split-Path $zip) "$BridgeName.zip"
+    Copy-Item -LiteralPath $zip -Destination $bridge
+    & $Alter $zip $bridge
+    $hash = (Get-FileHash -Algorithm SHA256 -LiteralPath $bridge).Hash.ToLowerInvariant()
+    [IO.File]::WriteAllText("$bridge.sha256", "$hash  $BridgeName.zip`n")
+    return $bridge
 }
 
 function Add-Item([string]$Dir, [string]$Relative, [string]$Text = 'x') {
@@ -208,6 +220,17 @@ try {
     Expect-Problem 'program without the Windows subsystem' 'not a Windows-subsystem program' { param($d)
         Remove-Item -LiteralPath (Join-Path $d 'trespasser_recomp.exe') -Force
         New-PeImage -Path (Join-Path $d 'trespasser_recomp.exe') -Subsystem 3 }
+    Expect-Problem '32-bit program' 'is not the 64-bit program' { param($d)
+        Remove-Item -LiteralPath (Join-Path $d 'trespasser_recomp.exe') -Force
+        New-PeImage -Path (Join-Path $d 'trespasser_recomp.exe') }
+    Expect-Problem 'program without high entropy ASLR' 'lacks the x64 PE mitigations' { param($d)
+        Remove-Item -LiteralPath (Join-Path $d 'trespasser_recomp.exe') -Force
+        New-PeImage -Path (Join-Path $d 'trespasser_recomp.exe') -Machine 0x8664 }
+    Expect-Problem '32-bit runtime library' 'is not a 64-bit library' { param($d)
+        Remove-Item -LiteralPath (Join-Path $d 'msvcp140.dll') -Force
+        New-PeImage -Path (Join-Path $d 'msvcp140.dll') }
+    Expect 'missing second runtime library' $false { param($d) Remove-Item -LiteralPath (Join-Path $d 'vcruntime140_1.dll') }
+    Expect 'missing FFmpeg source offer' $false { param($d) Remove-Item -LiteralPath (Join-Path $d 'licenses\FFMPEG-SOURCE.txt') }
     Expect-Problem 'helper without the Windows subsystem' 'not a Windows-subsystem program' { param($d)
         Remove-Item -LiteralPath (Join-Path $d 'trg-updater.exe') -Force
         New-PeImage -Path (Join-Path $d 'trg-updater.exe') -Subsystem 3 }
@@ -231,7 +254,7 @@ try {
 
     Add-Type -AssemblyName System.IO.Compression, System.IO.Compression.FileSystem
     Expect-Zip 'clean' $true (New-ReleaseZip 'clean')
-    Expect-Zip 'wrong name' $false (New-ReleaseZip 'name' {} 'Other-v0.0.1-windows-x86.zip')
+    Expect-Zip 'wrong name' $false (New-ReleaseZip 'name' {} 'Other-v0.0.1-windows-x64.zip')
     Expect-Zip 'wrong version in the name' $false (New-ReleaseZip 'version' {} (($AssetName -replace '-v[0-9.]+-', '-v9.9.9-') + '.zip'))
     Expect-Zip 'no checksum file' $false (New-ReleaseZip 'nosha' {} "$AssetName.zip" $AssetName 'none')
     Expect-Zip 'wrong checksum' $false (New-ReleaseZip 'badsha' {} "$AssetName.zip" $AssetName 'wrong')
@@ -239,6 +262,10 @@ try {
     Expect-Zip 'another root folder' $false (New-ReleaseZip 'root' {} "$AssetName.zip" 'something')
     Expect-Zip 'user_data inside' $false (New-ReleaseZip 'userdata' { param($d) Add-Item $d 'user_data\saves\SAVEGAME.001' })
     Expect-Zip 'game folder inside' $false (New-ReleaseZip 'game' { param($d) Add-Item $d 'game\data\be.scn' })
+    Expect-Zip 'upgrade copy for the 32-bit updater' $true (New-BridgeZip 'bridge')
+    Expect-Zip 'upgrade ZIP alone' $false (New-BridgeZip 'bridgealone' { param($zip, $bridge) Remove-Item -LiteralPath $zip })
+    Expect-Zip 'upgrade ZIP that differs' $false (New-BridgeZip 'bridgediffers' { param($zip, $bridge)
+        [IO.File]::AppendAllText($zip, 'x') })
     Expect-Zip 'missing updater helper' $false (New-ReleaseZip 'nohelper' { param($d) Remove-Item -LiteralPath (Join-Path $d 'trg-updater.exe') })
 } finally {
     Remove-Item -LiteralPath $Scratch -Recurse -Force -ErrorAction SilentlyContinue

@@ -92,6 +92,14 @@ int jpt_launcher_renderer_valid(const char* value, int is_windows) {
     return !strcmp(value, "auto") || !strcmp(value, "software") || (is_windows && !strcmp(value, "direct3d11"));
 }
 
+const char* jpt_renderer_session_label(const jpt_renderer_decision_t* decision, char* out, size_t cap) {
+    if (!out || !cap) return "";
+    if (!decision) snprintf(out, cap, "unknown");
+    else if (decision->requested == decision->chosen) snprintf(out, cap, "%s", jpt_renderer_key(decision->chosen));
+    else snprintf(out, cap, "%s (requested %s)", jpt_renderer_key(decision->chosen), jpt_renderer_key(decision->requested));
+    return out;
+}
+
 void jpt_renderer_resolve_policy(jpt_renderer_t requested, int is_windows, int d3d11_available, int vulkan_available,
                                  const char* vulkan_unavailable_reason, jpt_renderer_decision_t* out) {
     const char* vk_why = (vulkan_unavailable_reason && vulkan_unavailable_reason[0]) ? vulkan_unavailable_reason

@@ -14,6 +14,8 @@ static lx_event_t s_queue[VIRTUAL_QUEUE];
 static int s_head, s_count;
 static uint8_t* s_last_pixels;
 static size_t s_last_cap;
+static uint8_t* s_last_overlay;
+static size_t s_overlay_cap;
 
 void lx_window_set_backend(lx_window_backend_t* b) { s_backend = b; }
 lx_window_backend_t* lx_window_backend(void) { return s_backend ? s_backend : lx_virtual_backend(); }
@@ -78,9 +80,27 @@ static int v_pointer_position(lx_window_backend_t* b, int* x, int* y) {
     return 1;
 }
 
+static void keep_overlay(const uint8_t* overlay, int w, int h) {
+    const size_t need = overlay && w > 0 && h > 0 ? (size_t)w * (size_t)h * 4u : 0;
+    s_state.frame_overlay = need != 0;
+    s_state.overlay_w = need ? w : 0;
+    s_state.overlay_h = need ? h : 0;
+    if (!need) return;
+    if (s_overlay_cap < need) {
+        uint8_t* p = (uint8_t*)realloc(s_last_overlay, need);
+        if (!p) {
+            s_state.frame_overlay = 0;
+            return;
+        }
+        s_last_overlay = p, s_overlay_cap = need;
+    }
+    memcpy(s_last_overlay, overlay, need);
+}
+
 static void v_present(lx_window_backend_t* b, const lx_frame_t* f) {
     uint32_t sum = 2166136261u;
     (void)b;
+    keep_overlay(f->overlay, f->overlay_w, f->overlay_h);
     for (int y = 0; y < f->height; y++) {
         const uint8_t* row = (const uint8_t*)f->pixels + (size_t)y * (size_t)f->pitch;
         size_t n = (size_t)f->width * (f->format == LX_PF_RGB565 ? 2u : 4u);
@@ -98,6 +118,7 @@ static void v_present(lx_window_backend_t* b, const lx_frame_t* f) {
     s_state.presents++;
     s_state.last = *f;
     s_state.last.pixels = NULL;
+    s_state.last.overlay = NULL;
     s_state.last_checksum = sum;
 }
 
@@ -128,20 +149,32 @@ static int v_relative_mouse(lx_window_backend_t* b) {
 
 static void v_destroy(lx_window_backend_t* b) { (void)b; }
 
-static void v_toggle_fullscreen(lx_window_backend_t* b) {
+static int v_toggle_fullscreen(lx_window_backend_t* b) {
     (void)b;
-    s_state.fullscreen_toggles++;
+    return (int)(++s_state.fullscreen_toggles & 1u);
 }
 
 static void v_present_scene(lx_window_backend_t* b, const lx_scene_frame_t* f) {
     (void)b;
     s_state.scene_presents++;
     s_state.scene_overlay = f->overlay != NULL;
+    keep_overlay(f->overlay, f->overlay_w, f->overlay_h);
+}
+
+static lx_view_t v_view(lx_window_backend_t* b, int w, int h, int scene) {
+    (void)b;
+    (void)scene;
+    return lx_present_view(s_state.width, s_state.height, w, h, 0);
+}
+
+static float v_display_scale(lx_window_backend_t* b) {
+    (void)b;
+    return s_state.display_scale > 0.0f ? s_state.display_scale : 1.0f;
 }
 
 static lx_window_backend_t s_virtual = { "virtual", v_open, v_close, v_set_title, v_set_client_size, v_client_size, v_set_visible,
                                          v_next_event, v_present, v_set_cursor_visible, v_set_mouse_grab, v_set_relative_mouse, v_destroy, v_toggle_fullscreen, v_present_scene,
-                                         v_pointer_position, v_relative_mouse };
+                                         v_pointer_position, v_relative_mouse, NULL, v_view, v_display_scale };
 
 lx_window_backend_t* lx_virtual_backend(void) { return &s_virtual; }
 const lx_virtual_state_t* lx_virtual_state(void) { return &s_state; }
@@ -174,6 +207,12 @@ void lx_virtual_reset(void) {
 }
 
 void lx_virtual_set_refuse_relative(int refuse) { s_state.refuse_relative = refuse != 0; }
+void lx_virtual_set_display_scale(float scale) { s_state.display_scale = scale; }
+
+const uint8_t* lx_virtual_overlay(int* w, int* h) {
+    *w = s_state.overlay_w, *h = s_state.overlay_h;
+    return s_state.frame_overlay ? s_last_overlay : NULL;
+}
 
 void lx_virtual_queue_event(const lx_event_t* ev) {
     if (s_count == VIRTUAL_QUEUE) return;

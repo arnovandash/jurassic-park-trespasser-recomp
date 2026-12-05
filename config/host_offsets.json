@@ -3518,7 +3518,7 @@
    }
   },
   {
-   "file": "src/host/game_text.c",
+   "file": "src/host/game_text_platform.h",
    "name": "FONT_TALLEST",
    "value": "0xC",
    "struct": "CFont",
@@ -3532,7 +3532,7 @@
    }
   },
   {
-   "file": "src/host/game_text.c",
+   "file": "src/host/game_text_platform.h",
    "name": "FONT_WIDTHS",
    "value": "0x90",
    "struct": "CFont",
@@ -3548,7 +3548,7 @@
    }
   },
   {
-   "file": "src/host/game_text.c",
+   "file": "src/host/game_text_platform.h",
    "name": "FONT_WIDTH_BASE",
    "value": "0x10",
    "struct": "CFont",
@@ -3564,7 +3564,7 @@
    }
   },
   {
-   "file": "src/host/game_text.c",
+   "file": "src/host/game_text_platform.h",
    "name": "FONT_FIRST_CHAR",
    "value": "0x20",
    "struct": "CFont",
@@ -3580,7 +3580,7 @@
    }
   },
   {
-   "file": "src/host/game_text.c",
+   "file": "src/host/game_text_platform.h",
    "name": "FONT_END_CHAR",
    "value": "0xFF",
    "struct": "CFont",
@@ -6247,6 +6247,34 @@
    "ptbr-117": {
     "status": "unmoved",
     "evidence": "BioTag: the array's stride 0x100 is built by the same address arithmetic (84 accesses in 1.0.116, 78 here)"
+   }
+  },
+  {
+   "file": "src/host/planar_gradient.c",
+   "name": "SCREEN_RENDER_RASTER",
+   "value": "0x4",
+   "struct": "CScreenRenderDWI",
+   "es-117": {
+    "status": "unmoved",
+    "evidence": "CScreenRenderDWI+CScreenRender: 31 functions, 0 without a counterpart; +0x4 used by 14 identical functions"
+   },
+   "ptbr-117": {
+    "status": "unmoved",
+    "evidence": "CScreenRenderDWI+CScreenRender: 31 functions, 0 without a counterpart; +0x4 used by 14 identical functions"
+   }
+  },
+  {
+   "file": "src/host/planar_gradient.c",
+   "name": "RASTER_HEIGHT",
+   "value": "0xC",
+   "struct": "CRaster",
+   "es-117": {
+    "status": "unmoved",
+    "evidence": "CRaster+CRasterBase+CRefObj: 93 functions, 1 without a counterpart; +0xc used by 26 identical functions"
+   },
+   "ptbr-117": {
+    "status": "unmoved",
+    "evidence": "CRaster+CRasterBase+CRefObj: 93 functions, 0 without a counterpart; +0xc used by 27 identical functions"
    }
   },
   {
@@ -8920,10 +8948,10 @@
    "value": "0x4",
    "literal": true,
    "lines": [
-    385,
-    390,
-    395,
-    408
+    384,
+    389,
+    394,
+    407
    ],
    "es-117": {
     "status": "unmoved",
@@ -8942,8 +8970,8 @@
    "value": "0x8",
    "literal": true,
    "lines": [
-    391,
-    413
+    390,
+    412
    ],
    "es-117": {
     "status": "unmoved",
@@ -8962,9 +8990,9 @@
    "value": "0xC",
    "literal": true,
    "lines": [
-    392,
-    414,
-    479
+    391,
+    413,
+    478
    ],
    "struct": "RasterVertex",
    "es-117": {
@@ -8982,9 +9010,9 @@
    "value": "0x10",
    "literal": true,
    "lines": [
-    393,
-    409,
-    480
+    392,
+    408,
+    479
    ],
    "struct": "RasterVertex",
    "es-117": {
@@ -9002,7 +9030,7 @@
    "value": "0x14",
    "literal": true,
    "lines": [
-    410
+    409
    ],
    "es-117": {
     "status": "unmoved",
@@ -9021,7 +9049,7 @@
    "value": "0x18",
    "literal": true,
    "lines": [
-    411
+    410
    ],
    "es-117": {
     "status": "unmoved",
@@ -9079,10 +9107,10 @@
    "value": "0x8",
    "literal": true,
    "lines": [
+    157,
     158,
-    159,
-    233,
-    247
+    232,
+    246
    ],
    "es-117": {
     "status": "unmoved",
@@ -9101,8 +9129,8 @@
    "value": "0xC",
    "literal": true,
    "lines": [
-    234,
-    252
+    233,
+    251
    ],
    "es-117": {
     "status": "unmoved",
@@ -9121,8 +9149,8 @@
    "value": "0x10",
    "literal": true,
    "lines": [
-    235,
-    248
+    234,
+    247
    ],
    "es-117": {
     "status": "unmoved",
@@ -9141,7 +9169,7 @@
    "value": "0x4",
    "literal": true,
    "lines": [
-    123
+    119
    ],
    "es-117": {
     "status": "unmoved",
@@ -10065,8 +10093,8 @@
    "value": "0x4",
    "literal": true,
    "lines": [
-    204,
-    487
+    198,
+    471
    ],
    "struct": "TextLayout",
    "es-117": {
@@ -10084,7 +10112,7 @@
    "value": "0x4",
    "literal": true,
    "lines": [
-    201
+    186
    ],
    "es-117": {
     "status": "unmoved",
@@ -10103,7 +10131,7 @@
    "value": "0x8",
    "literal": true,
    "lines": [
-    202
+    187
    ],
    "es-117": {
     "status": "unmoved",
@@ -10122,7 +10150,7 @@
    "value": "0xC",
    "literal": true,
    "lines": [
-    202
+    187
    ],
    "es-117": {
     "status": "unmoved",
@@ -10141,7 +10169,7 @@
    "value": "0x10",
    "literal": true,
    "lines": [
-    222
+    207
    ],
    "es-117": {
     "status": "unmoved",

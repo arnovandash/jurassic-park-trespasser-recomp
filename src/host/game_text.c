@@ -2,16 +2,16 @@
  * The gameplay text overlay (hints, subtitles, tutorial prompts): font class 0x0050E750 (HFONT +0, tallest glyph +0xC, advance widths of
  * 0x20..0xFE from +0x90), drawn through GetDC by 0x0050EAF0 and 0x0050E830.
  */
-#include "guest_va.h"
-#include "host.h"
+#include "game_text_platform.h"
 
 #include <string.h>
 
 #include "jpt_display.h"
 #include "jpt_l10n.h"
-#include "loc_text.h"
 #include "text_layout.h"
-#include "tutorial_prompts.h"
+#ifdef JPT_NATIVE32
+#include "loc_text.h"
+#endif
 
 #define FONT_CTOR_VA GVA(0x0050E750)
 #define TEXT_DRAW_VA GVA(0x0050EAF0)
@@ -22,20 +22,16 @@
 #define RASTER_HEIGHT 0x0Cu
 #define RASTER_LEFT 0x88u
 #define RASTER_TOP 0x8Cu
-#define TEXT_SCAN_MAX 0x10000u
-#define FONT_HFONT 0x00u
-#define FONT_TALLEST 0x0Cu
-#define FONT_WIDTHS 0x90u
-#define FONT_WIDTH_BASE 0x10u
-#define FONT_FIRST_CHAR 0x20
-#define FONT_END_CHAR 0xFF
 /* CGameWnd's LOC cheat prints Location and Facing in the screen DC's own font, from this function. */
 #define LOC_TEXT_VA GVA(0x0040C780)
 /* Both draws call TextOutA through this import slot. */
 #define TEXTOUT_IAT GVA(0x0064506C)
 
 static recomp_func_t s_ctor_lifted, s_draw_lifted, s_draw_line_lifted, s_layout_lifted;
-static int s_drawing, s_logged, s_font_hooked, s_boxes_known = -1, s_layouts_logged;
+static int s_drawing, s_logged, s_font_hooked, s_layouts_logged;
+
+#ifdef JPT_NATIVE32
+static int s_boxes_known = -1;
 static struct {
     HFONT font;
     uint32_t width;
@@ -43,7 +39,7 @@ static struct {
 
 /* Aliased glyphs make the draw a pure write (see GETDC_CALLER_TEXT_OVERLAY); the widths are measured again because
  * the game lays out with them. */
-static void make_aliased(uint32_t font) {
+static void gt_host_make_aliased(uint32_t font) {
     HFONT old = (HFONT)(uintptr_t)MEM32(font + FONT_HFONT), aliased;
     LOGFONTA lf;
     HDC dc;
@@ -69,10 +65,10 @@ static void make_aliased(uint32_t font) {
     DeleteObject(old);
 }
 
-/* The width table stops at 0xFE, but 0xFF is a letter in both code pages (y diaeresis, Cyrillic ya). */
-static uint32_t last_glyph_width(HFONT font) {
+static uint32_t gt_host_char_width(uint32_t hfont, unsigned char c) {
+    HFONT font = (HFONT)(uintptr_t)hfont;
     static int next;
-    char ch = (char)0xFF;
+    char ch = (char)c;
     SIZE size = { 0, 0 };
     HDC dc;
     HGDIOBJ previous;
@@ -88,27 +84,28 @@ static uint32_t last_glyph_width(HFONT font) {
     next = (next + 1) % 4;
     return (uint32_t)size.cx;
 }
+#endif
 
+/* The width table stops at 0xFE, but 0xFF is a letter in both code pages (y diaeresis, Cyrillic ya). */
 static uint32_t glyph_width(void* ctx, unsigned char c) {
-    uint32_t font = (uint32_t)(uintptr_t)ctx;
+    uint32_t font = *(const uint32_t*)ctx;
     if (c >= FONT_FIRST_CHAR && c < FONT_END_CHAR) return MEM32(font + FONT_WIDTHS + (uint32_t)(c - FONT_FIRST_CHAR) * 4);
-    if (c == 0xFF) return last_glyph_width((HFONT)(uintptr_t)MEM32(font + FONT_HFONT));
+    if (c == 0xFF) return gt_host_char_width(MEM32(font + FONT_HFONT), c);
     return MEM32(font + FONT_WIDTH_BASE + (uint32_t)c * 4);
-}
-
-static int has_high_bytes(const unsigned char* s) {
-    for (uint32_t i = 0; i < TEXT_SCAN_MAX && s[i]; i++)
-        if (s[i] >= 0x80) return 1;
-    return 0;
 }
 
 /* thiscall (font in ecx): text, blob, flags; returns the blob's end. */
 static void text_layout(void) {
-    uint32_t font = g_ecx, text = GUEST_ARG(0), out = GUEST_ARG(1), flags = GUEST_ARG(2), raster;
+    uint32_t font = g_ecx, text = GUEST_ARG(0), out = GUEST_ARG(1), flags = GUEST_ARG(2), raster, length;
     tl_view_t view;
-    size_t size;
-    if (g_alias_entry || !text || !out || !has_high_bytes((const unsigned char*)ADDR(text)) ||
-        !(raster = MEM32(RASTER_PTR))) {
+    size_t cap, size;
+    uint8_t* blob;
+    if (g_alias_entry || !text || !out || !(length = gt_host_high_text(text)) || !(raster = MEM32(RASTER_PTR))) {
+        s_layout_lifted();
+        return;
+    }
+    cap = 8 + ((size_t)length + 1) * (TL_RECORD + 2);
+    if (!(blob = gt_host_text_blob(out, cap))) {
         s_layout_lifted();
         return;
     }
@@ -117,8 +114,7 @@ static void text_layout(void) {
     view.left = (int32_t)MEM32(raster + RASTER_LEFT);
     view.top = (int32_t)MEM32(raster + RASTER_TOP);
     view.line_height = (int32_t)MEM32(font + FONT_TALLEST);
-    size = tl_layout((const char*)ADDR(text), flags & 0xFFu, &view, glyph_width, (void*)(uintptr_t)font,
-                     (uint8_t*)ADDR(out), 8 + (strlen((const char*)ADDR(text)) + 1) * (TL_RECORD + 2));
+    size = tl_layout((const char*)ADDR(text), flags & 0xFFu, &view, glyph_width, &font, blob, cap);
     if (s_layouts_logged++ < 4)
         host_log("text", "laid out translated text with unsigned glyph widths (%u lines)", MEM32(out + 4));
     g_eax = out + (uint32_t)size;
@@ -132,11 +128,11 @@ static void font_ctor(void) {
         s_ctor_lifted();
         return;
     }
-    window_host_display_size(&screen_w, &screen_h);
+    gt_host_screen_size(&screen_w, &screen_h);
     scaled = jpt_ui_text_height(height, screen_h);
     MEM32(slot) = (uint32_t)scaled;
     s_ctor_lifted();
-    make_aliased(font);
+    gt_host_make_aliased(font);
     if (s_logged++ < 4)
         host_log("text", "gameplay text font %d px on a %dx%d screen (the game asked for %d px), aliased", scaled,
                  screen_w, screen_h, height);
@@ -156,6 +152,7 @@ static void text_draw_line(void) {
 
 int game_text_drawing(void) { return s_font_hooked && s_drawing > 0; }
 
+#ifdef JPT_NATIVE32
 int game_text_boxes_known(void) {
     if (s_boxes_known < 0) s_boxes_known = recomp_lookup_import(MEM32(TEXTOUT_IAT)) == shim_TextOutA;
     return s_boxes_known;
@@ -199,7 +196,7 @@ void shim_TextOutA(void) {
         GUEST_RETURN_STDCALL(5);
         return;
     }
-    if (s_drawing > 0 && count > 0 && tutorial_prompts_textout(dc, x, y, text, count)) {
+    if (s_drawing > 0 && count > 0 && tutorial_prompts_textout(dc, x, y, GUEST_ARG(3), count)) {
         g_eax = TRUE;
         GUEST_RETURN_STDCALL(5);
         return;
@@ -208,6 +205,7 @@ void shim_TextOutA(void) {
     g_eax = (uint32_t)TextOutA(dc, x, y, text, count);
     GUEST_RETURN_STDCALL(5);
 }
+#endif
 
 void game_text_install(void) {
     if (jpt_l10n_display_codepage() && !guest_override_install(TEXT_LAYOUT_VA, text_layout, &s_layout_lifted))

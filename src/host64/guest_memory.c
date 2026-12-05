@@ -200,7 +200,7 @@ void* gm_ptr_checked(uint32_t va, uint32_t len, int writable) {
 
 int gm_contains(const void* p, size_t len) {
     uintptr_t a = (uintptr_t)p, b = (uintptr_t)s_base;
-    return s_base && a >= b && (uint64_t)(a - b) + len <= GM_SPAN;
+    return s_base && a >= b && (uint64_t)(a - b) <= GM_SPAN && len <= GM_SPAN - (uint64_t)(a - b);
 }
 
 uint32_t gm_va(const void* p) {

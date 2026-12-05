@@ -392,7 +392,7 @@ static void test_level_select_numbers(void) {
 }
 
 int main(void) {
-    setvbuf(stdout, NULL, _IOLBF, 0);
+    setvbuf(stdout, NULL, _IONBF, 0);
     test_level_select_numbers();
     test_console_bar();
     test_console_backing();

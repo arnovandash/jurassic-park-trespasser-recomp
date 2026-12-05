@@ -98,6 +98,7 @@ static void test_conversion(void) {
     CHECK(gm_commit(va + 0x1000, 0x1000, GM_PROT_RW));
     CHECK(p[0x1000] == 0);
     CHECK(gm_contains(p, 16));
+    CHECK(!gm_contains(p, SIZE_MAX));
     CHECK(!gm_contains(&local, 1));
 }
 
@@ -215,6 +216,17 @@ static void test_marshalling(void) {
     CHECK(gp_copy_out(slot + 16, "guest", 6) && !strcmp(gp_string(slot + 16, 16), "guest"));
     CHECK(gp_string(slot + 16, 5) == NULL);
     CHECK(gp_string(0x7FFF0000u, 16) == NULL);
+    {
+        uint32_t last = gm_alloc_pages(0xFFFF0000u, 0x10000u, "string boundary");
+        CHECK(last == 0xFFFF0000u);
+        if (last) {
+            *(char*)gm_ptr(0xFFFFFFFFu, 1) = 'x';
+            CHECK(gp_string(0xFFFFFFFFu, 2) == NULL);
+            *(char*)gm_ptr(0xFFFFFFFFu, 1) = 0;
+            CHECK(gp_string(0xFFFFFFFFu, 2) != NULL);
+            CHECK(gm_release(last));
+        }
+    }
 
     /* A host pointer planted in guest memory is found by the qword scan. */
     CHECK(gm_scan_qwords(slot, 64, mod_lo, mod_hi, hits, 4) == 0);

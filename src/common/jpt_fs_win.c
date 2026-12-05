@@ -26,7 +26,13 @@ int jpt_fs_replace(const char* from, const char* to) {
     return MoveFileExA(from, to, MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH) != 0;
 }
 
-int jpt_fs_remove(const char* path) { return DeleteFileA(path) != 0; }
+/* A link to a folder is removed itself, as unlink removes a POSIX link; its target is never touched. */
+int jpt_fs_remove(const char* path) {
+    DWORD attributes = GetFileAttributesA(path);
+    if (attributes != INVALID_FILE_ATTRIBUTES && (attributes & FILE_ATTRIBUTE_DIRECTORY) && (attributes & FILE_ATTRIBUTE_REPARSE_POINT))
+        return RemoveDirectoryA(path) != 0;
+    return DeleteFileA(path) != 0;
+}
 int jpt_fs_remove_dir(const char* path) { return RemoveDirectoryA(path) != 0; }
 int jpt_fs_copy_new(const char* src, const char* dst) { return CopyFileA(src, dst, TRUE) != 0; }
 

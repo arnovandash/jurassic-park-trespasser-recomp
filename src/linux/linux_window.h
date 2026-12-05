@@ -14,6 +14,9 @@ typedef struct {
     int width, height, pitch;
     lx_pixel_format_t format;
     unsigned generation; /* the guest screen this frame belongs to (jpt_presentation_commit) */
+    /* The host's overlays over the picture's view, premultiplied RGBA at the view's own size; NULL for none. */
+    const uint8_t* overlay;
+    int overlay_w, overlay_h;
 } lx_frame_t;
 
 /* The GPU's 3D scene, shown without a CPU picture, with the host's overlays over it (premultiplied RGBA, NULL for none). */
@@ -50,8 +53,13 @@ typedef struct {
     const char* title;
     int client_w, client_h;
     int resizable, fullscreen;
-    int monitor; /* 1-based, primary first (the Monitor setting); 0: where the window system puts it */
+    int monitor; /* 1-based, primary first (the Monitor setting); 0: the monitor under the pointer */
+    int auto_size; /* Window size Auto: the client is content, shown at the monitor's scale */
 } lx_window_desc_t;
+
+typedef struct {
+    int x, y, w, h;
+} lx_view_t;
 
 typedef struct lx_window_backend lx_window_backend_t;
 
@@ -71,13 +79,19 @@ struct lx_window_backend {
     /* Relative mouse mode: the pointer stays inside and hidden and motion arrives as deltas (gameplay's mouse look). */
     void (*set_relative_mouse)(lx_window_backend_t* b, int on);
     void (*destroy)(lx_window_backend_t* b);
-    /* F11, a key of the shared hotkey table: windowed and fullscreen swap. */
-    void (*toggle_fullscreen)(lx_window_backend_t* b);
+    /* F11, a key of the shared hotkey table: windowed and fullscreen swap. Returns whether the window is fullscreen afterwards. */
+    int (*toggle_fullscreen)(lx_window_backend_t* b);
     void (*present_scene)(lx_window_backend_t* b, const lx_scene_frame_t* frame);
     /* Where the pointer is, in client pixels; 0 when it is not over the window. */
     int (*pointer_position)(lx_window_backend_t* b, int* client_x, int* client_y);
     /* Effective relative mouse mode reported by the backend. */
     int (*relative_mouse)(lx_window_backend_t* b);
+    /* The monitor the setting names, in pixels, before any window exists. NULL: the shared enumeration. */
+    int (*monitor_size)(lx_window_backend_t* b, int setting, int* width, int* height);
+    /* Where a picture of w x h is shown in the client, in client pixels; scene: the GPU's 3D scene, which keeps its target's shape. */
+    lx_view_t (*view)(lx_window_backend_t* b, int w, int h, int scene);
+    /* The display's scale (1.0 at 96 DPI). */
+    float (*display_scale)(lx_window_backend_t* b);
 };
 
 /* The window the guest's windows use. A backend is installed before the guest runs; with none, the virtual one is. */
@@ -91,6 +105,8 @@ typedef struct {
     char title[128];
     unsigned presents, scene_presents;
     int scene_overlay; /* the last scene frame had one */
+    int frame_overlay, overlay_w, overlay_h; /* the last frame of either kind had one, of this size */
+    float display_scale; /* what display_scale() answers; 0: 1.0 */
     lx_frame_t last; /* the pixels pointer is cleared: only the geometry is kept */
     uint32_t last_checksum;
     unsigned events_returned;
@@ -103,14 +119,14 @@ lx_window_backend_t* lx_virtual_backend(void);
 const lx_virtual_state_t* lx_virtual_state(void);
 void lx_virtual_reset(void);
 void lx_virtual_set_refuse_relative(int refuse);
+void lx_virtual_set_display_scale(float scale);
+/* The overlay of the last frame presented, premultiplied RGBA; NULL when it had none. */
+const uint8_t* lx_virtual_overlay(int* w, int* h);
 /* Writes the last presented frame as a binary PPM (P6); 0 when there is none or the file cannot be written. */
 int lx_virtual_dump_ppm(const char* path);
 void lx_virtual_queue_event(const lx_event_t* ev);
 
 /* Where the guest's frame lands in a client area, and what a client pixel means in the guest: jpt_presentation over the frame. */
-typedef struct {
-    int x, y, w, h;
-} lx_view_t;
 lx_view_t lx_present_view(int client_w, int client_h, int guest_w, int guest_h, int stretch);
 int lx_present_to_guest(int client_w, int client_h, int guest_w, int guest_h, int stretch, int cx, int cy, int* gx, int* gy);
 

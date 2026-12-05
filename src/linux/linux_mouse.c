@@ -7,6 +7,7 @@
 #include "debug_menu.h"
 #include "linux_guest_ui.h"
 #include "linux_log.h"
+#include "jpt_display.h"
 #include "linux_screen.h"
 #include "linux_shutdown.h"
 #include "linux_user32.h"
@@ -67,6 +68,8 @@ void lx_mouse_set_focus(int focused) {
     lx_mouse_update();
 }
 
+int lx_mouse_focused(void) { return S.focused; }
+
 void lx_mouse_set_cursor_count(int count) {
     S.count = count;
     lx_mouse_update();
@@ -102,6 +105,7 @@ void lx_mouse_update(void) {
         return;
     }
     width = mode.width, height = mode.height;
+    if (lx_screen_canvas_active()) width = JPT_UI_CANVAS_W, height = JPT_UI_CANVAS_H;
     lx_screen_window_client(&client_w, &client_h);
     if (relative != S.relative || !S.applied) {
         b->set_relative_mouse(b, relative);

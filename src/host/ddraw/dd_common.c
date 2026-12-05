@@ -1,5 +1,6 @@
 #include "ddraw_compat.h"
-#include "host.h"
+#include "recomp_types.h"
+#include "render_host.h"
 
 #include <stdarg.h>
 #include <stdio.h>

@@ -29,7 +29,7 @@ param(
 )
 
 $root = Split-Path -Parent $PSScriptRoot
-if (-not $Exe) { $Exe = Join-Path $root 'build\cmake\msvc-x86\trespasser_recomp.exe' }
+if (-not $Exe) { $Exe = Join-Path $root 'build\cmake\clangcl-x64\bin\trespasser_recomp.exe' }
 if (-not (Test-Path -LiteralPath $Exe -PathType Leaf)) { Write-Host "FAILED: $Exe does not exist; build it with tools\build.ps1." -ForegroundColor Red; exit 1 }
 $source = (Resolve-Path -LiteralPath $Path -ErrorAction Stop).ProviderPath
 & py -3 -I (Join-Path $PSScriptRoot 'corpus_exclusions.py') --check-path $source

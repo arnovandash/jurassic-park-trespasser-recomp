@@ -49,6 +49,8 @@ struct UpdateConfig {
   std::filesystem::path restart_executable;
   std::vector<std::string> restart_arguments;
   std::vector<std::string> required_staged_files;
+  // A staged package must carry this file as an x86-64 program; empty accepts any.
+  std::string amd64_program;
   bool install_supported = false;
   std::string install_unsupported_reason;
   std::optional<std::filesystem::path> release_json_override;

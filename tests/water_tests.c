@@ -3,14 +3,20 @@
  * build copies out of src/recomp/gen (lifted_sub_*) and compiles with the generated code's options.
  * Each case runs both from the same guest state; everything the guest can observe afterwards must be
  * identical: memory, registers, flags, the x87 model, the backedge counter and every yield.
- * The guest addresses the code uses live in g_window, which the fixed image base puts there.
+ * On x86 the guest addresses the code uses live in g_window, which the fixed image base puts there; on a 64-bit host the
+ * window is mapped at RECOMP_MEM_BASE. --export FILE writes cases for tools/kernel_unicorn.py.
  */
+#ifdef _WIN32
 #include <windows.h>
+#else
+#include <sys/mman.h>
+#endif
 #include "test_profile.h"
 
 #include <math.h>
 #include <stdio.h>
 #include <string.h>
+#include <time.h>
 
 #include "bump_spans.h"
 #include "occlusion_kernel.h"
@@ -56,6 +62,16 @@ static void stub_ftol(void);
 #define FAKE_DRAW_PRIMITIVE 0x7E000070u
 #define FAKE_SET_STAGE_STATE 0x7E0000A0u
 #define FAKE_FTOL 0x7E000100u
+#ifdef RECOMP_ICALL_SITE_RANGE
+uint32_t g_recomp_site_lo, g_recomp_site_hi, g_recomp_fixed_lo, g_recomp_fixed_span;
+#endif
+
+#define G(va) ((void*)ADDR(va))
+#ifndef WATER_QUICK_DEFAULT
+#define WATER_QUICK_DEFAULT 0
+#endif
+static FILE* g_export;
+
 recomp_func_t recomp_lookup(uint32_t va) {
     switch (va) {
     case FAKE_SET_RENDER_STATE: return stub_set_render_state;
@@ -106,7 +122,32 @@ recomp_func_t recomp_lookup_import(uint32_t va) {
 /* The vertex fan, the calls' arguments and saved registers: below the stack pointer the function returns with. */
 #define DEAD_STACK (STACK_TOP - 0x8000u)
 
+#ifdef RECOMP_FLAT_MEMORY
 static uint8_t g_window[0x600000];
+
+static int map_window(void) {
+    uintptr_t lo = (uintptr_t)g_window, hi = lo + sizeof g_window;
+    if (lo <= P_MODE_TABLE && hi >= REGION_HI) return 1;
+    printf("guest window 0x%08X-0x%08X does not cover 0x%08X-0x%08X: link at /BASE:0x00400000 /FIXED\n", (unsigned)lo,
+           (unsigned)hi, REGION_LO, REGION_HI);
+    return 0;
+}
+#else
+#define WINDOW_LO 0x00500000u
+
+static int map_window(void) {
+    void* at = G(WINDOW_LO);
+#ifdef _WIN32
+    void* window = VirtualAlloc(at, REGION_HI - WINDOW_LO, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
+#else
+    void* window = mmap(at, REGION_HI - WINDOW_LO, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED, -1, 0);
+    if (window == MAP_FAILED) window = NULL;
+#endif
+    if (window == at) return 1;
+    printf("the guest window could not be mapped\n");
+    return 0;
+}
+#endif
 static uint8_t g_initial[REGION_HI - REGION_LO];
 static uint8_t g_after[REGION_HI - REGION_LO];
 
@@ -162,12 +203,12 @@ static float rnd_divisor(float lo, float hi, int extremes) {
     return rnd_float(lo, hi, extremes == NON_FINITE ? NON_FINITE : ORDINARY);
 }
 
-static void put32(uint32_t va, uint32_t v) { memcpy((void*)(uintptr_t)va, &v, 4); }
-static void putf(uint32_t va, float v) { memcpy((void*)(uintptr_t)va, &v, 4); }
+static void put32(uint32_t va, uint32_t v) { memcpy(G(va), &v, 4); }
+static void putf(uint32_t va, float v) { memcpy(G(va), &v, 4); }
 
 static uint32_t get32(uint32_t va) {
     uint32_t v;
-    memcpy(&v, (const void*)(uintptr_t)va, 4);
+    memcpy(&v, G(va), 4);
     return v;
 }
 
@@ -183,7 +224,12 @@ static void log32(uint32_t v) {
 static void log_call(uint32_t kind, int args) {
     log32(kind);
     log32(g_eax), log32(g_ecx), log32(g_edx), log32(g_ebx), log32(g_esp), log32(g_ebp), log32(g_esi), log32(g_edi);
-    log32(g_flag_k), log32(g_flag_a), log32(g_flag_b), log32(g_flag_cf), log32(g_cur_func);
+    if (g_export) {
+        log32(recomp_eflags(g_flag_k, g_flag_a, g_flag_b, g_flag_cf, 1) & 0x8C5u);
+        log32(0), log32(0), log32(0), log32(0);
+    } else {
+        log32(g_flag_k), log32(g_flag_a), log32(g_flag_b), log32(g_flag_cf), log32(g_cur_func);
+    }
     for (int i = 0; i < args; i++) log32(get32(g_esp + 4 + 4 * i));
 }
 
@@ -275,7 +321,7 @@ static void random_start(start_t* s, int hook) {
 }
 
 static void enter(const start_t* s) {
-    memcpy((void*)(uintptr_t)REGION_LO, g_initial, sizeof g_initial);
+    memcpy(G(REGION_LO), g_initial, sizeof g_initial);
     g_eax = s->regs[0], g_ecx = s->regs[1], g_edx = s->regs[2], g_ebx = s->regs[3];
     g_esp = s->regs[4], g_ebp = s->regs[5], g_esi = s->regs[6], g_edi = s->regs[7];
     g_flag_k = s->flags[0], g_flag_a = s->flags[1], g_flag_b = s->flags[2], g_flag_cf = s->flags[3];
@@ -337,7 +383,7 @@ static void run(recomp_func_t f, const start_t* s, machine_t* m, uint8_t* memory
     enter(s);
     f();
     leave(m);
-    if (memory) memcpy(memory, (void*)(uintptr_t)REGION_LO, REGION_HI - REGION_LO);
+    if (memory) memcpy(memory, G(REGION_LO), REGION_HI - REGION_LO);
 }
 
 /* NAN_PAYLOAD: the machines agree and every differing word is a NaN in both, only its payload or sign
@@ -389,19 +435,64 @@ static void report(const char* what, unsigned long n, const machine_t* a, const 
     printf("\n");
 }
 
+static void put_runs(const uint8_t* now, const uint8_t* before) {
+    size_t i = 0, size = REGION_HI - REGION_LO;
+    while (i < size) {
+        size_t start, end;
+        uint32_t head[2];
+        if (now[i] == before[i]) {
+            i++;
+            continue;
+        }
+        start = end = i;
+        while (i < size && i - end < 16) {
+            if (now[i] != before[i]) end = i;
+            i++;
+        }
+        head[0] = (uint32_t)start, head[1] = (uint32_t)(end - start + 1);
+        fwrite(head, 4, 2, g_export);
+        fwrite(now + start, 1, head[1], g_export);
+        i = end + 1;
+    }
+    {
+        const uint32_t done[2] = { 0, 0 };
+        fwrite(done, 4, 2, g_export);
+    }
+}
+
+/* One case for tools/kernel_unicorn.py: the start, and what the lifted code left (the kernel's was compared with it). */
+static void export_case(uint32_t kind, const start_t* s, const machine_t* after) {
+    static uint8_t previous[REGION_HI - REGION_LO];
+    uint32_t head[24] = { 0x45534143u, kind };
+    memcpy(head + 2, s->regs, 32);
+    head[10] = s->cw, head[11] = g_dead_lo, head[12] = g_dead_hi;
+    memcpy(head + 13, after->regs, 32);
+    head[21] = recomp_eflags(after->flags[0], after->flags[1], after->flags[2], after->flags[3], 1);
+    head[22] = g_log_base, head[23] = g_log_end;
+    fwrite(head, 4, 24, g_export);
+    put_runs(g_initial, previous);
+    put_runs(g_after, g_initial);
+    memcpy(previous, g_initial, sizeof previous);
+}
+
 static void compare(const char* what, unsigned long n, recomp_func_t lifted, recomp_func_t lifted_alt,
                     recomp_func_t kernel, const start_t* s) {
     static machine_t a, b, c;
     int result;
     run(lifted, s, &a, g_after);
+    if (g_export && !g_non_finite) {
+        const uint32_t kind = !strcmp(what, "water_rows") ? 0 : !strcmp(what, "water_wave_step") ? 1
+                              : !strcmp(what, "occlusion_test") ? 2 : 3;
+        export_case(kind, s, &a);
+    }
     run(lifted_alt, s, &c, g_alt);
     run(kernel, s, &b, NULL);
     tally(&g_compiler[g_non_finite], classify(&a, g_after, &c, g_alt));
-    result = classify(&a, g_after, &b, (const uint8_t*)(uintptr_t)REGION_LO);
+    result = classify(&a, g_after, &b, (const uint8_t*)G(REGION_LO));
     tally(&g_kernel[g_non_finite], result);
-    if (result != SAME && !g_non_finite) report(what, n, &a, g_after, &b, (const uint8_t*)(uintptr_t)REGION_LO);
+    if (result != SAME && !g_non_finite) report(what, n, &a, g_after, &b, (const uint8_t*)G(REGION_LO));
     if (result == NAN_PAYLOAD && getenv("WATER_NAN_DETAIL")) {
-        const uint8_t* mb = (const uint8_t*)(uintptr_t)REGION_LO;
+        const uint8_t* mb = (const uint8_t*)G(REGION_LO);
         for (size_t i = 0; i < REGION_HI - REGION_LO; i += 4)
             if (memcmp(g_after + i, mb + i, 4)) {
                 uint32_t x, y;
@@ -417,7 +508,7 @@ static const uint16_t k_control_words[] = { 0x0F7F, 0x027F, 0x067F, 0x0A7F };
 
 static void shared_tables(int realistic) {
     for (uint32_t i = 0; i < 4096; i++) put32(INV_SQRT + i * 4, realistic ? rnd() & 0x007FFFFFu : rnd());
-    for (uint32_t i = 0; i < ALPHA_ENTRIES; i++) *(uint16_t*)(uintptr_t)(ALPHA_TABLE + i * 2) = (uint16_t)rnd();
+    for (uint32_t i = 0; i < ALPHA_ENTRIES; i++) *(uint16_t*)G(ALPHA_TABLE + i * 2) = (uint16_t)rnd();
 }
 
 /* One CEntityWater row call: the node, its CSimWaveVar2D, heights, spans, the texture row, the arguments. */
@@ -449,7 +540,7 @@ static void rows_case(unsigned long n, int extremes, int hook, int width_max) {
     node = alloc(16);
     put32(node, sim);
     dest = alloc((width + 16) * 2);
-    for (uint32_t i = 0; i < width + 16; i++) *(uint16_t*)(uintptr_t)(dest + i * 2) = (uint16_t)rnd();
+    for (uint32_t i = 0; i < width + 16; i++) *(uint16_t*)G(dest + i * 2) = (uint16_t)rnd();
     row = rnd_below(rows);
     putf(ALPHA_OFFSET, extremes == NON_FINITE && rnd_below(40) == 0 ? as_float(0x7FC00000u) : rnd_range(-3.0f, 3.0f));
     putf(ALPHA_SCALE, extremes == NON_FINITE && rnd_below(40) == 0 ? as_float(0x7F800000u) : rnd_range(-5000.0f, 5000.0f));
@@ -466,7 +557,7 @@ static void rows_case(unsigned long n, int extremes, int hook, int width_max) {
     putf(STACK_TOP + 0x14, rnd_float(-1.0f, 1.0f, extremes));
     putf(STACK_TOP + 0x18, rnd_float(-1.0f, 1.0f, extremes));
     for (uint32_t i = 0x1C; i <= 0x28; i += 4) put32(STACK_TOP + i, rnd());
-    memcpy(g_initial, (void*)(uintptr_t)REGION_LO, sizeof g_initial);
+    memcpy(g_initial, G(REGION_LO), sizeof g_initial);
     random_start(&s, hook);
     s.regs[1] = node;
     s.cw = k_control_words[rnd_below(4)];
@@ -513,7 +604,7 @@ static void wave_case(unsigned long n, int extremes, int hook, int width_max) {
     for (uint32_t i = 0; i < 16; i++) put32(STACK_TOP - 0x100 + i * 4, rnd());
     put32(STACK_TOP, RECOMP_RETADDR);
     putf(STACK_TOP + 4, rnd_divisor(0.001f, 0.1f, extremes));
-    memcpy(g_initial, (void*)(uintptr_t)REGION_LO, sizeof g_initial);
+    memcpy(g_initial, G(REGION_LO), sizeof g_initial);
     random_start(&s, hook);
     s.regs[1] = sim;
     s.cw = k_control_words[rnd_below(4)];
@@ -533,9 +624,9 @@ static uint32_t occluder_planes(uint32_t data, uint32_t points, uint32_t planes,
             float most = -1e30f;
             for (uint32_t i = 0; i < points; i++) {
                 float px, py, pz, dot;
-                memcpy(&px, (void*)(uintptr_t)(data + i * 12), 4);
-                memcpy(&py, (void*)(uintptr_t)(data + i * 12 + 4), 4);
-                memcpy(&pz, (void*)(uintptr_t)(data + i * 12 + 8), 4);
+                memcpy(&px, G(data + i * 12), 4);
+                memcpy(&py, G(data + i * 12 + 4), 4);
+                memcpy(&pz, G(data + i * 12 + 8), 4);
                 dot = nz * pz + ny * py + nx * px;
                 if (dot > most) most = dot;
             }
@@ -568,7 +659,7 @@ static void occlusion_setup(uint32_t occluders, uint32_t points, uint32_t planes
     set = alloc(16);
     put32(set, occluders);
     put32(set + 4, items);
-    *(uint8_t*)(uintptr_t)EPSILON_ON = (uint8_t)(rnd_below(2) ? rnd() : 0);
+    *(uint8_t*)G(EPSILON_ON) = (uint8_t)(rnd_below(2) ? rnd() : 0);
     putf(EPSILON_VALUE, rnd_float(-0.01f, 0.01f, extremes));
     put32(EPSILON_USED, rnd());
     put32(OCCLUDED_COUNT, rnd());
@@ -585,7 +676,7 @@ static void occlusion_case(unsigned long n, int extremes, int hook) {
     start_t s;
     g_non_finite = extremes == NON_FINITE;
     occlusion_setup(occluders, points, 9, extremes, 1);
-    memcpy(g_initial, (void*)(uintptr_t)REGION_LO, sizeof g_initial);
+    memcpy(g_initial, G(REGION_LO), sizeof g_initial);
     random_start(&s, hook);
     s.cw = 0x027F;
     compare("occlusion_test", n, lifted_sub_00630D90, lifted_alt_sub_00630D90, occlusion_test, &s);
@@ -617,16 +708,16 @@ static void polygon_setup(int extremes, uint32_t max_vertices) {
     put32(P_MODE_TABLE + 4, 0x005592A5u);
     put32(P_MODE_TABLE + 8, 0x005592D6u);
     put32(P_MODE_TABLE + 12, 0x00559315u);
-    *(uint8_t*)(uintptr_t)P_WRAP_U = (uint8_t)(rnd_below(4) ? rnd_below(2) : rnd());
-    *(uint8_t*)(uintptr_t)P_WRAP_V = (uint8_t)(rnd_below(4) ? rnd_below(2) : rnd());
-    *(uint8_t*)(uintptr_t)P_FOG_SENT = (uint8_t)(rnd_below(4) ? rnd_below(2) : rnd());
-    *(uint8_t*)(uintptr_t)P_SHADE_SENT = (uint8_t)(rnd_below(4) ? 1 : rnd());
-    *(uint8_t*)(uintptr_t)P_SPECULAR_SENT = (uint8_t)(rnd_below(4) ? 0 : rnd());
+    *(uint8_t*)G(P_WRAP_U) = (uint8_t)(rnd_below(4) ? rnd_below(2) : rnd());
+    *(uint8_t*)G(P_WRAP_V) = (uint8_t)(rnd_below(4) ? rnd_below(2) : rnd());
+    *(uint8_t*)G(P_FOG_SENT) = (uint8_t)(rnd_below(4) ? rnd_below(2) : rnd());
+    *(uint8_t*)G(P_SHADE_SENT) = (uint8_t)(rnd_below(4) ? 1 : rnd());
+    *(uint8_t*)G(P_SPECULAR_SENT) = (uint8_t)(rnd_below(4) ? 0 : rnd());
     putf(0x006474D0u, 0.0f);
     putf(0x006474D4u, 0.5f);
     putf(0x00645C34u, 1.0f);
     put32(0x0064C49Cu, 0x3F7FFFFEu);
-    { double one = 1.0; memcpy((void*)(uintptr_t)0x00646570u, &one, 8); }
+    { double one = 1.0; memcpy(G(0x00646570u), &one, 8); }
     put32(0x0064E70Cu, 0x3F800000u);
     putf(0x0064E710u, 0.15384616f);
     putf(0x0064DBCCu, 255.0f);
@@ -684,7 +775,7 @@ static void polygon_case(unsigned long n, int extremes, int hook, uint32_t max_v
     g_non_finite = extremes == NON_FINITE;
     polygon_setup(extremes, max_vertices);
     self = g_polygon_self;
-    memcpy(g_initial, (void*)(uintptr_t)REGION_LO, sizeof g_initial);
+    memcpy(g_initial, G(REGION_LO), sizeof g_initial);
     random_start(&s, hook);
     s.regs[1] = self;
     s.cw = 0x027F;
@@ -695,17 +786,16 @@ static void polygon_case(unsigned long n, int extremes, int hook, uint32_t max_v
 }
 
 static double seconds(void) {
-    LARGE_INTEGER f, t;
-    QueryPerformanceFrequency(&f);
-    QueryPerformanceCounter(&t);
-    return (double)t.QuadPart / (double)f.QuadPart;
+    struct timespec t;
+    timespec_get(&t, TIME_UTC);
+    return (double)t.tv_sec + (double)t.tv_nsec * 1e-9;
 }
 
 /* Time with the game's water texture shape: a 256-texel row, and 256x256 cells of simulation (eight
  * 256x128 steps). */
 static float getf(uint32_t va) {
     float v;
-    memcpy(&v, (const void*)(uintptr_t)va, 4);
+    memcpy(&v, G(va), 4);
     return v;
 }
 
@@ -754,7 +844,7 @@ static void cad_setup(cad_water_t* w) {
     v = alloc(CAD_W * CAD_H * 4);
     spans = alloc(CAD_H * 8);
     w->sim = alloc(0x100);
-    memset((void*)(uintptr_t)w->sim, 0, 0x100);
+    memset(G(w->sim), 0, 0x100);
     for (int y = 0; y < CAD_H; y++) {
         put32(spans + (uint32_t)y * 8, 1);
         put32(spans + (uint32_t)y * 8 + 4, CAD_W - 2);
@@ -873,7 +963,7 @@ static cad_stats_t cad_stats(const cad_water_t* w) {
 }
 
 static uint32_t cad_hash(const cad_water_t* w) {
-    const uint8_t* p = (const uint8_t*)(uintptr_t)cad_amp(w);
+    const uint8_t* p = (const uint8_t*)G(cad_amp(w));
     uint32_t h = 2166136261u;
     for (size_t i = 0; i < (size_t)CAD_W * CAD_H * 4; i++) h = (h ^ p[i]) * 16777619u;
     return h;
@@ -991,7 +1081,7 @@ static void benchmark(void) {
         putf(STACK_TOP + 0x10, 10.0f);
         putf(STACK_TOP + 0x14, 0.3f);
         putf(STACK_TOP + 0x18, -0.2f);
-        memcpy(g_initial, (void*)(uintptr_t)REGION_LO, sizeof g_initial);
+        memcpy(g_initial, G(REGION_LO), sizeof g_initial);
         random_start(&s, 0);
         s.regs[1] = node;
         s.cw = 0x0F7F;
@@ -1046,7 +1136,7 @@ static void benchmark(void) {
         putf(DAMPING, 1.0f);
         putf(NUMERATOR, 2.0f);
         putf(STACK_TOP + 4, 0.03f);
-        memcpy(g_initial, (void*)(uintptr_t)REGION_LO, sizeof g_initial);
+        memcpy(g_initial, G(REGION_LO), sizeof g_initial);
         random_start(&s, 0);
         s.regs[1] = sim;
         enter(&s);
@@ -1093,7 +1183,7 @@ static void occlusion_benchmark(void) {
             putf(table + p * 16 + 12, -100.0f);
         }
     }
-    memcpy(g_initial, (void*)(uintptr_t)REGION_LO, sizeof g_initial);
+    memcpy(g_initial, G(REGION_LO), sizeof g_initial);
     random_start(&s, 0);
     s.cw = 0x027F;
     enter(&s);
@@ -1135,7 +1225,7 @@ static void polygon_benchmark(void) {
     poly = get32(STACK_TOP + 4);
     if (get32(poly + 0x78) > 3) put32(poly + 0x78, 1);
     self = g_polygon_self;
-    memcpy(g_initial, (void*)(uintptr_t)REGION_LO, sizeof g_initial);
+    memcpy(g_initial, G(REGION_LO), sizeof g_initial);
     random_start(&s, 0);
     s.regs[1] = self;
     s.cw = 0x027F;
@@ -1162,6 +1252,7 @@ static void polygon_benchmark(void) {
     g_log_base = g_log_end = 0;
 }
 
+#ifdef RECOMP_FLAT_MEMORY
 /* The bump scanline routine (SelfMod 0x00640FE0) run natively from the game's own bytes, against the span model
  * (bump_linear_spans), the guest-order texel walk and the shader's closed form, pixel for pixel. */
 #define SELFMOD_VA 0x0063B000u
@@ -1200,8 +1291,8 @@ static int load_selfmod(void) {
             memcpy(&raw_size, s + 16, 4);
             memcpy(&raw, s + 20, 4);
             if (memcmp(s, "SelfMod", 7) || 0x00400000u + va != SELFMOD_VA) continue;
-            ok = !fseek(f, (long)raw, SEEK_SET) && fread((void*)(uintptr_t)SELFMOD_VA, 1, raw_size, f) == raw_size &&
-                 VirtualProtect((void*)(uintptr_t)SELFMOD_VA, raw_size, PAGE_EXECUTE_READWRITE, &old);
+            ok = !fseek(f, (long)raw, SEEK_SET) && fread(G(SELFMOD_VA), 1, raw_size, f) == raw_size &&
+                 VirtualProtect(G(SELFMOD_VA), raw_size, PAGE_EXECUTE_READWRITE, &old);
         }
     }
     fclose(f);
@@ -1228,15 +1319,15 @@ static void bump_reference_span(void* context, const bump_span_t* s) {
             return;
         }
         if (c->bytes_texels) {
-            out = c->pixel.clut[c->pixel.clut_base + ((const uint8_t*)(uintptr_t)c->texels)[w.index]];
-            *(uint16_t*)(uintptr_t)(c->screen + 2u * (s->dst_index + (uint32_t)k)) = out;
-            shader = texture_shader_pixel(s, s->x0 + k, &c->walk, (const uint8_t*)(uintptr_t)c->texels, c->pixel.clut,
+            out = c->pixel.clut[c->pixel.clut_base + ((const uint8_t*)G(c->texels))[w.index]];
+            *(uint16_t*)G(c->screen + 2u * (s->dst_index + (uint32_t)k)) = out;
+            shader = texture_shader_pixel(s, s->x0 + k, &c->walk, (const uint8_t*)G(c->texels), c->pixel.clut,
                                           c->pixel.clut_base);
         } else {
-            texel = ((const uint16_t*)(uintptr_t)c->texels)[w.index];
+            texel = ((const uint16_t*)G(c->texels))[w.index];
             if (bump_texel_rgb565(&c->pixel, (uint16_t)texel, 0, &out))
-                *(uint16_t*)(uintptr_t)(c->screen + 2u * (s->dst_index + (uint32_t)k)) = out;
-            shader = bump_shader_pixel(s, s->x0 + k, &c->walk, (const uint16_t*)(uintptr_t)c->texels, &c->pixel, 0);
+                *(uint16_t*)G(c->screen + 2u * (s->dst_index + (uint32_t)k)) = out;
+            shader = bump_shader_pixel(s, s->x0 + k, &c->walk, (const uint16_t*)G(c->texels), &c->pixel, 0);
         }
         if (shader != out) c->shader_differ++;
         c->pixels++;
@@ -1269,10 +1360,10 @@ static void bump_setup(bump_case_t* c, uint32_t* pscan, uint32_t* pdtri) {
     clut = alloc(0x5000 * 2);
     for (uint32_t i = 0; i < 0x5000 / 2; i++) put32(clut + i * 4, rnd());
     sub = alloc(1024);
-    for (uint32_t i = 0; i < 1024; i++) *(uint8_t*)(uintptr_t)(sub + i) = (uint8_t)(rnd_below(8) ? rnd_below(32) : rnd_below(64));
-    c->pixel.clut = (const uint16_t*)(uintptr_t)clut;
+    for (uint32_t i = 0; i < 1024; i++) *(uint8_t*)G(sub + i) = (uint8_t)(rnd_below(8) ? rnd_below(32) : rnd_below(64));
+    c->pixel.clut = (const uint16_t*)G(clut);
     c->pixel.clut_base = (rnd_below(8) << 11);
-    c->pixel.bump = (const uint8_t*)(uintptr_t)sub;
+    c->pixel.bump = (const uint8_t*)G(sub);
     c->pixel.light_theta = rnd() & 0x3F0u;
     put32(B_TEXTURE_BITMAP, c->texels);
     put32(B_SUB_BUMP, sub);
@@ -1343,22 +1434,22 @@ static int bump_native_cases(unsigned long cases, int bytes_texels) {
         c.bytes_texels = bytes_texels;
         bump_setup(&c, &pscan, &pdtri);
         bytes = g_arena - ARENA;
-        memcpy(before, (void*)(uintptr_t)ARENA, bytes);
+        memcpy(before, G(ARENA), bytes);
         bump_linear_spans(pscan, pdtri, &c.walk, bump_bounds_span, &c);
-        memcpy((void*)(uintptr_t)ARENA, before, bytes);
+        memcpy(G(ARENA), before, bytes);
         if (c.written_outside) {
             skipped++;
             continue;
         }
         native_fn(pscan, pdtri);
-        memcpy(native, (void*)(uintptr_t)ARENA, bytes);
-        memcpy((void*)(uintptr_t)ARENA, before, bytes);
+        memcpy(native, G(ARENA), bytes);
+        memcpy(G(ARENA), before, bytes);
         bump_linear_spans(pscan, pdtri, &c.walk, bump_reference_span, &c);
-        if (memcmp((void*)(uintptr_t)c.screen, native + (c.screen - ARENA), B_SCREEN_W * (B_ROWS + 8) * 2)) {
+        if (memcmp(G(c.screen), native + (c.screen - ARENA), B_SCREEN_W * (B_ROWS + 8) * 2)) {
             if (differ++ < 5) printf("FAIL bump case %lu: pixels differ from the native routine\n", ran);
         }
-        if (memcmp((void*)(uintptr_t)pscan, native + (pscan - ARENA), 0x40) ||
-            memcmp((void*)(uintptr_t)pdtri, native + (pdtri - ARENA), 0x60)) {
+        if (memcmp(G(pscan), native + (pscan - ARENA), 0x40) ||
+            memcmp(G(pdtri), native + (pdtri - ARENA), 0x60)) {
             if (state_differ++ < 5) printf("FAIL bump case %lu: scanline state differs from the native routine\n", ran);
         }
         spans += c.spans;
@@ -1371,6 +1462,13 @@ static int bump_native_cases(unsigned long cases, int bytes_texels) {
            pixels, differ, state_differ, shader_differ);
     return !differ && !state_differ && !shader_differ && ran == cases;
 }
+#else
+static int bump_native_cases(unsigned long cases, int bytes_texels) {
+    (void)cases;
+    printf("%s scanlines: the native SelfMod routine runs on x86 only\n", bytes_texels ? "8-bit textured" : "bump");
+    return 1;
+}
+#endif
 
 /* An alias entry (a lifted label entered from outside) runs the lifted body. */
 static int alias_reaches_lifted(void) {
@@ -1452,11 +1550,11 @@ static int water_dump(void) {
     node = alloc(16);
     put32(node, sim);
     dest = alloc(H * W * 2 + 64);
-    memset((void*)(uintptr_t)dest, 0xFF, H * W * 2);
+    memset(G(dest), 0xFF, H * W * 2);
     putf(ALPHA_OFFSET, 1.0f);
     putf(ALPHA_SCALE, 7.5f);
     putf(STACK_TOP + 0x10, 10.0f);
-    memcpy(g_initial, (void*)(uintptr_t)REGION_LO, sizeof g_initial);
+    memcpy(g_initial, G(REGION_LO), sizeof g_initial);
     random_start(&st, 0);
     st.regs[1] = node;
     st.cw = 0x0F7F;
@@ -1473,9 +1571,9 @@ static int water_dump(void) {
         putf(STACK_TOP + 0x18, -0.2f);
         water_rows();
         for (int x = FIRST; x < LAST; x++) {
-            double h = *(const float*)(uintptr_t)(heights + ((uint32_t)row * STRIDE + (uint32_t)x) * 4);
-            double ha = *(const float*)(uintptr_t)(heights + ((uint32_t)row * STRIDE + (uint32_t)x + 1) * 4);
-            double hb = *(const float*)(uintptr_t)(heights + ((uint32_t)(row + 1) * STRIDE + (uint32_t)x) * 4);
+            double h = *(const float*)G(heights + ((uint32_t)row * STRIDE + (uint32_t)x) * 4);
+            double ha = *(const float*)G(heights + ((uint32_t)row * STRIDE + (uint32_t)x + 1) * 4);
+            double hb = *(const float*)G(heights + ((uint32_t)(row + 1) * STRIDE + (uint32_t)x) * 4);
             if (h - ha < want_a_min) want_a_min = h - ha;
             if (h - ha > want_a_max) want_a_max = h - ha;
             if (h - hb < want_b_min) want_b_min = h - hb;
@@ -1484,7 +1582,7 @@ static int water_dump(void) {
     }
     water_rows_observer = NULL;
     for (unsigned long i = 0; i < (unsigned long)H * W; i++) {
-        uint16_t word = *(const uint16_t*)(uintptr_t)(dest + i * 2);
+        uint16_t word = *(const uint16_t*)G(dest + i * 2);
         if (word != 0xFFFF) {
             changed++;
             if (!hist[word / 64]++) distinct++;
@@ -1502,19 +1600,39 @@ static int water_dump(void) {
 
 void sub_00626BA0(void);
 
+static int export_cases(const char* path) {
+    const uint32_t header[3] = { 0x4B54504Au, REGION_LO, REGION_HI };
+    if (!(g_export = fopen(path, "wb"))) {
+        printf("cannot write %s\n", path);
+        return 2;
+    }
+    fwrite(header, 4, 3, g_export);
+    shared_tables(1);
+    for (unsigned long n = 0; n < 40; n++) rows_case(n, ORDINARY, 0, 40);
+    for (unsigned long n = 0; n < 40; n++) rows_case(n, FINITE_EXTREMES, 0, 300);
+    for (unsigned long n = 0; n < 40; n++) wave_case(n, ORDINARY, 0, 40);
+    for (unsigned long n = 0; n < 40; n++) wave_case(n, FINITE_EXTREMES, 0, 300);
+    for (unsigned long n = 0; n < 150; n++) occlusion_case(n, ORDINARY, 0);
+    for (unsigned long n = 0; n < 100; n++) occlusion_case(n, FINITE_EXTREMES, 0);
+    polygon_submit_lifted = lifted_sub_00559240;
+    for (unsigned long n = 0; n < 150; n++) polygon_case(n, ORDINARY, 0, 24);
+    for (unsigned long n = 0; n < 60; n++) polygon_case(n, FINITE_EXTREMES, 0, 100);
+    if (fclose(g_export)) return 2;
+    g_export = NULL;
+    printf("exported cases: kernels vs lifted: %lu identical, %lu different\n", g_kernel[0].same,
+           g_kernel[0].nan_payload + g_kernel[0].different);
+    return g_kernel[0].nan_payload || g_kernel[0].different ? 1 : 0;
+}
+
 int main(int argc, char** argv) {
-    int quick = argc > 1 && !strcmp(argv[1], "--quick"), alias, bump, paced, dump;
+    int quick = argc > 1 ? !strcmp(argv[1], "--quick") : WATER_QUICK_DEFAULT, alias, bump, paced, dump;
     unsigned long per_kind = quick ? 300 : 3000;
-    uintptr_t lo = (uintptr_t)g_window, hi = lo + sizeof g_window;
     test_profile_activate();
     GSUB(0x00626BA0) = sub_00626BA0;
     GSUB(0x0050C9C0) = sub_0050C9C0;
     setvbuf(stdout, NULL, _IONBF, 0);
-    if (lo > P_MODE_TABLE || hi < REGION_HI) {
-        printf("guest window 0x%08X-0x%08X does not cover 0x%08X-0x%08X: link at /BASE:0x00400000 /FIXED\n",
-               (unsigned)lo, (unsigned)hi, REGION_LO, REGION_HI);
-        return 2;
-    }
+    if (!map_window()) return 2;
+    if (argc > 2 && !strcmp(argv[1], "--export")) return export_cases(argv[2]);
     shared_tables(1);
     for (unsigned long n = 0; n < per_kind; n++) rows_case(n, ORDINARY, 0, 40);
     for (unsigned long n = 0; n < per_kind; n++) rows_case(n, FINITE_EXTREMES, (int)(n & 1), 300);

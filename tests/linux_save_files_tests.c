@@ -20,6 +20,7 @@
 #include "linux_hle.h"
 #include "linux_spine.h"
 #include "save_preview.h"
+#include "temp_tree.h"
 
 static int g_checks, g_failures;
 
@@ -132,6 +133,19 @@ static void make_save(uint8_t* out, uint32_t total) {
     }
 }
 
+/* A save brought from the Windows x86 build carries previews/<save>.jpg: it is shown, and deleted with the save. */
+static void test_x86_picture(const uint8_t* payload, uint32_t size) {
+    char png[600], jpg[600];
+    sp_image_t image;
+    snprintf(png, sizeof png, "%s/previews/SAVEGAME.008.png", s_saves);
+    snprintf(jpg, sizeof jpg, "%s/previews/SAVEGAME.008.jpg", s_saves);
+    CHECK(write_save("D:\\SAVEGAME.008", payload, size) == (int)size && rename(png, jpg) == 0, "a save with only an x86 picture");
+    memset(&image, 0, sizeof image);
+    CHECK(save_preview_load("D:\\SAVEGAME.008", &image) && image.width == 640 && image.height == 480, "the x86 picture is read back (%dx%d)", image.width, image.height);
+    save_preview_free(&image);
+    CHECK(K32(DeleteFileA, 1, put_string(s_scratch, "D:\\SAVEGAME.008")) == 1 && host_size("previews/SAVEGAME.008.jpg") < 0, "deleting the save deletes its x86 picture");
+}
+
 /* The HD picture of a save: made from the game's frozen gameplay picture when the save is created, read back as the same picture,
  * deleted with the save, and never made for a file that is not a save. */
 static void test_save_pictures(void) {
@@ -167,13 +181,13 @@ static void test_save_pictures(void) {
     save_preview_free(&image);
     CHECK(write_save("D:\\notes.txt", payload, sizeof payload) == (int)sizeof payload && host_size("previews/notes.txt.png") < 0, "a file that is not a save gets no picture");
     CHECK(K32(DeleteFileA, 1, put_string(s_scratch, "D:\\SAVEGAME.007")) == 1 && host_size("SAVEGAME.007") < 0 && host_size("previews/SAVEGAME.007.png") < 0, "deleting the save deletes its picture");
+    test_x86_picture(payload, sizeof payload);
     jpt_profile_reset();
 }
 
 int main(void) {
     uint8_t payload[3000], shorter[1700], back[4000];
     jpt_vpath_t* vp;
-    char path[600];
     int fd;
     snprintf(s_root, sizeof s_root, "%s/jpt_linux_save_%d", getenv("TMPDIR") && *getenv("TMPDIR") ? getenv("TMPDIR") : "/tmp", (int)getpid());
     snprintf(s_saves, sizeof s_saves, "%s/saves", s_root);
@@ -238,15 +252,16 @@ int main(void) {
 
     test_save_pictures();
 
+#ifndef _WIN32
     chmod(s_saves, 0555);
     CHECK(open_save("D:\\SAVEGAME.004", O_CREATE_SAVE) < 0 || geteuid() == 0, "a saves folder that cannot be written refuses the save instead of pretending");
     chmod(s_saves, 0755);
+#endif
 
     hle_shutdown();
     jpt_vpath_free(vp);
     gm_shutdown();
-    snprintf(path, sizeof path, "rm -rf '%s'", s_root);
-    if (system(path) != 0) printf("note: %s was not removed\n", s_root);
+    if (!temp_tree_remove(s_root)) printf("note: %s was not removed\n", s_root);
     printf("linux_save_files_tests: %d checks, %d failures\n", g_checks, g_failures);
     return g_failures ? 1 : 0;
 }

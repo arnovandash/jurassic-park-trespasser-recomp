@@ -93,6 +93,21 @@ std::string MakeZip(const std::vector<std::pair<std::string, std::string>>& entr
   return result;
 }
 
+std::string ReleaseField(const char* key) {
+  const std::optional<json::Value> release = json::Parse(ReadFile(std::string(JPT_SOURCE_DIR) + "/config/release.json"));
+  const json::Value* value = release && release->IsObject() ? release->Find(key) : nullptr;
+  return value && value->IsString() ? value->AsString() : std::string();
+}
+
+std::string PeBytes(std::uint16_t machine, const std::string& content = {}) {
+  std::string pe(0x46, '\0');
+  pe[0] = 'M', pe[1] = 'Z', pe[0x3C] = 0x40, pe[0x40] = 'P', pe[0x41] = 'E';
+  pe[0x44] = static_cast<char>(machine & 0xFF), pe[0x45] = static_cast<char>(machine >> 8);
+  return pe + content;
+}
+
+constexpr std::uint16_t kI386 = 0x014C, kAmd64 = 0x8664, kArm64 = 0xAA64;
+
 void TestVersions() {
   std::printf("semantic versions\n");
   const auto v060 = ParseVersion("v0.6.0");
@@ -137,11 +152,11 @@ void TestReleases() {
     "prerelease": false,
     "html_url": "https://github.com/saulob/jurassic-park-trespasser-recomp/releases/tag/v0.7.0",
     "assets": [
-      {"name": "JurassicParkTrespasserRecompiled-v0.7.0-windows-x86.zip",
+      {"name": "JurassicParkTrespasserRecompiled-v0.7.0-windows-x64.zip",
        "browser_download_url": "https://github.com/example/release.zip",
        "size": 123456,
        "digest": "sha256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"},
-      {"name": "JurassicParkTrespasserRecompiled-v0.7.0-windows-x86.zip.sha256",
+      {"name": "JurassicParkTrespasserRecompiled-v0.7.0-windows-x64.zip.sha256",
        "browser_download_url": "https://github.com/example/release.zip.sha256",
        "size": 107,
        "digest": "sha256:BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB"}
@@ -160,15 +175,15 @@ void TestReleases() {
   CHECK(IsInstallableRelease(*release));
   CHECK(release->html_url.rfind("https://", 0) == 0);
   CHECK(release->assets.size() == 2);
-  const ReleaseAsset* asset = FindAsset(*release, "JurassicParkTrespasserRecompiled-v0.7.0-windows-x86.zip");
+  const ReleaseAsset* asset = FindAsset(*release, "JurassicParkTrespasserRecompiled-v0.7.0-windows-x64.zip");
   CHECK(asset != nullptr);
   CHECK(asset && asset->size == 123456);
   CHECK(asset && asset->sha256() ==
                      "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa");
-  CHECK(FindAsset(*release, "JurassicParkTrespasserRecompiled-v0.7.1-windows-x86.zip") == nullptr);
-  CHECK(FindAsset(*release, "JurassicParkTrespasserRecompile-v0.7.0-windows-x86.zip") == nullptr);
-  CHECK(FindAsset(*release, "jurassicparktrespasserrecompiled-v0.7.0-windows-x86.zip") == nullptr);
-  CHECK(FindAsset(*release, "JurassicParkTrespasserRecompiled-v0.7.0-windows-x86.7z") == nullptr);
+  CHECK(FindAsset(*release, "JurassicParkTrespasserRecompiled-v0.7.1-windows-x64.zip") == nullptr);
+  CHECK(FindAsset(*release, "JurassicParkTrespasserRecompile-v0.7.0-windows-x64.zip") == nullptr);
+  CHECK(FindAsset(*release, "jurassicparktrespasserrecompiled-v0.7.0-windows-x64.zip") == nullptr);
+  CHECK(FindAsset(*release, "JurassicParkTrespasserRecompiled-v0.7.0-windows-x64.7z") == nullptr);
 
   const std::optional<Release> draft = ParseRelease(R"({
     "tag_name":"v0.7.1","draft":true,"prerelease":false,"assets":[]
@@ -195,9 +210,9 @@ void TestReleases() {
   CHECK(ParseSha256Digest("SHA256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA") ==
         "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa");
   CHECK(ParseSha256File("ABCDEF0123456789ABCDEF0123456789ABCDEF0123456789ABCDEF0123456789  "
-                        "JurassicParkTrespasserRecompiled-v0.7.0-windows-x86.zip\n") ==
+                        "JurassicParkTrespasserRecompiled-v0.7.0-windows-x64.zip\n") ==
         "abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789");
-  CHECK(ParseSha256File("not-a-hash  JurassicParkTrespasserRecompiled-v0.7.0-windows-x86.zip") == std::nullopt);
+  CHECK(ParseSha256File("not-a-hash  JurassicParkTrespasserRecompiled-v0.7.0-windows-x64.zip") == std::nullopt);
 }
 
 void TestSha256() {
@@ -225,9 +240,9 @@ void TestZipAndStaging() {
 
   const std::filesystem::path wrapped_archive = temp.path / "wrapped.zip";
   const std::string wrapped = MakeZip({
-      {"JurassicParkTrespasserRecompiled-v0.7.0-windows-x86/trespasser_recomp.exe", "launcher"},
-      {"JurassicParkTrespasserRecompiled-v0.7.0-windows-x86/assets/launcher/header-art.png", "art"},
-      {"JurassicParkTrespasserRecompiled-v0.7.0-windows-x86/licenses/THIRD-PARTY-LICENSES.txt", "license"},
+      {"JurassicParkTrespasserRecompiled-v0.7.0-windows-x64/trespasser_recomp.exe", "launcher"},
+      {"JurassicParkTrespasserRecompiled-v0.7.0-windows-x64/assets/launcher/header-art.png", "art"},
+      {"JurassicParkTrespasserRecompiled-v0.7.0-windows-x64/licenses/THIRD-PARTY-LICENSES.txt", "license"},
   });
   CHECK(!wrapped.empty());
   WriteFile(wrapped_archive, wrapped);
@@ -235,10 +250,19 @@ void TestZipAndStaging() {
   CHECK(ExtractZip(wrapped_archive, wrapped_staging, {}, error));
   std::filesystem::path wrapped_root;
   CHECK(ResolveStagingRoot(wrapped_staging, {"trespasser_recomp.exe"}, wrapped_root, error));
-  CHECK(wrapped_root == wrapped_staging / "JurassicParkTrespasserRecompiled-v0.7.0-windows-x86");
+  CHECK(wrapped_root == wrapped_staging / "JurassicParkTrespasserRecompiled-v0.7.0-windows-x64");
   CHECK(ReadFile(wrapped_root / "trespasser_recomp.exe") == "launcher");
   CHECK(ValidateStaging(wrapped_root, {"trespasser_recomp.exe", "assets/launcher/header-art.png"}, error));
   CHECK(ListStagingFiles(wrapped_root, error).size() == 3);
+  const auto image = [&](const char* name, std::uint16_t machine) {
+    WriteFile(temp.path / "images" / name, PeBytes(machine));
+    return temp.path / "images" / name;
+  };
+  CHECK(IsAmd64Program(image("amd64.exe", kAmd64)));
+  CHECK(!IsAmd64Program(image("x86.exe", kI386)));
+  CHECK(!IsAmd64Program(image("arm64.exe", kArm64)));
+  CHECK(!IsAmd64Program(wrapped_root / "trespasser_recomp.exe"));
+  CHECK(!IsAmd64Program(temp.path / "images" / "missing.exe"));
 
   const std::filesystem::path flat_archive = temp.path / "flat.zip";
   WriteFile(flat_archive, MakeZip({{"trespasser_recomp.exe", "launcher"},
@@ -547,6 +571,157 @@ void TestInstallFailures() {
   }
 }
 
+using Files = std::vector<std::pair<std::string, std::string>>;
+
+// An installation the 32-bit release leaves behind: its package, then what the player and the game add to it.
+const Files& Installed32BitPackage() {
+  static const Files files = {{"README.txt", "old readme"},
+                              {"assets/launcher/header-art.png", "old art"},
+                              {"assets/launcher/sponsor-heart.png", "old heart"},
+                              {"licenses/LICENSE.txt", "old licence"},
+                              {"msvcp140.dll", PeBytes(kI386, "old msvcp")},
+                              {"trespasser_recomp.exe", PeBytes(kI386, "old program")},
+                              {"trg-updater.exe", PeBytes(kAmd64, "old helper")},
+                              {"vcruntime140.dll", PeBytes(kI386, "old runtime")}};
+  return files;
+}
+
+const Files& PlayerFiles() {
+  static const Files files = {{"game/versions/en-116/data/be.scn", "game files"},
+                              {"versions/es-117/data/be.scn", "spanish game files"},
+                              {"user_data/launcher/trespasser.ini", "player settings"},
+                              {"user_data/launcher/recomp-registry.txt", "registry"},
+                              {"user_data/saves/SAVEGAME.000", "save data"},
+                              {"user_data/previews/SAVEGAME.000.bmp", "preview"},
+                              {"saves/SAVEGAME.001", "older saves folder"},
+                              {"mods/my level/data/mine.scn", "custom level"},
+                              {"game/data/mine.scn", "custom level beside the game's"},
+                              {"downloads/community.7z", "download"},
+                              {"recomp-registry.txt", "older registry"},
+                              {"logs/trespasser_recomp_001.log", "log"},
+                              {"notes.txt", "keep me"}};
+  return files;
+}
+
+const Files& Amd64Package() {
+  static const Files files = {{"README.txt", "new readme"},
+                              {"assets/launcher/header-art.png", "new art"},
+                              {"assets/launcher/sponsor-heart.png", "new heart"},
+                              {"licenses/LICENSE.txt", "new licence"},
+                              {"msvcp140.dll", PeBytes(kAmd64, "new msvcp")},
+                              {"msvcp140_2.dll", PeBytes(kAmd64, "new msvcp 2")},
+                              {"trespasser_recomp.exe", PeBytes(kAmd64, "new program")},
+                              {"trg-updater.exe", PeBytes(kAmd64, "new helper")},
+                              {"vcruntime140.dll", PeBytes(kAmd64, "new runtime")},
+                              {"vcruntime140_1.dll", PeBytes(kAmd64, "new runtime 1")}};
+  return files;
+}
+
+void WriteFiles(const std::filesystem::path& root, const Files& files) {
+  for (const auto& [name, content] : files) WriteFile(root / name, content);
+}
+
+bool Holds(const std::filesystem::path& root, const Files& files) {
+  return std::all_of(files.begin(), files.end(),
+                     [&](const auto& file) { return ReadFile(root / file.first) == file.second; });
+}
+
+// The download worker's steps after the checksum, as the 32-bit release runs them: it has no architecture check.
+bool StageDownload(const std::filesystem::path& temp, const std::string& zip, UpdateJob& job, std::string& error) {
+  const std::vector<std::string> required = {ReleaseField("program"), ReleaseField("updater")};
+  WriteFile(temp / "update.zip", zip);
+  std::filesystem::remove_all(temp / "staging dir");
+  std::filesystem::path root;
+  if (!ExtractZip(temp / "update.zip", temp / "staging dir", ZipLimits{}, error) ||
+      !ResolveStagingRoot(temp / "staging dir", required, root, error) || !ValidateStaging(root, required, error)) {
+    return false;
+  }
+  std::string manifest;
+  for (const std::string& file : ListStagingFiles(root, error)) manifest += file + "\n";
+  WriteFile(job.manifest_file, manifest);
+  job.staging_dir = root;
+  return error.empty() && !manifest.empty();
+}
+
+void TestUpgradeFrom32BitRelease() {
+  std::printf("upgrade from the 32-bit release\n");
+  const std::string stem = ReleaseField("asset_prefix") + "-v0.2.0-";
+  const std::string asked = stem + ReleaseField("windows_bridge_suffix") + ".zip";
+  const std::string canonical = stem + ReleaseField("windows_suffix") + ".zip";
+  CHECK(ReleaseField("windows_bridge_suffix") == "windows-x86");
+  CHECK(asked != canonical);
+
+  Files entries;
+  for (const auto& [name, content] : Amd64Package()) entries.emplace_back(stem + ReleaseField("windows_suffix") + "/" + name, content);
+  const std::string zip = MakeZip(entries);
+  CHECK(!zip.empty());
+
+  const auto asset = [&](const std::string& name, const std::string& content) {
+    return "{\"name\": \"" + name + "\", \"browser_download_url\": \"https://github.com/example/" + name +
+           "\", \"size\": " + std::to_string(content.size()) + ", \"digest\": \"sha256:" + Sha256Hex(content) + "\"}";
+  };
+  const std::string checksum = Sha256Hex(zip) + "  " + asked + "\n";
+  std::string error;
+  const std::optional<Release> release = ParseRelease(
+      "{\"tag_name\": \"v0.2.0\", \"draft\": false, \"prerelease\": false, \"assets\": [" + asset(canonical, zip) + "," +
+          asset(canonical + ".sha256", Sha256Hex(zip)) + "," + asset(asked, zip) + "," + asset(asked + ".sha256", checksum) + "]}",
+      &error);
+  CHECK(release && IsInstallableRelease(*release));
+  if (!release) return;
+  const ReleaseAsset* found = FindAsset(*release, asked);
+  CHECK(found && found->sha256() == Sha256Hex(zip));
+  CHECK(FindAsset(*release, asked + ".sha256") != nullptr);
+  CHECK(ParseSha256File(checksum) == Sha256Hex(zip));
+
+  TempDir temp;
+  UpdateJob job;
+  const std::filesystem::path install = MakeJob(job, temp.path, "");
+  WriteFiles(install, Installed32BitPackage());
+  WriteFiles(install, PlayerFiles());
+  CHECK(StageDownload(temp.path, zip, job, error));
+  CHECK(ListStagingFiles(job.staging_dir, error).size() == Amd64Package().size());
+
+  // A failure at any replacement leaves the 32-bit installation as it was.
+  for (size_t fail_at = 1; fail_at <= Amd64Package().size(); ++fail_at) {
+    size_t replacements = 0;
+    InstallOptions fail;
+    fail.replace = [&](const std::filesystem::path& from, const std::filesystem::path& to) {
+      if (++replacements == fail_at) return false;
+      std::error_code ec;
+      std::filesystem::rename(from, to, ec);
+      return !ec;
+    };
+    CHECK(StageDownload(temp.path, zip, job, error));
+    std::filesystem::remove_all(job.backup_dir);
+    CHECK(InstallFiles(job, fail, false).status == InstallStatus::kInstallFailedRolledBack);
+    CHECK(Holds(install, Installed32BitPackage()));
+    CHECK(!std::filesystem::exists(install / "msvcp140_2.dll"));
+    CHECK(!std::filesystem::exists(install / "vcruntime140_1.dll"));
+    CHECK(Holds(install, PlayerFiles()));
+  }
+
+  CHECK(StageDownload(temp.path, zip, job, error));
+  // The check the installed 64-bit releases add before installing.
+  CHECK(IsAmd64Program(job.staging_dir / ReleaseField("program")));
+  std::filesystem::remove_all(job.backup_dir);
+  CHECK(InstallFiles(job, {}, false).status == InstallStatus::kSuccess);
+  CHECK(Holds(install, Amd64Package()));
+  CHECK(Holds(install, PlayerFiles()));
+  for (const auto& entry : std::filesystem::directory_iterator(install)) {
+    const std::string extension = entry.path().extension().string();
+    if (extension == ".exe" || extension == ".dll") CHECK(IsAmd64Program(entry.path()));
+  }
+
+#if defined(_WIN32)
+  // The installed 64-bit program asks for its own name and refuses a 32-bit program under it.
+  const UpdateConfig next = jpt::MakeUpdateConfig(install);
+  const std::optional<SemanticVersion> version = ParseVersion("0.2.0");
+  CHECK(version && next.asset_name(*version) == canonical);
+  CHECK(next.install_supported);
+  CHECK(sizeof(void*) != 8 || next.amd64_program == ReleaseField("program"));
+#endif
+}
+
 void TestPackagingNames() {
   std::printf("packaging names\n");
   const std::string release_text = ReadFile(std::string(JPT_SOURCE_DIR) + "/config/release.json");
@@ -571,7 +746,9 @@ void TestPackagingNames() {
   const std::string cmake = ReadFile(std::string(JPT_SOURCE_DIR) + "/CMakeLists.txt");
   for (const std::string& script : {verify, package}) {
     CHECK(script.find("config\\release.json") != std::string::npos);
-    CHECK(script.find(prefix) == std::string::npos && script.find("windows-x86") == std::string::npos);
+    CHECK(script.find(prefix) == std::string::npos && script.find("windows-x64") == std::string::npos);
+    CHECK(script.find(field("windows_bridge_suffix")) == std::string::npos);
+    CHECK(script.find("windows_bridge_suffix") != std::string::npos);
   }
   CHECK(cmake.find("add_executable(trg-updater WIN32") != std::string::npos);
   CHECK(cmake.find("add_dependencies(trespasser_recomp trg-updater)") != std::string::npos);
@@ -607,11 +784,11 @@ void TestUrlPolicy() {
   CHECK(!UrlHostAllowed("https://github.com/x", {}));
 
   const std::string prefix = "https://github.com/saulob/jurassic-park-trespasser-recomp/releases/download/";
-  CHECK(UrlAllowed(prefix + "v1.1.0/JurassicParkTrespasserRecompiled-v1.1.0-windows-x86.zip", hosts, prefix));
-  CHECK(UrlAllowed(prefix + "v1.1.0/JurassicParkTrespasserRecompiled-v1.1.0-windows-x86.zip.sha256", hosts, prefix));
-  CHECK(!UrlAllowed("https://github.com/someone/else/releases/download/v1/JurassicParkTrespasserRecompiled-v1-windows-x86.zip", hosts,
+  CHECK(UrlAllowed(prefix + "v1.1.0/JurassicParkTrespasserRecompiled-v1.1.0-windows-x64.zip", hosts, prefix));
+  CHECK(UrlAllowed(prefix + "v1.1.0/JurassicParkTrespasserRecompiled-v1.1.0-windows-x64.zip.sha256", hosts, prefix));
+  CHECK(!UrlAllowed("https://github.com/someone/else/releases/download/v1/JurassicParkTrespasserRecompiled-v1-windows-x64.zip", hosts,
                     prefix));
-  CHECK(!UrlAllowed("https://objects.githubusercontent.com/JurassicParkTrespasserRecompiled-v1.1.0-windows-x86.zip", hosts, prefix));
+  CHECK(!UrlAllowed("https://objects.githubusercontent.com/JurassicParkTrespasserRecompiled-v1.1.0-windows-x64.zip", hosts, prefix));
   CHECK(!UrlAllowed("http://github.com/saulob/jurassic-park-trespasser-recomp/releases/download/v1.1.0/a.zip", hosts, prefix));
   CHECK(UrlAllowed("https://github.com/anything", hosts, ""));
 }
@@ -622,7 +799,7 @@ void TestPaths() {
   CHECK(IsSafeRelativePath("trg-updater.exe"));
   CHECK(IsSafeRelativePath("assets/launcher/header-art.png"));
   CHECK(IsSafeRelativePath("./trespasser_recomp.exe"));
-  CHECK(IsSafeRelativePath("JurassicParkTrespasserRecompiled-v0.7.0-windows-x86/trespasser_recomp.exe"));
+  CHECK(IsSafeRelativePath("JurassicParkTrespasserRecompiled-v0.7.0-windows-x64/trespasser_recomp.exe"));
   CHECK(!IsSafeRelativePath("../trespasser_recomp.exe"));
   CHECK(!IsSafeRelativePath("/absolute"));
   CHECK(!IsSafeRelativePath("C:/trespasser_recomp.exe"));
@@ -663,7 +840,7 @@ void TestPaths() {
 
 std::vector<std::pair<std::string, std::string>> PortPackage(const std::vector<std::string>& omit,
                                                              const std::vector<std::pair<std::string, std::string>>& extra) {
-  const std::string root = "JurassicParkTrespasserRecompiled-v0.2.0-windows-x86/";
+  const std::string root = "JurassicParkTrespasserRecompiled-v0.2.0-windows-x64/";
   std::vector<std::pair<std::string, std::string>> entries;
   for (const char* file : {"trespasser_recomp.exe", "trg-updater.exe", "SDL3.dll",
                            "libc++.dll", "libGLESv2.dll", "README.txt", "LICENSE.txt", "assets/launcher/header-art.png",
@@ -712,10 +889,11 @@ void TestPortContract() {
   const std::vector<std::string> required = {"trespasser_recomp.exe", "trg-updater.exe"};
 #if defined(_WIN32)
   CHECK(config.package_kind == UpdatePackageKind::kZip);
-  CHECK(next && config.asset_name(*next) == "JurassicParkTrespasserRecompiled-v0.2.0-windows-x86.zip");
-  CHECK(next && config.checksum_asset_name(*next) == "JurassicParkTrespasserRecompiled-v0.2.0-windows-x86.zip.sha256");
+  CHECK(next && config.asset_name(*next) == "JurassicParkTrespasserRecompiled-v0.2.0-windows-x64.zip");
+  CHECK(next && config.checksum_asset_name(*next) == "JurassicParkTrespasserRecompiled-v0.2.0-windows-x64.zip.sha256");
   CHECK(config.restart_executable == temp.path / "trespasser_recomp.exe");
   CHECK(config.install_supported && config.install_unsupported_reason.empty());
+  CHECK(config.amd64_program == (sizeof(void*) == 8 ? "trespasser_recomp.exe" : ""));
   CHECK(config.required_staged_files == required);
 
   TempDir bare;
@@ -884,6 +1062,7 @@ int main() {
   TestSameVersionReplacement();
   TestRollback();
   TestInstallFailures();
+  TestUpgradeFrom32BitRelease();
   TestPackagingNames();
   TestUrlPolicy();
   TestPaths();

@@ -6,6 +6,7 @@
   player's user data (user_data, saves, settings, the game's registry store, caches, logs), downloads, staging and mods
   folders, archives and partial downloads, the game's files, debug information, objects and sources, programs and DLLs
   that are not the listed ones, and files that mention this machine's folders or carry DEBUG_SAULO diagnostics.
+  The ZIP named for the updater of the 32-bit releases must be a copy of the release ZIP beside it, and is checked the same way.
   A ZIP is also checked as the asset itself: its name from config\release.json and the project VERSION, one root folder of
   that name, the .sha256 file beside it, and the version of the program inside. It is unpacked next to itself, checked
   and removed.
@@ -23,6 +24,7 @@ if ((Get-Content -LiteralPath (Join-Path $Root 'CMakeLists.txt') -Raw) -notmatch
 }
 $Version = $Matches[1]
 $AssetName = "$($Release.asset_prefix)-v$Version-$($Release.windows_suffix)"
+$BridgeName = "$($Release.asset_prefix)-v$Version-$($Release.windows_bridge_suffix)"
 
 # Folders and files of the player or of the game.
 $ForbiddenNames = @('user_data', 'user_data.migrating', 'user', 'saves', 'cache', 'logs', 'downloads', 'staging', 'mods',
@@ -34,9 +36,10 @@ $ForbiddenPatterns = @('*.7z', '*.partial', 'SAVEGAME.*', '*.swp', '*.scx', '*.s
 
 # The installed updater refuses a later package without these (required_staged_files in launcher\update_config.cpp).
 $UpdaterRequiredFiles = @($Release.program, $Release.updater)
-$RuntimeDlls = @('vcruntime140.dll', 'msvcp140.dll')
+$RuntimeDlls = @('vcruntime140.dll', 'vcruntime140_1.dll', 'msvcp140.dll', 'msvcp140_2.dll')
 $RequiredFiles = @('README.txt', 'licenses\LICENSE.txt', 'licenses\LEGAL.txt', 'licenses\THIRD-PARTY-LICENSES.txt',
-    'assets\launcher\header-art.png', 'assets\launcher\sponsor-heart.png')
+    'licenses\FFmpeg-LGPL-2.1.txt', 'licenses\FFMPEG-SOURCE.txt', 'assets\launcher\header-art.png',
+    'assets\launcher\sponsor-heart.png') + $RuntimeDlls
 
 $Latin1 = [Text.Encoding]::GetEncoding(28591)
 $LocalPaths = foreach ($local in @($Root, $env:USERPROFILE) | Where-Object { $_ }) {
@@ -157,6 +160,8 @@ function Test-ReleaseFolder([string]$Dir) {
             if (-not $atRoot -or $UpdaterRequiredFiles -notcontains $item.Name) { $problems.Add("unlisted program: $relative") }
         } elseif ($item.Extension -eq '.dll') {
             if (-not $atRoot -or $RuntimeDlls -notcontains $item.Name) { $problems.Add("unlisted DLL: $relative") }
+            $library = Read-PeImage ([IO.File]::ReadAllBytes($item.FullName))
+            if ($library -and $library.Machine -ne 0x8664) { $problems.Add("$relative is not a 64-bit library") }
         }
         $bytes = [IO.File]::ReadAllBytes($item.FullName)
         $text = $Latin1.GetString($bytes)
@@ -187,8 +192,11 @@ function Test-ReleaseFolder([string]$Dir) {
     }
     if ($programFacts) {
         if ($programFacts.Subsystem -ne 2) { $problems.Add("$($Release.program) is not a Windows-subsystem program (subsystem $($programFacts.Subsystem))") }
-        # The guest needs the host below its 2 GB window, so this program stays 32-bit and without ASLR by design.
-        if ($programFacts.Machine -ne 0x14C) { $problems.Add("$($Release.program) is not the 32-bit recomp host (machine 0x$($programFacts.Machine.ToString('X4')))") }
+        if ($programFacts.Machine -ne 0x8664) {
+            $problems.Add("$($Release.program) is not the 64-bit program (machine 0x$($programFacts.Machine.ToString('X4')))")
+        } elseif (($programFacts.DllCharacteristics -band 0x160) -ne 0x160) {
+            $problems.Add("$($Release.program) lacks the x64 PE mitigations (Dynamic base, NX, High Entropy VA)")
+        }
         if ($programFacts.Pdb) { $problems.Add("$($Release.program) names a PDB: $($programFacts.Pdb)") }
         foreach ($section in $programFacts.Sections) {
             if ($section -match '^\.z?debug_' -or $section -eq '.gnu_debugdata') { $problems.Add("$($Release.program) holds debug sections: $section") }
@@ -196,7 +204,7 @@ function Test-ReleaseFolder([string]$Dir) {
     }
     if ($updaterFacts) {
         if ($updaterFacts.Subsystem -ne 2) { $problems.Add("$($Release.updater) is not a Windows-subsystem program (subsystem $($updaterFacts.Subsystem))") }
-        # The standalone helper is the CLANG64 x64 build; the 32-bit host starts it on Windows 10/11 x64.
+        # The standalone helper is the CLANG64 x64 build.
         if ($updaterFacts.Machine -ne 0x8664) {
             $problems.Add("$($Release.updater) is not the x86-64 release helper (machine 0x$($updaterFacts.Machine.ToString('X4')))")
         }
@@ -225,7 +233,16 @@ if (Test-Path -LiteralPath $full -PathType Leaf) {
     Add-Type -AssemblyName System.IO.Compression, System.IO.Compression.FileSystem
     $problems = New-Object System.Collections.Generic.List[string]
     $leaf = Split-Path $full -Leaf
-    if ($leaf -ne "$AssetName.zip") { $problems.Add("the ZIP is named $leaf, the updater downloads $AssetName.zip") }
+    if ($leaf -eq "$BridgeName.zip") {
+        $canonical = Join-Path (Split-Path $full -Parent) "$AssetName.zip"
+        if (-not (Test-Path -LiteralPath $canonical -PathType Leaf)) {
+            $problems.Add("$leaf must be checked beside $AssetName.zip, the ZIP it copies")
+        } elseif ((Get-FileHash -Algorithm SHA256 -LiteralPath $canonical).Hash -ne (Get-FileHash -Algorithm SHA256 -LiteralPath $full).Hash) {
+            $problems.Add("$leaf is not a copy of $AssetName.zip")
+        }
+    } elseif ($leaf -ne "$AssetName.zip") {
+        $problems.Add("the ZIP is named $leaf, the updater downloads $AssetName.zip")
+    }
     $checksum = "$full.sha256"
     if (-not (Test-Path -LiteralPath $checksum -PathType Leaf)) {
         $problems.Add("missing $leaf.sha256 beside the ZIP")

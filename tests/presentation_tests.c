@@ -994,8 +994,139 @@ static void test_menu_hold_is_independent_of_the_sizes(void) {
     CHECK(held == 32 && h.released);
 }
 
+static int shape_matches(jpt_size_t a, jpt_size_t b) {
+    const double x = (double)a.width / a.height, y = (double)b.width / b.height;
+    return x > y * 0.98 && x < y * 1.02;
+}
+
+/* The picture is never stretched: the 3D target has the guest screen's shape, or is the box that shape stands in for. */
+static void test_display_plan_never_stretches(void) {
+    static const int presets[] = { 1, 2, 3, 4 };
+    static const int monitors[][2] = { { 1920, 1080 }, { 2560, 1440 }, { 3840, 2160 }, { 3440, 1440 }, { 1366, 768 } };
+    for (int aspect = 0; aspect < JPT_ASPECT_COUNT; aspect++) {
+        const jpt_size_t compat = { jpt_aspects[aspect].compat_w, jpt_aspects[aspect].compat_h };
+        for (size_t p = 0; p < sizeof presets / sizeof presets[0]; p++) {
+            jpt_size_t box = jpt_display_box(presets[p], 0, 0, aspect, 0, 0);
+            jpt_display_plan_t plan = jpt_display_plan(box, aspect, 0);
+            CHECK(box.width > 0 && box.height > 0);
+            CHECK(plan.gameplay.width == compat.width && plan.gameplay.height == compat.height);
+            CHECK(plan.target.width == box.width && plan.target.height == box.height);
+            CHECK(shape_matches(plan.target, plan.gameplay));
+        }
+        for (size_t m = 0; m < sizeof monitors / sizeof monitors[0]; m++) {
+            jpt_size_t box = jpt_display_box(JPT_RENDER_NATIVE, 0, 0, aspect, monitors[m][0], monitors[m][1]);
+            jpt_display_plan_t plan = jpt_display_plan(box, aspect, 0);
+            CHECK(box.width <= monitors[m][0] && box.height <= monitors[m][1]);
+            CHECK(box.width == monitors[m][0] || box.height == monitors[m][1]);
+            CHECK(shape_matches(box, plan.gameplay) && shape_matches(plan.target, plan.gameplay));
+            CHECK(plan.target.width <= box.width && plan.target.height <= box.height);
+        }
+    }
+}
+
+static void test_display_plan_original_and_custom(void) {
+    jpt_size_t none = jpt_display_box(JPT_RENDER_ORIGINAL, 0, 0, JPT_ASPECT_16_9, 1920, 1080);
+    jpt_display_plan_t plan = jpt_display_plan(none, JPT_ASPECT_16_9, 0);
+    jpt_size_t custom = jpt_display_box(-1, 2048, 1152, JPT_ASPECT_16_9, 3840, 2160);
+    CHECK(none.width == 0 && none.height == 0);
+    CHECK(plan.gameplay.width == 1024 && plan.gameplay.height == 576 && plan.target.width == 1024 && plan.target.height == 576);
+    CHECK(custom.width == 2048 && custom.height == 1152);
+    plan = jpt_display_plan(custom, JPT_ASPECT_16_9, 0);
+    CHECK(plan.target.width == 2048 && plan.gameplay.width == 1024);
+    plan = jpt_display_plan(jpt_display_box(2, 0, 0, JPT_ASPECT_4_3, 0, 0), JPT_ASPECT_4_3, 0);
+    CHECK(plan.gameplay.width == 800 && plan.gameplay.height == 600 && plan.target.width == 1920 && plan.target.height == 1440);
+}
+
+/* The Windows x86 Direct3D 11 path plays at the box itself, inside the gameplay budget. */
+static void test_display_plan_native_gameplay_is_the_x86_one(void) {
+    jpt_size_t box = jpt_display_box(2, 0, 0, JPT_ASPECT_16_9, 0, 0);
+    jpt_display_plan_t plan = jpt_display_plan(box, JPT_ASPECT_16_9, 1);
+    jpt_size_t eight_k = { 7680, 4320 };
+    CHECK(plan.gameplay.width == 1920 && plan.gameplay.height == 1080 && plan.software.width == 1024);
+    CHECK(plan.target.width == 1920 && plan.target.height == 1080);
+    plan = jpt_display_plan(eight_k, JPT_ASPECT_16_9, 1);
+    CHECK((long long)plan.gameplay.width * plan.gameplay.height <= JPT_GAMEPLAY_MAX_PIXELS && shape_matches(plan.gameplay, eight_k));
+    CHECK(plan.gameplay.width % 8 == 0 && plan.gameplay.height % 8 == 0);
+}
+
+/* Hor+: the vertical view of the 4:3 original, widened by the shape of the gameplay screen. */
+static void test_display_plan_hor_plus(void) {
+    for (int aspect = 0; aspect < JPT_ASPECT_COUNT; aspect++) {
+        const jpt_display_plan_t plan = jpt_display_plan(jpt_display_box(1, 0, 0, aspect, 0, 0), aspect, 0);
+        const double expected = ((double)jpt_aspects[aspect].num / jpt_aspects[aspect].den) / (4.0 / 3.0);
+        const double scale = jpt_hor_plus_scale(plan.gameplay.width, plan.gameplay.height);
+        CHECK(scale > expected * 0.99 && scale < expected * 1.01);
+    }
+}
+
+/* The game's options list holds 20 sizes, unchecked: the mode list never exceeds it, whatever the monitor and aspect. */
+static void test_display_mode_list_fits_the_games_table(void) {
+    static const int screens[][2] = { { 0, 0 }, { 1366, 768 }, { 1920, 1080 }, { 3840, 2160 }, { 7680, 4320 } };
+    for (int aspect = 0; aspect < JPT_ASPECT_COUNT; aspect++) {
+        const jpt_size_t gameplay = { jpt_aspects[aspect].compat_w, jpt_aspects[aspect].compat_h };
+        for (size_t s = 0; s < sizeof screens / sizeof screens[0]; s++) {
+            jpt_size_t modes[JPT_DISPLAY_MODE_LIMIT + 4];
+            const int count = jpt_display_modes(gameplay, gameplay, screens[s][0], screens[s][1], modes, JPT_DISPLAY_MODE_LIMIT + 4);
+            int found = 0;
+            CHECK(count > 0 && count <= JPT_DISPLAY_MODE_LIMIT);
+            for (int i = 0; i < count; i++) {
+                found += modes[i].width == gameplay.width && modes[i].height == gameplay.height;
+                CHECK(jpt_display_mode_listed(gameplay, gameplay, screens[s][0], screens[s][1], modes[i].width, modes[i].height));
+                for (int j = i + 1; j < count; j++) CHECK(modes[i].width != modes[j].width || modes[i].height != modes[j].height);
+                if (screens[s][0] > 0 && !(modes[i].width == gameplay.width && modes[i].height == gameplay.height))
+                    CHECK(modes[i].width <= screens[s][0] && modes[i].height <= screens[s][1]);
+            }
+            CHECK(found == 1);
+            CHECK(jpt_display_mode_listed(gameplay, gameplay, screens[s][0], screens[s][1], gameplay.width, gameplay.height));
+            CHECK(!jpt_display_mode_listed(gameplay, gameplay, screens[s][0], screens[s][1], 641, 480));
+            CHECK(!jpt_display_mode_listed(gameplay, gameplay, screens[s][0], screens[s][1], 3840, 2160));
+        }
+    }
+}
+
+static void test_display_mode_list_with_two_gameplay_modes(void) {
+    const jpt_size_t hardware = { 2560, 1440 }, software = { 1024, 576 };
+    jpt_size_t modes[JPT_DISPLAY_MODE_LIMIT];
+    int count = jpt_display_modes(hardware, software, 1920, 1080, modes, JPT_DISPLAY_MODE_LIMIT), seen = 0;
+    CHECK(count == 9 + 2);
+    for (int i = 0; i < count; i++)
+        seen += (modes[i].width == 2560 && modes[i].height == 1440) || (modes[i].width == 1024 && modes[i].height == 576);
+    CHECK(seen == 2);
+    CHECK(jpt_display_mode_listed(hardware, software, 1920, 1080, 2560, 1440));
+}
+
+/* The 64-bit host takes the same steps as the x86 one, and declares the DPI awareness the x86 host sets at start. */
+static void test_host64_display_wiring(void) {
+    char* features = read_file(SOURCE_FILE("src/linux/linux_features.c"));
+    char* ddraw = read_file(SOURCE_FILE("src/linux/linux_ddraw.c"));
+    char* advapi = read_file(SOURCE_FILE("src/linux/linux_advapi32.c"));
+    char* vulkan = read_file(SOURCE_FILE("src/linux/linux_vulkan.c"));
+    char* manifest = read_file(SOURCE_FILE("src/compat/win64/host64.manifest"));
+    char* hotkeys = read_file(SOURCE_FILE("src/linux/linux_hostkeys.c"));
+    CHECK(features && strstr(features, "widescreen_install_modes()") && strstr(features, "widescreen_install_camera(cfg->aspect)") &&
+          strstr(features, "lx_display_configure(cfg, wide)") && strstr(features, "terrain_quality_set_render_height"));
+    CHECK(ddraw && strstr(ddraw, "lx_display_modes(") && strstr(ddraw, "lx_display_mode_listed(") && !strstr(ddraw, "k_modes"));
+    CHECK(advapi && strstr(advapi, "lx_display_registry_value(name, &value)"));
+    CHECK(vulkan && strstr(vulkan, "lx_display_box(&g_vk.cfg"));
+    CHECK(manifest && strstr(manifest, "PerMonitorV2") && strstr(manifest, "<dpiAware"));
+    CHECK(hotkeys && strstr(hotkeys, "lx_features_display_mode_changed("));
+    free(hotkeys);
+    free(features);
+    free(ddraw);
+    free(advapi);
+    free(vulkan);
+    free(manifest);
+}
+
 int main(void) {
     test_four_by_three_in_widescreen_hosts();
+    test_display_plan_never_stretches();
+    test_display_plan_original_and_custom();
+    test_display_plan_native_gameplay_is_the_x86_one();
+    test_display_plan_hor_plus();
+    test_display_mode_list_fits_the_games_table();
+    test_display_mode_list_with_two_gameplay_modes();
+    test_host64_display_wiring();
     test_other_shapes();
     test_stretch_fills_the_client();
     test_view_does_not_depend_on_order();

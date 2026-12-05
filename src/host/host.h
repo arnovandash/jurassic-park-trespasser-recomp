@@ -12,6 +12,7 @@
 #include "guest_features.h"
 #include "host_input.h"
 #include "lift_registry.h"
+#include "render_host.h"
 
 int host_log_open(const char* dir, const char* file);
 const char* host_log_path(void);
@@ -92,7 +93,6 @@ recomp_func_t ddraw_trace_lookup(uint32_t va);
 unsigned ddraw_trace_entry_count(void);
 int ddraw_trace_name(uint32_t va, char* out, int cap);
 int ddraw_trace_last_call(char* out, int cap);
-const char* ddraw_hresult_text(uint32_t hr, char* buf, size_t cap);
 
 int ddraw_compat_init(int enabled);
 int ddraw_compat_active(void);
@@ -106,17 +106,6 @@ recomp_func_t selfmod_lookup(uint32_t va);
 /* While set, every SelfMod entry goes to the host function the interceptor returns instead of the native code. */
 typedef recomp_func_t (*selfmod_interceptor_t)(uint32_t va);
 void selfmod_intercept(selfmod_interceptor_t interceptor);
-unsigned long selfmod_entries(void);
-double selfmod_total_ms(void);
-#define GUEST_PROFILE_MAX_SLOTS 64
-unsigned guest_profile_slots(void);
-const char* guest_profile_slot_name(unsigned slot);
-void guest_profile_snapshot(unsigned* out);
-int guest_profile_running(void);
-/* The slots of the physics code's stages, and the time one sample stands for. */
-int guest_profile_slot_physics(unsigned slot);
-double guest_profile_sample_ms(void);
-void selfmod_report(double frames, double frame_ms);
 
 void diagnostics_install(unsigned watchdog_seconds);
 /* Installs the fault handler and the crash dump before the launcher runs (host faults only until the game's ranges are
@@ -136,16 +125,9 @@ void window_host_configure(int borderless, int monitor, int window_w, int window
 int window_host_monitor_size(int monitor, int* width, int* height);
 /* The game's screen size; the presentation follows it when a frame of this generation is about to be shown. */
 void window_host_set_display(HWND window, int width, int height, unsigned generation);
-void window_host_frame_commit(unsigned generation);
 void window_host_clear_display(HWND window);
-HWND window_host_surface(HWND window);
-void window_host_frame_presented(void);
-/* The same for a frame a render thread presented, at that time (jpt_rq_now_ns). */
-void window_host_frame_presented_at_ns(int64_t done_ns);
 /* The refresh rate of the monitor showing the game window; 0 when unknown. */
 double window_host_refresh_hz(void);
-/* A swap chain was made for the presentation surface (1) or released (0). */
-void window_host_presentation_target(int ready);
 void window_host_release_cursor(void);
 /* The host's menu opened or closed: the pointer is freed for it, or captured again for the game. */
 void window_host_input_changed(void);
@@ -153,7 +135,6 @@ void window_host_input_changed(void);
 void window_host_level_load_begin(void);
 /* A level load ended: the game gets the activation change it was kept from during the load. */
 void window_host_level_load_done(void);
-void window_host_view_size(int* width, int* height);
 /* While on, the game's cursor and mouse messages are in its 640x480 UI canvas, centred in its screen (ui_canvas.c). */
 void window_host_set_ui_canvas(int on);
 /* The game's current screen (its virtual display mode); 0x0 when none is set. */
@@ -162,8 +143,6 @@ void window_host_display_size(int* width, int* height);
 void window_host_set_title_sizes(int hardware_w, int hardware_h, int software_w, int software_h);
 void window_host_input_summary(void);
 const char* window_host_close_origin(void);
-/* Presentation stops once the host is closing the game; the game's frames still run. */
-int window_host_frames_allowed(void);
 /* exit_policy.c drives the last phases: the CRT's exit, its atexit handlers done, the host's cleanup. */
 void window_host_crt_exiting(void);
 void window_host_guest_stopped(void);
@@ -209,33 +188,11 @@ int d3dr_startup(void);
 int d3dr_hardware(void);
 /* The 3D view the game last drew a scene into, as fractions of the render target (x, y, w, h); 0 before any scene. */
 int d3dr_scene_view(float out[4]);
-const char* d3dr_name(void);
 /* One polygon the game rasterises itself into the surface, inside this box of its raster, whose first pixel is
  * origin_bytes into the surface; about to Lock it or already holding the Lock; reads: its primitive is not known to
  * only store pixels. */
 void d3dr_cpu_polygon(void* surface_iface, const long box[4], uint32_t origin_bytes, int reads);
 void d3dr_cpu_polygon_done(void);
-/* A perspective-textured polygon drawn by the GPU in place of the software primitive, in the surface's pixels; 0 when
- * the target cannot take it (the caller then draws it on the CPU). */
-typedef struct {
-    float x[64], y[64]; /* the raster's view pixels: origin_bytes from the surface's first pixel */
-    unsigned count;
-    uint32_t origin_bytes;
-    float plane[4][3]; /* u/z, v/z, 1/z: value at origin, per pixel x, per row; plane[3] = origin x, y */
-    int clamped;
-    float umin, umax, vmax;
-    uint32_t line, umask, tile_mask;
-    const uint8_t* texels;
-    uint32_t texel_bytes;
-    const uint16_t* clut;
-    uint32_t clut_entries;
-    uint32_t kind; /* GPU_POLYGON_TEXTURE: 8-bit texels in the CLUT; GPU_POLYGON_BUMP: 16-bit texels, bump table */
-    const uint8_t* bump_table;
-    uint32_t light_theta;
-} gpu_texture_polygon_t;
-#define GPU_POLYGON_TEXTURE 0u
-#define GPU_POLYGON_BUMP 1u
-typedef enum { GPU_POLYGON_READY, GPU_POLYGON_NO_TARGET, GPU_POLYGON_BUSY, GPU_POLYGON_NO_RESOURCES } gpu_polygon_status_t;
 /* Before the polygon's spans run: the target, the resources, the uploads and the order against CPU polygons. */
 gpu_polygon_status_t d3dr_texture_polygon_prepare(void* surface_iface, const gpu_texture_polygon_t* p);
 /* Draws a polygon d3dr_texture_polygon_prepare accepted. */
@@ -266,14 +223,9 @@ int d3dr_set_debug_output(const char* mode);
 void d3dr_summary(void);
 /* guest_overrides.c: the lifted functions of guest_override_list.h (guest_abi.h declares the installs). */
 /* Host kernels byte-exact with the lifted functions they replace (tests/water_tests.c). */
-void guest_kernels_install(void);
-/* widescreen.c: lifts the mode table's width cap and makes the main camera Hor+; 0 when a site is missing. */
-int widescreen_install_modes(void);
+#include "guest_kernels.h"
 /* game_text.c: the gameplay text overlay keeps its share of the screen height and is drawn aliased. */
 void game_text_install(void);
-int game_text_drawing(void);
-/* The overlay's TextOutA calls reach shim_TextOutA, so each string's box is known before it is drawn. */
-int game_text_boxes_known(void);
 void shim_TextOutA(void);
 /* l10n.c */
 void shim_LoadStringA(void);
@@ -287,27 +239,10 @@ int present_take_text_layer(void** texture, int* legacy_w, int* legacy_h, int* l
 /* ui_canvas.c: the game's 640x480 menus and dialogs on a larger game screen draw into an offscreen canvas the
  * renderer scales over the frame. */
 void ui_canvas_install(void);
-void menu_audio_install(void);
-/* engine_limits.c */
-void engine_limits_install(int hardware);
-/* A new world: every partition address may now name another object. */
-void engine_limits_level_loaded(void);
-void engine_limits_log(int hardware, const char* filter, unsigned msaa, int vsync);
-void engine_limits_summary(unsigned long long hardware_draw_calls);
 /* texture_streaming.c: the game's per-frame Direct3D texture upload window. */
 void texture_streaming_install(void);
-void texture_streaming_log(void);
 void texture_streaming_summary(void);
-/* Image-cache decisions at exit (engine_limits.c). */
-void engine_limits_cache_summary(void);
 void shim_GetTickCount(void);
-/* engine_heaps.c: the engine's fixed heaps (scene polygons and vertices, terrain) and their commits. */
-void engine_heaps_install(void);
-void engine_heaps_log(void);
-/* Inside a RasterBlt from another raster onto the game's screen. */
-int ui_screen_blt_writes_only(void);
-/* A present now would show a blank screen between two menu frames (ui_present_held): the last frame stays up. */
-int ui_canvas_present_held(void);
 /* The gameplay picture the game froze behind its pause menus (RGB565), as its own save thumbnail is taken from. */
 int ui_frozen_picture(const uint16_t** bits, int* w, int* h, long* pitch);
 /* io_trace.c: the game's Installed Directory, where its saves are. */
@@ -318,55 +253,28 @@ void d3dr_set_frontend(const uint32_t* pixels, int w, int h, const RECT* dirty);
 /* The pointer sprite (size x size, premultiplied) with its corner at x, y of the game's screen; NULL hides it. */
 void d3dr_set_frontend_pointer(const uint32_t* sprite, int size, unsigned generation, int x, int y);
 int d3dr_frontend_failed(void);
-void d3dr_frontend_release(void);
 /* The frame Direct3D 11 presents for a game screen of guest_w x guest_h: the size an HD layer should have. */
 int d3dr_frame_size(int guest_w, int guest_h, int* w, int* h);
 /* --render-resolution's box; 0x0 when there is none. */
 void d3dr_render_box(unsigned* w, unsigned* h);
 /* video_hd.c: the game's Smacker videos (CVideoWnd::Play) presented in HD on a surface of their own. */
 void video_hd_install(void);
-/* A present of the game's screen; 1 when the video surface showed it. gamma: DDGAMMARAMP. */
-/* An HD video is playing: its frames are drawn with the immediate context. */
-int video_hd_playing(void);
-int video_hd_present(HWND window, const BYTE* bits, LONG pitch, const RECT* source, int rgb565, const uint16_t* gamma);
-/* After each Present of the game's own surface. */
-void video_hd_main_presented(void);
-void video_hd_release(void);
 /* The next Play only (vl_play_mode_t); it is AUTO again from the one after. */
 void video_hd_force(int mode);
 /* Inside Play: the Smacker frame on screen and the picture's rectangle on the game's screen. */
 int video_hd_picture(int32_t* frame, int* x, int* y, int* w, int* h);
 /* video_subtitles.c: the dialogue of the retail videos drawn over the picture (key video_subtitles). */
-typedef struct {
-    const uint32_t* pixels; /* premultiplied BGRA, w x h */
-    int x, y, w, h;         /* on the target */
-    unsigned generation;    /* changes with the pixels */
-} video_subtitle_image_t;
 void video_subtitles_configure(int enabled, const char* game_dir);
 void video_subtitles_begin(const char* guest_name);
 void video_subtitles_end(void);
 /* The subtitle on screen for a target_w x target_h target whose picture is at px, py (pw x ph); NULL for none. */
 const video_subtitle_image_t* video_subtitles_image(int target_w, int target_h, int px, int py, int pw, int ph);
-/* The same for the game's screen as presented (screen_w x screen_h scaled to target_w x target_h). */
-const video_subtitle_image_t* video_subtitles_for_screen(int screen_w, int screen_h, int target_w, int target_h);
-struct ID3D11RenderTargetView;
-/* Hardware renderer: the image drawn over a render target. */
-void d3dr_draw_video_subtitle(struct ID3D11RenderTargetView* target, int width, int height,
-                              const video_subtitle_image_t* image);
 /* video_test.c: the Video Test panel, with the main menu alone in front. No key opens it. */
 void video_test_f5(void);
-int video_test_visible(void);
-struct ID3D11Device;
-struct ID3D11DeviceContext;
-struct ID3D11RenderTargetView;
-/* Before each Present of the game's own surface: the panel over its back buffer. */
-void video_test_overlay(struct ID3D11Device* device, struct ID3D11DeviceContext* context,
-                        struct ID3D11RenderTargetView* target, int width, int height);
 /* A mouse message of the game window while the panel shows: 1 when the game must not get it. */
 int video_test_mouse(UINT msg, WPARAM wparam, LPARAM lparam);
 /* In the menu frame, before the game draws it: a requested playback runs here. */
 void video_test_ui_frame(void);
-void video_test_release(void);
 /* debug_menu.h: F10 Cheats in a level or with the main menu alone in front, and F3 Objectives in a level. */
 /* overlay.c: the one owner of the host's interfaces over gameplay (overlay_policy.h kinds). */
 
@@ -399,9 +307,6 @@ int debug_menu_key(UINT msg, WPARAM wparam, LPARAM lparam);
 /* A mouse message over the open menu, x and y in the presentation surface's pixels: 1 when the menu took it. */
 int debug_menu_mouse(UINT msg, int x, int y);
 void debug_menu_windows_init(void);
-int debug_menu_overlay_is_wanted(void);
-void debug_menu_overlay(struct ID3D11Device* device, struct ID3D11DeviceContext* context,
-                        struct ID3D11RenderTargetView* target, int width, int height);
 #ifndef OVERLAY_TILE_SHIFT
 #define OVERLAY_TILE_SHIFT 5
 #endif
@@ -412,7 +317,6 @@ typedef struct {
 int debug_menu_overlay_rgba(uint8_t* rgba, int width, int height, overlay_tiles_t* tiles);
 struct dmp_gpu_draw_s;
 int debug_menu_overlay_gpu(struct dmp_gpu_draw_s* out, int width, int height);
-void debug_menu_release(void);
 HWND window_host_game_window(void);
 /* window_host.c: the presentation surface inside the game window's client. */
 int window_host_view_rect(RECT* view);
@@ -465,7 +369,6 @@ void dispatch_cache_counts(unsigned long long* hits, unsigned long long* misses)
 /* guest_profile.c: sampled guest CPU time, logged with the 5-second performance lines (--perf-log) and at exit. */
 void guest_profile_start(HANDLE guest_thread);
 void guest_profile_add_worker(HANDLE thread, uint32_t entry);
-void guest_profile_window(void);
 void guest_profile_summary(void);
 /* "[shutdown] guest threads <when>: N" and one line per worker still running. */
 void guest_threads_log(const char* when);

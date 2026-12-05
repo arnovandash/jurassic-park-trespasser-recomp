@@ -35,6 +35,7 @@ void lx_mouse_reset(void);
 /* Mouse sensitivity (the launcher setting, 0.25 to 4.00): scales the mouse look only, the fractions carry to the next motion. */
 void lx_mouse_set_sensitivity(float value);
 void lx_mouse_set_focus(int focused);
+int lx_mouse_focused(void);
 void lx_mouse_set_cursor_count(int count);
 /* Derives the input state and applies it to the backend; logs when the applied state changes. */
 void lx_mouse_update(void);

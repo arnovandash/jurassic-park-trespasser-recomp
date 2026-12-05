@@ -4,16 +4,18 @@
   updater downloads. Local only: nothing is published, tagged or uploaded.
 .DESCRIPTION
   The names come from config\release.json and the version from the project VERSION in CMakeLists.txt, the same sources the
-  launcher is built from. Builds the host with tools\build.ps1 -Config Release (clang-cl x86 + lld-link) and the helper with
-  tools\build-updater.ps1 (MSYS2 CLANG64 x64, static) unless -SkipBuild, then stages trespasser_recomp.exe, trg-updater.exe,
-  the Visual C++ runtime DLLs the program imports (app-local), the assets the program reads next to itself, README.txt and
-  the licence texts.
+  launcher is built from. Builds the AMD64 program with tools\build.ps1 -Config Release (clang-cl + lld-link) and the helper
+  with tools\build-updater.ps1 (MSYS2 CLANG64 x64, static) unless -SkipBuild, then stages trespasser_recomp.exe,
+  trg-updater.exe, the x64 Visual C++ runtime DLLs the program imports (app-local), the assets the program reads next to
+  itself, README.txt and the licence texts.
   Debug information, objects and every file of the player or of the game stay out: the program's PDB and the helper's
   .debug go to dist\<name>-symbols\, which is not packaged.
   The staged folder and the finished ZIP are checked with tools\verify-release.ps1 before the .sha256 is written.
+  The same ZIP is then copied under the name the updater of the 32-bit releases asks for, with its own .sha256; every release
+  publishes both names while players still run that version.
 .PARAMETER SkipBuild
-  Packages the existing build\cmake\clangcl-x86-release and the existing CLANG64 helper instead of building them first;
-  the build folder's cache must say clang-cl + lld-link, i686 Release.
+  Packages the existing build\cmake\clangcl-x64-release and the existing CLANG64 helper instead of building them first;
+  the build folder's cache must say clang-cl + lld-link, Release, with the pinned FFmpeg.
 .PARAMETER Clean
   Passes -Clean to tools\build.ps1.
 .PARAMETER VerifyOnly
@@ -46,7 +48,8 @@ if ($cmake -notmatch '(?m)^project\(trespasser_recomp VERSION ([0-9]+\.[0-9]+\.[
 $version = $Matches[1]
 $name = "$($release.asset_prefix)-v$version-$($release.windows_suffix)"
 
-$buildDir = Join-Path $root 'build\cmake\clangcl-x86-release'
+$buildDir = Join-Path $root 'build\cmake\clangcl-x64-release'
+$programDir = Join-Path $buildDir 'bin'
 $updaterBuild = Join-Path $root 'build\cmake\clang64-release\trg-updater-clang64'
 $updaterDebug = Join-Path $updaterBuild 'trg-updater.debug'
 $dist = Join-Path $root 'dist'
@@ -54,10 +57,13 @@ $stage = Join-Path $dist $name
 $symbols = Join-Path $dist "$name-symbols"
 $zip = Join-Path $dist "$name.zip"
 $sha = "$zip.sha256"
+$bridge = "$($release.asset_prefix)-v$version-$($release.windows_bridge_suffix)"
+$bridgeZip = Join-Path $dist "$bridge.zip"
+$bridgeSha = "$bridgeZip.sha256"
 
 if (-not $SkipBuild) {
-    Write-Step 'Building the Release host (tools\build.ps1 -Config Release, clang-cl + lld-link)'
-    $arguments = @{ Config = 'Release'; Toolchain = 'clang-cl' }
+    Write-Step 'Building the Release program (tools\build.ps1 -Config Release, AMD64, clang-cl + lld-link)'
+    $arguments = @{ Arch = 'x64'; Config = 'Release' }
     if ($Clean) { $arguments.Clean = $true }
     & (Join-Path $PSScriptRoot 'build.ps1') @arguments
     if ($LASTEXITCODE -ne 0) { Stop-Tool "tools\build.ps1 failed with exit code $LASTEXITCODE" }
@@ -66,7 +72,7 @@ if (-not $SkipBuild) {
     if ($LASTEXITCODE -ne 0) { Stop-Tool "tools\build-updater.ps1 failed with exit code $LASTEXITCODE" }
 }
 
-$program = Join-Path $buildDir $release.program
+$program = Join-Path $programDir $release.program
 $updater = Join-Path $updaterBuild $release.updater
 foreach ($file in $program, $updater) {
     if (-not (Test-Path -LiteralPath $file -PathType Leaf)) {
@@ -93,8 +99,8 @@ foreach ($tool in @(@('CMAKE_C_COMPILER', '^clang-cl(\.exe)?$'), @('CMAKE_CXX_CO
         Stop-Tool "$buildDir was not configured with clang-cl + lld-link ($($tool[0]) is '$toolName'): build it with tools\build.ps1 -Config Release"
     }
 }
-if ((Get-CmakeCacheValue $cache 'CMAKE_C_COMPILER_TARGET') -ne 'i686-pc-windows-msvc') {
-    Stop-Tool "$buildDir does not target the MSVC i686 ABI: build it with tools\build.ps1 -Config Release"
+if ("$(Get-CmakeCacheValue $cache 'JPT_FFMPEG_AVCODEC')" -notmatch '-lgpl-smacker-win64[\\/]') {
+    Stop-Tool "$buildDir was configured without the pinned LGPL FFmpeg, so its program skips the videos: build it with tools\build.ps1 -Config Release"
 }
 if ((Get-Item -LiteralPath $program).LastWriteTime -lt (Get-Item -LiteralPath (Join-Path $root 'CMakeLists.txt')).LastWriteTime) {
     Stop-Tool "$program is older than CMakeLists.txt: build again so the version in the program is the packaged one"
@@ -104,10 +110,11 @@ Write-Step "Staging $name"
 foreach ($old in $stage, $symbols) { if (Test-Path -LiteralPath $old) { Remove-Item -LiteralPath $old -Recurse -Force } }
 if (Test-Path -LiteralPath $zip) { Remove-Item -LiteralPath $zip -Force }
 if (Test-Path -LiteralPath $sha) { Remove-Item -LiteralPath $sha -Force }
+foreach ($old in $bridgeZip, $bridgeSha) { if (Test-Path -LiteralPath $old) { Remove-Item -LiteralPath $old -Force } }
 New-Item -ItemType Directory -Force -Path $stage | Out-Null
 
 Copy-Item -LiteralPath $program, $updater -Destination $stage
-$pdbs = @(Get-ChildItem -LiteralPath $buildDir -Filter '*.pdb' -File | Where-Object { $_.BaseName -eq 'trespasser_recomp' })
+$pdbs = @(Get-ChildItem -LiteralPath $programDir -Filter '*.pdb' -File | Where-Object { $_.BaseName -eq 'trespasser_recomp' })
 if ($pdbs.Count -or (Test-Path -LiteralPath $updaterDebug -PathType Leaf)) {
     New-Item -ItemType Directory -Force -Path $symbols | Out-Null
     if ($pdbs.Count) { Copy-Item -LiteralPath $pdbs.FullName -Destination $symbols }
@@ -115,17 +122,17 @@ if ($pdbs.Count -or (Test-Path -LiteralPath $updaterDebug -PathType Leaf)) {
 }
 
 # The program imports the dynamic Visual C++ runtime; it ships beside it (app-local deployment).
-Enter-MsvcX86 | Out-Null
-$redist = Join-Path $env:VCToolsRedistDir 'x86'
+Enter-Msvc 'x64' | Out-Null
+$redist = Join-Path $env:VCToolsRedistDir 'x64'
 $crt = Get-ChildItem -LiteralPath $redist -Directory -Filter 'Microsoft.VC*.CRT' | Select-Object -First 1
 if (-not $crt) { Stop-Tool "the Visual C++ runtime folder was not found in $redist" }
-foreach ($dll in 'vcruntime140.dll', 'msvcp140.dll') {
+foreach ($dll in 'vcruntime140.dll', 'vcruntime140_1.dll', 'msvcp140.dll', 'msvcp140_2.dll') {
     $path = Join-Path $crt.FullName $dll
     if (-not (Test-Path -LiteralPath $path -PathType Leaf)) { Stop-Tool "missing $path" }
     Copy-Item -LiteralPath $path -Destination $stage
 }
 
-$assets = Join-Path $buildDir 'assets'
+$assets = Join-Path $programDir 'assets'
 if (-not (Test-Path -LiteralPath $assets -PathType Container)) { Stop-Tool "missing ${assets}: the build copies the assets next to the program" }
 Copy-Item -LiteralPath $assets -Destination (Join-Path $stage 'assets') -Recurse
 
@@ -135,6 +142,9 @@ New-Item -ItemType Directory -Force -Path $licenses | Out-Null
 Copy-Item -LiteralPath (Join-Path $root 'packaging\licenses\LICENSE.txt') -Destination $licenses
 Copy-Item -LiteralPath (Join-Path $root 'packaging\licenses\THIRD-PARTY-LICENSES.txt') -Destination $licenses
 Copy-Item -LiteralPath (Join-Path $root 'docs\LEGAL.md') -Destination (Join-Path $licenses 'LEGAL.txt')
+foreach ($notice in 'FFmpeg-LGPL-2.1.txt', 'FFMPEG-SOURCE.txt') {
+    Copy-Item -LiteralPath (Join-Path $root "packaging\licenses\$notice") -Destination $licenses
+}
 # The licence texts of the code compiled into the program (the same set as the AppImage: tools/package-linux.sh).
 $builtInLicenses = [ordered]@{
     'SDL'           = 'external\SDL\LICENSE.txt'
@@ -175,7 +185,15 @@ Write-Step 'Checking the ZIP and its checksum'
 & $verify -Path $zip
 if ($LASTEXITCODE -ne 0) { Stop-Tool 'the ZIP failed tools\verify-release.ps1' }
 
+# The 32-bit v0.1.6 updater only asks for this name: the same AMD64 ZIP under it moves those players to the 64-bit program.
+Write-Step "Writing $bridge.zip"
+Copy-Item -LiteralPath $zip -Destination $bridgeZip
+[IO.File]::WriteAllText($bridgeSha, "$hash  $bridge.zip`n", (New-Object Text.UTF8Encoding($false)))
+& $verify -Path $bridgeZip
+if ($LASTEXITCODE -ne 0) { Stop-Tool 'the upgrade ZIP failed tools\verify-release.ps1' }
+
 Write-Ok "$zip"
+Write-Ok "$bridgeZip"
 Write-Host "  SHA-256 $hash"
 foreach ($file in $release.program, $release.updater) {
     Write-Host "  $file SHA-256 $(Get-Sha256 (Join-Path $stage $file))"

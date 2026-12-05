@@ -2,12 +2,16 @@
  * level, a Save through the pause menu, walking away, a Load that puts the player back, Quit to the main menu, a second New
  * Game in the same process, and the game's own Quit to the desktop. Pictures are compared as the game draws them (frames are kept
  * in <user root>/frames, and JPT_LINUX_SESSION_DUMP=<prefix> also writes them out). What the guest still holds when it ends is
- * checked. Needs the installed game; otherwise DATA UNAVAILABLE. */
+ * checked, and the menus' own sound reaches the mixer (no audio device: SDL's dummy output). Needs the installed game; otherwise
+ * DATA UNAVAILABLE. */
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
 
+#include <SDL3/SDL_audio.h>
+
+#include "dsound_compat.h"
 #include "jpt_fs.h"
 #include "jpt_user_data.h"
 #include "linux_boot.h"
@@ -142,6 +146,26 @@ static void drive_click(unsigned frame) {
     if (frame == s_click.frame + 4) mouse(LX_EV_MOUSE_BUTTON, s_click.x, s_click.y, 0), s_click.frame = 0;
 }
 
+static float s_menu_peak;
+static char s_audio_driver[32];
+
+static void note_audio_driver(void) {
+    const char* name = SDL_GetCurrentAudioDriver();
+    if (name && strcmp(name, "dummy") && !s_audio_driver[0]) snprintf(s_audio_driver, sizeof s_audio_driver, "%s", name);
+}
+
+/* The click on New Game plays the menus' selection sound from Menu.tpa; the mixer's output just after it is the proof. */
+static void sample_menu_audio(void) {
+    float out[256 * 2];
+    audio_mixer_t* mixer = dsound_compat_mixer();
+    if (!mixer) return;
+    audio_mixer_mix(mixer, out, 256);
+    for (int i = 0; i < 256 * 2; i++) {
+        const float level = out[i] < 0 ? -out[i] : out[i];
+        if (level > s_menu_peak) s_menu_peak = level;
+    }
+}
+
 static void keep_frame(const char* name, unsigned frame) {
     char path[256];
     snprintf(path, sizeof path, "%s/%s.ppm", FRAMES_DIR, name);
@@ -189,12 +213,14 @@ static void run_script(unsigned frame) {
 
 static void hook(unsigned frame, void* user) {
     (void)user;
+    note_audio_driver();
     drive_click(frame);
     if (frame < 300) return;
     if (frame == 300) {
         s_click.frame = 302, s_click.x = 310, s_click.y = 105;
         T.wait_from = 310;
     }
+    if (frame >= 304 && frame < 340) sample_menu_audio();
     if (frame > 310) run_script(frame);
 }
 
@@ -295,7 +321,13 @@ int main(int argc, char** argv) {
           r.at_stop.stream_views, r.at_stop.finds, r.at_stop.ddraw_surfaces, r.at_stop.audio_buffers, r.at_stop.smack_objects);
     CHECK(r.at_stop.files <= 1 && r.at_stop.guest_threads <= 2, "the game leaves its level swap file and its streaming thread to the process exit (%u files, %u threads)",
           r.at_stop.files, r.at_stop.guest_threads);
+    CHECK(r.status == LX_BOOT_EXITED && r.crt_exit_from_entry && r.exit_code == 1 && lx_boot_process_exit_code(&r) == 0,
+          "the game's own Quit to the desktop is WinMain's 1 through exit() and the process exit code 0, as on x86 (%s, exit %u, process %d)",
+          lx_boot_status_name(r.status), r.exit_code, lx_boot_process_exit_code(&r));
     CHECK(T.action >= 39, "the script ran to its Quit to the desktop (%u of %zu steps)", T.action, sizeof k_script / sizeof k_script[0]);
+    CHECK(!s_audio_driver[0], "the headless run never opens a real audio device (opened: %s)", s_audio_driver[0] ? s_audio_driver : "none");
+    printf("  main menu sound after the click: mixer peak %.4f\n", s_menu_peak);
+    CHECK(s_menu_peak > 0.01f, "the main menu's click plays its sound from Menu.tpa: the mixer is not silent (peak %.4f)", s_menu_peak);
     CHECK(distinct_colours("level_a") > 40, "the first level is a picture (%u colours)", distinct_colours("level_a"));
     CHECK(file_size(USER_ROOT "/saves/SAVEGAME.000") > 100000, "the Save wrote SAVEGAME.000 (%ld bytes)", file_size(USER_ROOT "/saves/SAVEGAME.000"));
     moved = sky_difference("level_a", "level_b");

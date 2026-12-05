@@ -1,15 +1,24 @@
 #include "linux_crash.h"
 
-#include <execinfo.h>
 #include <fcntl.h>
-#include <link.h>
 #include <signal.h>
 #include <stdlib.h>
 #include <string.h>
+#ifdef _WIN32
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <windows.h>
+
+#include "crash_dump.h"
+#else
+#include <execinfo.h>
+#include <link.h>
 #include <sys/mman.h>
 #include <sys/syscall.h>
 #include <ucontext.h>
 #include <unistd.h>
+#endif
 
 #include "engine_mode.h"
 #include "guest_memory.h"
@@ -92,6 +101,25 @@ static void field(out_t* o, const char* label, uint64_t value) {
     put_str(o, "\n");
 }
 
+#ifdef _WIN32
+static void put_fault_mapping(out_t* o, uintptr_t addr) {
+    MEMORY_BASIC_INFORMATION m;
+    if (!addr || !VirtualQuery((void*)addr, &m, sizeof m)) return;
+    put_str(o, "  fault mapping      ");
+    put_hex(o, (uint64_t)(uintptr_t)m.BaseAddress);
+    put_str(o, "-");
+    put_hex(o, (uint64_t)(uintptr_t)m.BaseAddress + m.RegionSize);
+    put_str(o, " state ");
+    put_hex(o, m.State);
+    put_str(o, " protect ");
+    put_hex(o, m.Protect);
+    put_str(o, "\n");
+}
+
+static uint64_t host_thread_id(void) { return GetCurrentThreadId(); }
+#else
+static uint64_t host_thread_id(void) { return (uint64_t)syscall(SYS_gettid); }
+
 static int parse_hex_word(const char* s, int len, int* pos, uint64_t* out) {
     uint64_t v = 0;
     int i = *pos, digits = 0;
@@ -143,6 +171,7 @@ static void put_fault_mapping(out_t* o, uintptr_t addr) {
     }
     close(fd);
 }
+#endif
 
 static int build_report(out_t* o, int signo, int code, void* fault_address, void* host_rip) {
     uint32_t import_va = __atomic_load_n(&s_import_va, __ATOMIC_RELAXED);
@@ -178,7 +207,7 @@ static int build_report(out_t* o, int signo, int code, void* fault_address, void
     }
     put_fault_mapping(o, fa);
     put_str(o, "  host thread        ");
-    put_dec(o, syscall(SYS_gettid));
+    put_dec(o, (int64_t)host_thread_id());
     put_str(o, "\n  guest thread       ");
     put_hex(o, t_guest_id);
     put_str(o, t_guest_id ? " (entry " : " (main, entry ");
@@ -210,11 +239,24 @@ static void write_all(int fd, const char* p, int n) {
     }
 }
 
+#ifdef _WIN32
+static int readable(uintptr_t address, size_t bytes) {
+    uintptr_t at = address, end = address + bytes;
+    while (at < end) {
+        MEMORY_BASIC_INFORMATION m;
+        if (!VirtualQuery((void*)at, &m, sizeof m) || m.State != MEM_COMMIT || (m.Protect & (PAGE_NOACCESS | PAGE_GUARD)))
+            return 0;
+        at = (uintptr_t)m.BaseAddress + m.RegionSize;
+    }
+    return 1;
+}
+#else
 static int readable(uintptr_t address, size_t bytes) {
     unsigned char vec[STACK_SCAN_BYTES / PAGE + 2];
     uintptr_t first = address & ~(uintptr_t)(PAGE - 1);
     return mincore((void*)first, address + bytes - first, vec) == 0;
 }
+#endif
 
 /* The words on the stack that point into the executable's code, as addresses a symbolizer can resolve. */
 __attribute__((no_sanitize_address)) static int stack_candidates(out_t* o, uintptr_t sp) {
@@ -244,9 +286,20 @@ static void emit_report(const int* fds, int count, int signo, int code, void* fa
     emit(fds, count, report.text, n);
     emit(fds, count, stack.text, stack_candidates(&stack, sp));
     if ((uintptr_t)host_rip >= s_text_lo && (uintptr_t)host_rip < s_text_hi) {
+#ifdef _WIN32
+        int frames_found = RtlCaptureStackBackTrace(0, BACKTRACE_FRAMES, frames, NULL);
+        stack.len = 0;
+        for (int i = 0; i < frames_found; i++) {
+            put_str(&stack, "  backtrace [");
+            put_hex(&stack, (uint64_t)(uintptr_t)frames[i] - s_load_base);
+            put_str(&stack, "]\n");
+        }
+        emit(fds, count, stack.text, stack.len);
+#else
         int frames_found = backtrace(frames, BACKTRACE_FRAMES);
         for (int i = 0; i < count; i++)
             if (fds[i] >= 0) backtrace_symbols_fd(frames, frames_found, fds[i]);
+#endif
     }
 }
 
@@ -256,6 +309,68 @@ int lx_crash_report(int fd, int signo, void* fault_address, void* host_rip) {
     return 1;
 }
 
+#ifdef _WIN32
+/* The report names the signal Linux would raise; the exception code is its si_code. */
+static int signal_of(DWORD code) {
+    switch (code) {
+    case EXCEPTION_ACCESS_VIOLATION:
+    case EXCEPTION_IN_PAGE_ERROR:
+    case EXCEPTION_STACK_OVERFLOW:
+    case EXCEPTION_GUARD_PAGE: return SIGSEGV;
+    case EXCEPTION_ILLEGAL_INSTRUCTION:
+    case EXCEPTION_PRIV_INSTRUCTION: return SIGILL;
+    case EXCEPTION_INT_DIVIDE_BY_ZERO:
+    case EXCEPTION_INT_OVERFLOW:
+    case EXCEPTION_FLT_DIVIDE_BY_ZERO:
+    case EXCEPTION_FLT_INVALID_OPERATION: return SIGFPE;
+    default: return SIGABRT;
+    }
+}
+
+static LONG WINAPI on_exception(EXCEPTION_POINTERS* e) {
+    int fds[2] = { 2, lx_log_fd() };
+    const EXCEPTION_RECORD* r = e ? e->ExceptionRecord : NULL;
+    const CONTEXT* c = e ? e->ContextRecord : NULL;
+    void* fault = r && r->NumberParameters >= 2 ? (void*)r->ExceptionInformation[1] : NULL;
+    emit_report(fds, 2, r ? signal_of(r->ExceptionCode) : SIGABRT, r ? (int)r->ExceptionCode : 0, fault, c ? (void*)c->Rip : NULL,
+                c ? (uintptr_t)c->Rsp : 0);
+    jpt_crash_dump_write(e, GetCurrentThreadId());
+    return EXCEPTION_CONTINUE_SEARCH;
+}
+
+const char* host_log_path(void) { return lx_log_path(); }
+
+void host_log_raw(const char* text, unsigned len) {
+    int fds[2] = { 2, lx_log_fd() };
+    emit(fds, 2, text, (int)len);
+}
+
+static void on_abort(int signo) {
+    int fds[2] = { 2, lx_log_fd() };
+    int local = 0;
+    emit_report(fds, 2, signo, 0, NULL, (void*)s_text_lo, (uintptr_t)&local);
+}
+
+void lx_crash_install(void) {
+    const uint8_t* image = (const uint8_t*)GetModuleHandleW(NULL);
+    const IMAGE_NT_HEADERS* nt = (const IMAGE_NT_HEADERS*)(image + ((const IMAGE_DOS_HEADER*)image)->e_lfanew);
+    const IMAGE_SECTION_HEADER* section = IMAGE_FIRST_SECTION(nt);
+    void* warm[4];
+    s_load_base = (uintptr_t)image;
+    for (unsigned i = 0; i < nt->FileHeader.NumberOfSections; i++, section++)
+        if (section->Characteristics & IMAGE_SCN_MEM_EXECUTE) {
+            s_text_lo = s_load_base + section->VirtualAddress;
+            s_text_hi = s_text_lo + section->Misc.VirtualSize;
+            break;
+        }
+    RtlCaptureStackBackTrace(0, 4, warm, NULL);
+    if (!jpt_crash_dump_install()) lx_log("crash", "the minidump writer could not start: a crash leaves only the report");
+    SetUnhandledExceptionFilter(on_exception);
+    signal(SIGABRT, on_abort);
+    lx_log("crash", "handler installed, load base 0x%llx, code 0x%llx-0x%llx", (unsigned long long)s_load_base,
+           (unsigned long long)s_text_lo, (unsigned long long)s_text_hi);
+}
+#else
 static void on_signal(int signo, siginfo_t* info, void* context) {
     const ucontext_t* uc = (const ucontext_t*)context;
     int fds[2] = { 2, lx_log_fd() };
@@ -297,3 +412,4 @@ void lx_crash_install(void) {
     for (unsigned i = 0; i < sizeof signals / sizeof signals[0]; i++) sigaction(signals[i], &sa, NULL);
     lx_log("crash", "handler installed, load base 0x%lx, code 0x%lx-0x%lx", (unsigned long)s_load_base, (unsigned long)s_text_lo, (unsigned long)s_text_hi);
 }
+#endif

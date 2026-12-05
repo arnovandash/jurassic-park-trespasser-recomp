@@ -4,5 +4,6 @@
 
 /* Forgets the scratch memory, which goes with the guest window (call after gm_shutdown). */
 void lx_host_reset(void);
+void host_perf_logging_enable(void);
 
 #endif

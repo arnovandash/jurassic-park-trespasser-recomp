@@ -87,19 +87,24 @@ typedef struct {
 } physics_counts_t;
 void physics_counts_take(physics_counts_t* out);
 
+/* menu_audio.c: the menus' selection sound at the menu level. */
+void menu_audio_install(void);
+
 /* terrain_quality.c: terrain texture distance and mesh tolerance. */
 void terrain_quality_install(void);
 /* Mesh tolerances are in render pixels: they are compared at 480 lines. */
 void terrain_quality_set_render_height(int height);
 void terrain_quality_log(void);
+void texture_streaming_log(void);
+const char* d3dr_name(void);
 
 /* skip_intro.c: Skip Intro answers the game's own "NoVideo" for the two openings CVideoWnd::Play shows. */
 void skip_intro_configure(int enabled);
 /* Runs the Play call `lifted` through the game's no-video path when the opening is to be skipped: 1 when it did. */
 int skip_intro_try(const char* guest_name, int video_test_request, recomp_func_t lifted);
-/* Installs the Play override (the Windows host installs its own, which calls skip_intro_try); 0 when it cannot. */
-int skip_intro_install(void);
 
+/* widescreen.c: lifts the mode table's width cap; 0 when a site is missing. */
+int widescreen_install_modes(void);
 /* widescreen.c: the main camera's field of view (and Hor+ on a wide view). */
 int widescreen_install_camera(int aspect);
 /* Screen pixels per metre at unit distance for the main camera's view; 0 when there is none. */

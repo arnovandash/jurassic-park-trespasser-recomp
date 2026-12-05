@@ -1,6 +1,6 @@
 // Cheats, Objectives, the compass, the objective markers and the minimap: Dear ImGui on the game's own D3D11 device, drawn into the back buffer
 // before its Present. Input never reaches ImGui: the menu's state is debug_menu_policy.c's.
-#ifdef _WIN32
+#ifdef JPT_NATIVE32
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
 
@@ -15,7 +15,7 @@
 #include <memory>
 #include <vector>
 
-#ifdef _WIN32
+#ifdef JPT_NATIVE32
 #include "backends/imgui_impl_dx11.h"
 #endif
 #include "imgui_software.h"
@@ -78,7 +78,7 @@ void release_script_textures();
 
 void shut_down() {
     if (!current()) return;
-#ifdef _WIN32
+#ifdef JPT_NATIVE32
     if (g_panel.device) ImGui_ImplDX11_Shutdown();
 #endif
     release_level_map();
@@ -98,7 +98,7 @@ void create_context() {
     io.ConfigFlags |= ImGuiConfigFlags_NoMouseCursorChange | ImGuiConfigFlags_NoMouse;
 }
 
-#ifdef _WIN32
+#ifdef JPT_NATIVE32
 // The DX11 backend draws through the context it was given: when the renderer starts or stops recording for its render
 // thread, the backend moves to the new context and the panel keeps its state.
 bool rebind(ID3D11Device* device, ID3D11DeviceContext* context) {
@@ -1119,7 +1119,7 @@ void draw_ui(const dmp_frame_t* f) {
 
 }  // namespace
 
-#ifdef _WIN32
+#ifdef JPT_NATIVE32
 namespace {
 
 ID3D11DeviceContext* g_additive_context;

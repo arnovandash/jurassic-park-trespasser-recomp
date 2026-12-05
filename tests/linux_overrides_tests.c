@@ -2,13 +2,13 @@
  * host builds (guest_override_list.h, lift_hook_list.h, guest_features.h), over a lift whose bodies are recorded stubs and a guest
  * window of fake memory. Installation (fingerprint, unknown build, duplicates, rollback), the call forms (replace, around, nested,
  * original call, threaded) and what each shared feature does to guest memory through the Linux guest pointers. Headless. */
-#include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
 #include "active_profile.h"
 #include "ce_gameplay.h"
+#include "engine_mode.h"
 #include "fov_policy.h"
 #include "guest_abi.h"
 #include "guest_features.h"
@@ -16,6 +16,7 @@
 #include "guest_ptr.h"
 #include "jpt_config.h"
 #include "guest_thunks.h"
+#include "guest_va.h"
 #include "host_policy.h"
 #include "jpt_fs.h"
 #include "jpt_game_version.h"
@@ -24,11 +25,12 @@
 #include "jpt_user_data.h"
 #include "jpt_vpath.h"
 #include "linux_advapi32.h"
-#include "linux_card.h"
+#include "linux_fake_text.h"
 #include "linux_d3d.h"
 #include "linux_features.h"
 #include "linux_hostkeys.h"
 #include "linux_hle.h"
+#include "linux_lift.h"
 #include "linux_log.h"
 #include "jpt_l10n.h"
 #include "l10n.h"
@@ -36,7 +38,9 @@
 #include "linux_spine.h"
 #include "linux_text.h"
 #include "override_registry.h"
+#include "planar_gradient.h"
 #include "recomp_types.h"
+#include "tutorial_prompts.h"
 
 static int g_checks, g_failures;
 
@@ -152,14 +156,17 @@ static void test_tables(void) {
 static const uint32_t k_shared[] = {
     0x0040DA00, 0x00410540, 0x00411EA0, 0x00413040, 0x004142C0, 0x00414480, 0x00415AD0, 0x004610D0, 0x00419330, 0x004195A0, 0x00419800, 0x004199D0, 0x00419C60, 0x00419CE0, 0x00419DB0, 0x00419E30,
     0x0041A200, 0x0041ADF0, 0x0041AE50, 0x0041AF00, 0x004213F0, 0x004218C0, 0x00418AE0, 0x00475F60, 0x0049E530, 0x004EDFA0, 0x004F0960, 0x004F3FB0,
-    0x0051FD90, 0x0060FC10, 0x005F80B0, 0x005F8A20, 0x005F8B10, 0x00614F50, 0x004128A0,
+    0x00502970, 0x0051FD90, 0x0060FC10, 0x005F80B0, 0x005F8A20, 0x005F8B10, 0x00614F50, 0x004128A0,
+    0x00477A40, 0x00477E00, 0x00478A30, 0x00492200, 0x005072D0, 0x00506270, 0x00506C00, 0x00506EB0, 0x00514FE0, 0x00543830,
+    0x00547710, 0x005477E0,
+    0x0060E3F0, 0x00638670, 0x00630D90, 0x00559240, /* guest_kernels_install, with every renderer as on x86 */
 };
 
 static int gpu_yes(void) { return 1; }
 static unsigned gpu_generation(void) { return 0; }
 
-/* F2 over gameplay: the hotkey reaches the host's overlay owner, the game's UI loop opens the controls card, a second F2 closes it,
- * and the card is the host's own (nothing is added to the game's text overlay). */
+/* F2 over gameplay: the hotkey reaches the host's overlay owner, the game's UI loop adds the controls card to the game's text
+ * overlay, a second F2 expires it. */
 static void test_f2_card(void) {
     enum { VK_F2 = 0x71, WM_KEYDOWN = 0x100 };
     uint32_t region = gm_alloc_pages(0, 0x10000, "f2 game"), window = region, main = region + 0x100, manager = region + 0x200, list = region + 0x300;
@@ -173,16 +180,19 @@ static void test_f2_card(void) {
     gp_write_u32(manager + 0x38, list);
     gp_write_u32(manager + 0x3C, list + 4);
     gp_write_u32(0x0066E010u, main);
-    CHECK(!lx_card_shown(), "no controls card before F2");
+    CHECK(fake_text_start(640, 480), "the game's text overlay");
+    CHECK(!tutorial_prompts_card_shown(), "no controls card before F2");
     CHECK(lx_hostkeys_filter(WM_KEYDOWN, VK_F2, 0, 0, 0, 0) == 1, "F2 is a host key the game never sees");
     lx_host_ui_loop();
-    CHECK(lx_card_shown(), "the game's UI loop opens the controls card for F2");
+    CHECK(tutorial_prompts_card_shown(), "the game's UI loop opens the controls card for F2");
     CHECK(lx_hostkeys_filter(WM_KEYDOWN + 1, VK_F2, 0, 0, 0, 0) == 1, "F2's release is taken too");
     CHECK(lx_hostkeys_filter(WM_KEYDOWN, VK_F2, 0, 0, 0, 0) == 1, "a second F2");
     lx_host_ui_loop();
-    CHECK(!lx_card_shown(), "closes the card");
+    fake_text_tick(0.01f);
+    CHECK(!tutorial_prompts_card_shown(), "closes the card");
     lx_hostkeys_filter(WM_KEYDOWN + 1, VK_F2, 0, 0, 0, 0);
     lx_host_ui_loop();
+    fake_text_stop();
     CHECK(lx_hostkeys_filter(WM_KEYDOWN, 0x7B, 0, 0, 1, 0) && !jpt_geometry_enabled(), "Software consumes geometry chord");
     CHECK(lx_hostkeys_filter(WM_KEYDOWN, 0x7A, 0, 0, 1, 0) == 0 && !jpt_geometry_enabled(),
           "Ctrl+F11 is the game's own console: it reaches the game and never toggles geometry");
@@ -240,12 +250,27 @@ static void test_direct3d_hooks(void) {
     override_counts_t c;
     install_config(&cfg);
     CHECK(lx_features_start(&cfg, "game", "en-116", NULL, NULL), "features start with the Software renderer");
-    for (size_t i = 0; i < sizeof hooks / sizeof hooks[0]; i++) CHECK(!installed(hooks[i]), "sub_%08X stays the game's", hooks[i]);
+    CHECK(!engine_limits_modern(), "the Software renderer keeps the 1998 engine limits");
+    for (size_t i = 0; i < sizeof hooks / sizeof hooks[0]; i++) {
+        if (hooks[i] == 0x0060E3F0u)
+            CHECK(installed(hooks[i]), "the water rows kernel is the host's with every renderer");
+        else
+            CHECK(!installed(hooks[i]), "sub_%08X stays the game's", hooks[i]);
+    }
     lx_features_stop();
     memset(&ops, 0, sizeof ops);
     ops.name = "test", ops.available = gpu_yes, ops.generation = gpu_generation;
     lx_d3d_set_gpu(&ops);
+    writef(0x0064E6C4u, PLANAR_GRADIENT_LIMIT_1998);
     CHECK(lx_features_start(&cfg, "game", "en-116", NULL, NULL), "features start with a GPU renderer");
+    {
+        const uint32_t render = 0x00A81000u, raster = 0x00A81100u;
+        write32(render + 4, raster), write32(raster + 0x0C, 2160);
+        planar_gradient_follow(render);
+        CHECK(readf(0x0064E6C4u) == planar_gradient_limit(2160) && readf(0x0064E6C4u) < PLANAR_GRADIENT_LIMIT_1998,
+              "the trapezoid gradient limit follows the raster's lines");
+    }
+    CHECK(engine_limits_modern(), "a GPU renderer lifts the 1998 engine limits");
     for (size_t i = 0; i < sizeof hooks / sizeof hooks[0]; i++) CHECK(installed(hooks[i]), "sub_%08X is hooked", hooks[i]);
     c = lx_overrides_counts();
     CHECK(c.refused == 0 && guest_overrides_check(), "no refusal (%u)", c.refused);
@@ -881,11 +906,188 @@ static void test_menu_ddf_translation(void) {
     jpt_vpath_free(vp);
 }
 
+/* ---- host kernels and the lifted functions they call (GSUB) ---------------------------------------------------------- */
+
+void lift116_sub_00626BA0(void);
+void lift116_sub_0050C9C0(void);
+void lift_es117_sub_004F2950(void);
+void lift_es117_sub_0060D2C0(void);
+void lift_ptbr117_sub_004F3DA0(void);
+void lift_ptbr117_sub_0060F7D0(void);
+
+static uint32_t s_alloca_calls, s_alloca_bytes, s_lighting_calls, s_other_lift_calls;
+
+/* _alloca_probe: the stack drops by eax, the return address popped. */
+void lift116_sub_00626BA0(void) {
+    s_alloca_calls++;
+    s_alloca_bytes = g_eax;
+    g_esp = g_esp + 4u - g_eax;
+}
+
+void lift116_sub_0050C9C0(void) {
+    s_lighting_calls++;
+    write32(g_ecx + 0x54, 1);
+    g_esp += 4u;
+}
+
+void lift_es117_sub_004F2950(void) { s_other_lift_calls += 1; }
+void lift_es117_sub_0060D2C0(void) { s_other_lift_calls += 2; }
+void lift_ptbr117_sub_004F3DA0(void) { s_other_lift_calls += 3; }
+void lift_ptbr117_sub_0060F7D0(void) { s_other_lift_calls += 4; }
+
+enum { DEV_SET_RENDER_STATE = 22, DEV_DRAW_PRIMITIVE = 28, DEV_SET_STAGE_STATE = 40, DEV_METHODS = 41 };
+
+static struct {
+    unsigned render_states, stage_states, draws, others;
+    uint32_t fog, shade, address, draw[6];
+} s_dev;
+
+static uint64_t dev_other(const uint32_t* a, void* u) {
+    (void)a, (void)u;
+    s_dev.others++;
+    return 0;
+}
+
+static uint64_t dev_render_state(const uint32_t* a, void* u) {
+    (void)u;
+    s_dev.render_states++;
+    if (a[1] == 0x1C) s_dev.fog = a[2];
+    if (a[1] == 9) s_dev.shade = a[2];
+    return 0;
+}
+
+static uint64_t dev_stage_state(const uint32_t* a, void* u) {
+    (void)u;
+    s_dev.stage_states++;
+    if (a[1] == 0 && a[2] == 0xC) s_dev.address = a[3];
+    return 0;
+}
+
+static uint64_t dev_draw(const uint32_t* a, void* u) {
+    (void)u;
+    s_dev.draws++;
+    memcpy(s_dev.draw, a, sizeof s_dev.draw);
+    return 0;
+}
+
+static uint32_t fake_device(void) {
+    static uint32_t s_object;
+    ht_method_t m[DEV_METHODS];
+    if (s_object) return s_object;
+    for (int i = 0; i < DEV_METHODS; i++) m[i] = (ht_method_t){ "IDirect3DDevice3 (test)", dev_other, 1 };
+    m[DEV_SET_RENDER_STATE] = (ht_method_t){ "SetRenderState (test)", dev_render_state, 3 };
+    m[DEV_DRAW_PRIMITIVE] = (ht_method_t){ "DrawPrimitive (test)", dev_draw, 6 };
+    m[DEV_SET_STAGE_STATE] = (ht_method_t){ "SetTextureStageState (test)", dev_stage_state, 4 };
+    s_object = ht_object_new(ht_vtable(m, DEV_METHODS, NULL), 16, &s_dev);
+    return s_object;
+}
+
+#define POLY_DEVICE 0x006D0E9Cu
+#define POLY_SENT 0x006D2100u
+#define POLY_FOG_ENTRIES 0x00732874u
+#define POLY_FOG_TABLE 0x00732878u
+#define POLY_VERTICES 3u
+
+static uint32_t s_poly, s_poly_self;
+static uint32_t s_saved[4], s_after[5];
+
+static void body_polygon_submit(void) {
+    uint32_t args[1] = { s_poly };
+    s_esp0 = g_esp;
+    g_ecx = s_poly_self;
+    g_ebx = 0x0B0B0B0Bu, g_esi = 0x51515151u, g_edi = 0xD1D1D1D1u, g_ebp = s_esp0 - 0x40u;
+    s_saved[0] = g_ebx, s_saved[1] = g_esi, s_saved[2] = g_edi, s_saved[3] = g_ebp;
+    push_args(1, args);
+    lift116_sub_00559240();
+    s_after[0] = g_ebx, s_after[1] = g_esi, s_after[2] = g_edi, s_after[3] = g_ebp, s_after[4] = g_esp;
+    s_result = g_eax;
+}
+
+/* One fan through the override the x64 host installs at 0x00559240 (polygon_submit.c): the kernel reaches the lift's
+ * _alloca_probe and lighting-table functions through GSUB and the device's methods through the guest vtable. */
+static void build_polygon(uint32_t region) {
+    const uint32_t vertices = region + 0x200, a = region + 0x300, b = region + 0x340, mat = region + 0x400, fog = region + 0x600;
+    s_poly_self = region;
+    s_poly = region + 0x100;
+    writef(s_poly_self + 0x10, 1.0f);
+    write32(s_poly, POLY_VERTICES);
+    write32(s_poly + 4, vertices);
+    write32(s_poly + 0xC, a);
+    write32(s_poly + 0x78, 1);
+    write32(a + 0x2C, b);
+    write32(b + 8, mat);
+    write32(mat + 0x54, 0);
+    write32(mat + 0x2C, 1);
+    write32(mat + 0x14, 2);
+    write32(mat + 8, 0x00405060u);
+    for (uint32_t i = 0; i < POLY_VERTICES; i++) {
+        uint32_t v = region + 0x500 + i * 0x40;
+        write32(vertices + i * 4, v);
+        writef(v + 4, 0.25f);
+        writef(v + 0xC, 10.0f * (float)i);
+        writef(v + 0x10, 20.0f);
+        writef(v + 0x14, 0.5f);
+        writef(v + 0x18, 0.5f);
+    }
+    writef(fog, 1.0f);
+    writef(fog + 4, 0.0f);
+    write32(POLY_FOG_ENTRIES, 2);
+    write32(POLY_FOG_TABLE, fog);
+    write32(POLY_SENT, 0), write32(POLY_SENT + 4, 0), write32(POLY_SENT + 8, 0);
+}
+
+static void test_kernel_lift_calls(void) {
+    jpt_config_t cfg;
+    uint32_t region = gm_alloc_pages(0, 0x10000, "polygon submission");
+    install_config(&cfg);
+    CHECK(region && fake_device(), "a guest polygon and a Direct3D device with thunk methods");
+    for (int lift = 0; lift < JPT_LIFT_COUNT; lift++)
+        for (int i = 0; i < JPT_GSUB_COUNT; i++) CHECK(jpt_gsub_by_lift[lift][i], "lift %d names the lifted callee of GSUB id %d", lift, i);
+    CHECK(jpt_gsub_by_lift[JPT_LIFT_116][GSUBI_0x00626BA0] == lift116_sub_00626BA0 &&
+              jpt_gsub_by_lift[JPT_LIFT_ES117][GSUBI_0x00626BA0] == lift_es117_sub_0060D2C0 &&
+              jpt_gsub_by_lift[JPT_LIFT_PTBR117][GSUBI_0x00626BA0] == lift_ptbr117_sub_0060F7D0,
+          "each lift's row names its own _alloca_probe");
+
+    lx_features_lift_calls(NULL);
+    CHECK(!lx_features_start(&cfg, "game", "en-116", NULL, NULL) && !jpt_active_profile() && !GSUB(0x00626BA0),
+          "without the lifts' GSUB tables the start fails instead of installing kernels that call a null function");
+    lx_features_lift_calls(jpt_gsub_by_lift);
+    CHECK(lx_features_start(&cfg, "game", "en-116", NULL, NULL), "features start with the lifts' GSUB tables");
+    CHECK(GSUB(0x00626BA0) == lift116_sub_00626BA0 && GSUB(0x0050C9C0) == lift116_sub_0050C9C0,
+          "lx_features_start binds lift116's callees as x86 lift_activate does");
+    CHECK(installed(0x00559240), "polygon submission is the host kernel");
+    if (region && fake_device()) {
+        build_polygon(region);
+        write32(POLY_DEVICE, fake_device());
+        memset(&s_dev, 0, sizeof s_dev);
+        s_alloca_calls = s_alloca_bytes = s_lighting_calls = 0;
+        reset_calls();
+        run_on_guest(body_polygon_submit);
+        CHECK(!called(0x00559240), "the kernel drew the polygon itself, not the lifted fallback");
+        CHECK(s_alloca_calls == 1 && s_alloca_bytes == (((POLY_VERTICES << 5) + 3u) & ~3u),
+              "the kernel reserved the vertex buffer through the lift's _alloca_probe (%u calls, %u bytes)", s_alloca_calls, s_alloca_bytes);
+        CHECK(s_lighting_calls == 1, "a material without its lighting table gets one through the lift's function (%u)", s_lighting_calls);
+        CHECK(s_dev.stage_states == 1 && s_dev.address == 1, "wrap address mode sent once (%u, %u)", s_dev.stage_states, s_dev.address);
+        CHECK(s_dev.render_states == 2 && s_dev.fog == 1 && s_dev.shade == 2, "fog and Gouraud shading sent (%u)", s_dev.render_states);
+        CHECK(s_dev.draws == 1 && s_dev.others == 0 && s_dev.draw[0] == fake_device() && s_dev.draw[1] == 6 && s_dev.draw[2] == 0x1C4 &&
+                  s_dev.draw[4] == POLY_VERTICES && s_dev.draw[5] == 0x1C,
+              "one triangle fan of %u TL vertices, no other method (%u draws, %u others)", POLY_VERTICES, s_dev.draws, s_dev.others);
+        CHECK(s_after[4] == s_esp0 && s_after[0] == s_saved[0] && s_after[1] == s_saved[1] && s_after[2] == s_saved[2] &&
+                  s_after[3] == s_saved[3] && (s_result & 0xFFu) == 1,
+              "ret 4 with ebx, esi, edi and ebp restored and al = 1 (esp %08X of %08X)", s_after[4], s_esp0);
+        write32(POLY_DEVICE, 0);
+        write32(POLY_FOG_ENTRIES, 0), write32(POLY_FOG_TABLE, 0);
+        write32(POLY_SENT, 0), write32(POLY_SENT + 4, 0), write32(POLY_SENT + 8, 0);
+    }
+    lx_features_stop();
+    CHECK(!GSUB(0x00626BA0) && !GSUB(0x0050C9C0), "stopping the features clears the bound callees with the profile");
+    if (region) gm_release(region);
+}
+
 /* ---- threads --------------------------------------------------------------------------------------------------------- */
 
 #define THREAD_CALLS 500
 
-static pthread_t s_threads[2];
 static int s_thread_ok[2];
 
 static void thread_body(void* arg) {
@@ -898,14 +1100,17 @@ static void thread_body(void* arg) {
     }
 }
 
-static void* thread_main(void* arg) {
+static uint32_t thread_main(void* arg) {
     lx_thread_t* t = lx_thread_new(256 * 1024);
-    if (!t) return NULL;
+    if (!t) {
+        *(int*)arg = 0;
+        return 0;
+    }
     lx_thread_attach(t);
     lx_run(thread_body, arg);
     lx_thread_detach();
     lx_thread_free(t);
-    return NULL;
+    return 0;
 }
 
 static void test_threads(void) {
@@ -913,11 +1118,14 @@ static void test_threads(void) {
     install_config(&cfg);
     lx_thread_detach();
     CHECK(lx_features_start(&cfg, "game", "en-116", NULL, NULL), "features start");
+    jpt_thread_t* threads[2];
     for (int i = 0; i < 2; i++) {
         s_thread_ok[i] = 1;
-        pthread_create(&s_threads[i], NULL, thread_main, &s_thread_ok[i]);
+        threads[i] = jpt_thread_create(thread_main, &s_thread_ok[i]);
+        CHECK(threads[i] != NULL, "guest thread %d starts", i);
     }
-    for (int i = 0; i < 2; i++) pthread_join(s_threads[i], NULL);
+    for (int i = 0; i < 2; i++)
+        if (threads[i]) jpt_thread_destroy(threads[i]);
     CHECK(s_thread_ok[0] && s_thread_ok[1], "two guest threads calling an override at once each get its answer: the machine lock serialises them");
     lx_features_stop();
     lx_thread_attach(s_thread);
@@ -943,7 +1151,7 @@ static void test_guest_call_preserves_ecx_edx(void) {
 }
 
 int main(void) {
-    setvbuf(stdout, NULL, _IOLBF, 0);
+    setvbuf(stdout, NULL, _IONBF, 0);
     if (!gm_init(0, 0) || !ht_init()) {
         printf("cannot reserve the guest window\n");
         return 2;
@@ -954,13 +1162,14 @@ int main(void) {
         printf("cannot allocate the fake guest data\n");
         return 2;
     }
-    if (!gm_alloc_pages(0x00660000u, 0x00200000u, "fake guest statics")) {
+    if (!gm_alloc_pages(0x00640000u, 0x00220000u, "fake guest statics")) {
         printf("cannot allocate the fake guest statics\n");
         return 2;
     }
     s_thread = lx_thread_new(2 * 1024 * 1024);
     lx_thread_attach(s_thread);
     lx_lift116_register_overrides();
+    lx_features_lift_calls(jpt_gsub_by_lift);
     test_tables();
     test_install();
     test_direct3d_hooks();
@@ -980,6 +1189,7 @@ int main(void) {
     test_language_vs_version_codepage();
     test_menu_ddf_translation();
     test_guest_call_preserves_ecx_edx();
+    test_kernel_lift_calls();
     test_threads();
     lx_thread_detach();
     lx_thread_free(s_thread);

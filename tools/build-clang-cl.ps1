@@ -1,10 +1,9 @@
 <#
 .SYNOPSIS
-  Builds the Windows Release host (clang-cl x86 + lld-link). Shorthand for tools\build.ps1 -Config Release.
+  Builds the 32-bit reference host in Release (clang-cl x86 + lld-link). Shorthand for tools\build.ps1 -Arch x86
+  -Config Release; the shipped program is the 64-bit one (tools\build.ps1 -Config Release).
 .DESCRIPTION
-  Forwards to tools\build.ps1 with -Config Release -Toolchain clang-cl, in build\cmake\clangcl-x86-release. The
-  development build (tools\build.ps1) stays MSVC RelWithDebInfo; tools\build.ps1 -Config Release -Toolchain msvc keeps
-  an MSVC Release for diagnosis.
+  Forwards to tools\build.ps1 with -Arch x86 -Config Release -Toolchain clang-cl, in build\cmake\clangcl-x86-release.
 .PARAMETER Clean
   Deletes the clang-cl build folder first.
 .PARAMETER Jobs
@@ -22,7 +21,7 @@ param(
     [switch]$Run
 )
 
-$arguments = @{ Config = 'Release'; Toolchain = 'clang-cl' }
+$arguments = @{ Arch = 'x86'; Config = 'Release'; Toolchain = 'clang-cl' }
 foreach ($name in 'Clean', 'Jobs', 'Run') {
     if ($PSBoundParameters.ContainsKey($name)) { $arguments[$name] = $PSBoundParameters[$name] }
 }

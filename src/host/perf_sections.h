@@ -24,6 +24,8 @@ void perf_section_end(perf_section_t section, int64_t begin);
 /* A section timed on the guest thread only, from two stamps already taken: no atomics, no second counter read. */
 void perf_section_commit(perf_section_t section, int64_t begin, int64_t end);
 double perf_section_total_ms(perf_section_t section);
+/* Milliseconds between two perf_section_begin stamps: performance-counter ticks on Windows, nanoseconds elsewhere. */
+double perf_section_ms(int64_t begin, int64_t end);
 unsigned long long perf_section_calls(perf_section_t section);
 const char* perf_section_name(perf_section_t section);
 

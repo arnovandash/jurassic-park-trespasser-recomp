@@ -1,5 +1,6 @@
 /* The render target, the textures and the draws of the guest's Direct3D device. The target is hybrid, as in the Windows host
  * (target_sync.h): the game rasterises some polygons and all text into its own 16-bit copy, and only what it wrote reaches the GPU. */
+#include <math.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -12,6 +13,7 @@
 #include "linux_ddraw.h"
 #include "linux_log.h"
 #include "sky_layers.h"
+#include "texture_gpu_policy.h"
 #include "frame_metrics.h"
 #include "jpt_render_queue.h"
 
@@ -63,6 +65,7 @@ static float s_sky[5];
 static int (*s_scene_shown)(void);
 static float (*s_tan_half_height)(void);
 static uint32_t (*s_lock_caller)(void);
+static int (*s_blt_writes_only)(void);
 
 static struct {
     int pending, reads, captured;
@@ -71,6 +74,7 @@ static struct {
     d3dt_dirty_t dirty;
     tsync_tiles_t tiles;
 } s_polys;
+static target_t* s_gpu_polygon_target;
 
 static struct {
     int drawn; /* slot of the water texture, -1 for none */
@@ -108,12 +112,36 @@ static void free_target(target_t* t) {
     memset(t, 0, sizeof *t);
 }
 
+static float s_scene_view[4], s_scene_frame[4];
+
+/* The largest depth-tested viewport of the last frame, as a fraction of the target: the 3D view the compass sits in. */
+int lx_d3d_scene_view(float out[4]) {
+    if (s_scene_frame[2] > 0.0f) {
+        memcpy(s_scene_view, s_scene_frame, sizeof s_scene_view);
+        memset(s_scene_frame, 0, sizeof s_scene_frame);
+    }
+    memcpy(out, s_scene_view, sizeof s_scene_view);
+    return s_scene_view[2] > 0.0f && s_scene_view[3] > 0.0f;
+}
+
+static void note_scene_view(const int32_t vp[4], uint32_t rt_w, uint32_t rt_h) {
+    const float w = (float)(vp[2] - vp[0]) / (float)rt_w, h = (float)(vp[3] - vp[1]) / (float)rt_h;
+    if (w * h <= s_scene_frame[2] * s_scene_frame[3]) return;
+    s_scene_frame[0] = (float)vp[0] / (float)rt_w;
+    s_scene_frame[1] = (float)vp[1] / (float)rt_h;
+    s_scene_frame[2] = w;
+    s_scene_frame[3] = h;
+}
+
 void lx_target_reset(void) {
+    memset(s_scene_view, 0, sizeof s_scene_view);
+    memset(s_scene_frame, 0, sizeof s_scene_frame);
     for (int i = 0; i < TARGETS; i++)
         if (s_targets[i].device) free_target(&s_targets[i]);
     memset(s_textures, 0, sizeof s_textures);
     memset(&s_stats, 0, sizeof s_stats);
     memset(&s_polys, 0, sizeof s_polys);
+    s_gpu_polygon_target = NULL;
     forget_waves();
     s_front_from_gpu = -1;
     s_sky_drawing = s_sky_layers = s_water_lock = 0;
@@ -136,6 +164,7 @@ void lx_d3d_set_view(int (*scene_shown)(void), float (*tan_half_height)(void)) {
 }
 
 void lx_d3d_set_lock_caller(uint32_t (*caller)(void)) { s_lock_caller = caller; }
+void lx_d3d_set_blt_writes_only(int (*writes_only)(void)) { s_blt_writes_only = writes_only; }
 
 void lx_d3d_sky_begin(const float sky[5]) {
     memcpy(s_sky, sky, sizeof s_sky);
@@ -385,6 +414,81 @@ void lx_d3d_cpu_polygon(uint32_t surface_iface, const long raster_box[4], uint32
 
 void lx_d3d_cpu_polygon_done(void) { s_polys.pending = 0; }
 
+static int dirty_overlaps(const d3dt_dirty_t* d, const d3dt_rect_t* box) {
+    for (unsigned i = 0; i < d->n; i++)
+        if (d->r[i].left < box->right && box->left < d->r[i].right && d->r[i].top < box->bottom && box->top < d->r[i].bottom)
+            return 1;
+    return 0;
+}
+
+/* The polygon in the surface's pixels (its raster sits origin_bytes into the surface), and the pixels it covers. */
+static d3dt_rect_t polygon_in_surface(const gpu_texture_polygon_t* p, int32_t pitch, gpu_texture_polygon_t* out) {
+    const float ox = (float)((p->origin_bytes % (uint32_t)pitch) / 2u), oy = (float)(p->origin_bytes / (uint32_t)pitch);
+    d3dt_rect_t box = { 0, 0, 0, 0 };
+    *out = *p;
+    out->origin_bytes = 0;
+    out->plane[3][0] = p->plane[3][0] + ox;
+    out->plane[3][1] = p->plane[3][1] + oy;
+    for (unsigned i = 0; i < p->count; i++) {
+        const float x = out->x[i] = p->x[i] + ox, y = out->y[i] = p->y[i] + oy;
+        if (!i || x < box.left) box.left = (long)floorf(x);
+        if (!i || y < box.top) box.top = (long)floorf(y);
+        if (!i || x > box.right) box.right = (long)ceilf(x) + 1;
+        if (!i || y > box.bottom) box.bottom = (long)ceilf(y) + 1;
+    }
+    return box;
+}
+
+static target_t* polygon_target(uint32_t surface_iface, lx_surface_view_t* v) {
+    const int slot = lx_ddraw_surface_from(surface_iface);
+    target_t* t = slot >= 0 ? target_of(slot) : NULL;
+    return t && copy_of(t, v) && v->pitch > 0 ? t : NULL;
+}
+
+/* As the x86 renderers' texture_polygon_prepare: a surface the game holds locked keeps its run of CPU polygons, split
+ * where this polygon overlaps it so the pixels written earlier reach the target first. */
+gpu_polygon_status_t lx_d3d_texture_polygon_prepare(uint32_t surface_iface, const gpu_texture_polygon_t* p) {
+    lx_surface_view_t v;
+    target_t* t = polygon_target(surface_iface, &v);
+    const lx_gpu_ops_t* gpu;
+    gpu_texture_polygon_t at;
+    d3dt_rect_t box;
+    tgpu_run_t action;
+    gpu_polygon_status_t status;
+    s_gpu_polygon_target = NULL;
+    if (!t) return GPU_POLYGON_NO_TARGET;
+    if (p->count < 3 || p->count > sizeof p->x / sizeof p->x[0]) return GPU_POLYGON_NO_RESOURCES;
+    gpu = lx_d3d_gpu();
+    if (!gpu || !gpu->texture_polygon_prepare || !gpu->texture_polygon) return GPU_POLYGON_NO_TARGET;
+    box = polygon_in_surface(p, v.pitch, &at);
+    action = tgpu_run_action(v.locked, s_polys.target == t, t->inert_lock, s_polys.captured, dirty_overlaps(&s_polys.dirty, &box));
+    if (action == TGPU_RUN_BUSY) return GPU_POLYGON_BUSY;
+    if (!begin(t)) return GPU_POLYGON_NO_TARGET;
+    if ((status = gpu->texture_polygon_prepare(&at)) != GPU_POLYGON_READY) return status;
+    if (action == TGPU_RUN_ADOPT) t->inert_lock = 0;
+    if (action != TGPU_RUN_KEEP) {
+        if (action == TGPU_RUN_SPLIT) flush_polygon_run(t);
+        gpu_write(t);
+        if (action != TGPU_RUN_FRESH) begin_polygon_run(t);
+    }
+    s_gpu_polygon_target = t;
+    return GPU_POLYGON_READY;
+}
+
+int lx_d3d_texture_polygon(uint32_t surface_iface, const gpu_texture_polygon_t* p) {
+    lx_surface_view_t v;
+    target_t* t = polygon_target(surface_iface, &v);
+    const lx_gpu_ops_t* gpu = lx_d3d_gpu();
+    gpu_texture_polygon_t at;
+    const int prepared = t && t == s_gpu_polygon_target;
+    s_gpu_polygon_target = NULL;
+    if (!prepared || !gpu || !gpu->texture_polygon || p->count < 3 || p->count > sizeof p->x / sizeof p->x[0]) return 0;
+    polygon_in_surface(p, v.pitch, &at);
+    if (!gpu->texture_polygon(&at)) return 0;
+    s_stats.gpu_polygons++;
+    return 1;
+}
+
 /* ---- what the DirectDraw surfaces say ---- */
 
 static void target_access(target_t* t, cpu_access_t access, int water_lock) {
@@ -405,7 +509,8 @@ static void target_access(target_t* t, cpu_access_t access, int water_lock) {
         region.left = v.lock_rect[0], region.top = v.lock_rect[1], region.right = v.lock_rect[2], region.bottom = v.lock_rect[3];
     }
     /* The Linux text rasteriser blends its edges, so a DC always needs what is under the text. */
-    reads = access == CPU_ACCESS_GETDC || !caller ? access != CPU_ACCESS_BLT_DEST : target_access_reads(access, v.lock_flags, caller, 0);
+    reads = access == CPU_ACCESS_GETDC || !caller ? access != CPU_ACCESS_BLT_DEST
+                                                   : target_access_reads(access, v.lock_flags, caller, s_blt_writes_only && s_blt_writes_only());
     check_front(t);
     apply(t, tsync_cpu_access(&t->sync, reads ? TSYNC_ACCESS_READ : TSYNC_ACCESS_NO_READ), &region);
 }
@@ -932,6 +1037,7 @@ uint32_t lx_target_draw(lx_device_t* dev, uint32_t type, uint32_t fvf, uint32_t 
         return LX_D3D_OK;
     }
     state_of(dev, &st);
+    if (st.z_enable) note_scene_view(vp, rt_w, rt_h);
     if (dev->texture[0] >= 0) {
         st.texture_id = texture_for(gpu, dev->texture[0]);
         if (!st.texture_id) return skipped(LX_D3D_OK);

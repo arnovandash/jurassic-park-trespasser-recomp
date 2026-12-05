@@ -6,14 +6,15 @@
   against lifts\manifest.json), the launcher sources and the CMake configuration. No original game executable is
   looked for, opened or needed: the three lifted builds (lift116 for English and Russian, lift_es117, lift_ptbr117) are
   project artifacts, lifts\<lift>.tar.xz, unpacked by CMake into src\recomp at configuration, and one program,
-  trespasser_recomp.exe, carries all of them and runs the one the launcher's game version needs. The playable host is a
-  32-bit process on pcrecomp's native32 runtime (-Arch x86, the default, with the x64-hosted x86 tools). -Arch x64 builds
-  the 64-bit host groundwork only (docs\X64_MIGRATION.md): it cannot run the game yet, so -Run is refused with it.
+  trespasser_recomp.exe, carries all of them and runs the one the launcher's game version needs. It is the native
+  Windows AMD64 program: the same 64-bit host as Linux, the lifted 32-bit guest in a 4 GB window, built with Visual
+  Studio's clang-cl + lld-link in build\cmake\clangcl-x64[-release]. -Arch x86 builds the earlier 32-bit host on
+  pcrecomp's native32 runtime, kept as the migration reference (docs\X64_MIGRATION.md).
   Regenerating a lift from an original executable is a maintainer task: tools\generate-lift.ps1.
-  Release is the shipped Windows executable: Visual Studio's clang-cl + lld-link in the MSVC i686 ABI, in
-  build\cmake\clangcl-x86-release. Development is RelWithDebInfo with MSVC in build\cmake\msvc-<arch>. -Toolchain msvc
-  keeps an MSVC Release in build\cmake\msvc-<arch>-release for diagnosis.
-  The development default compiles the lifted C with /Od (several times faster); Release uses /O2.
+  Release is the shipped Windows executable. For the x86 reference, development is RelWithDebInfo with MSVC in
+  build\cmake\msvc-x86, Release is clang-cl in the MSVC i686 ABI in build\cmake\clangcl-x86-release, and -Toolchain
+  msvc keeps an MSVC Release in build\cmake\msvc-x86-release.
+  The development default compiles the lifted C with light optimisation; Release with full optimisation.
   Each run writes one log, build\logs\trespasser_recomp_NNN.log (the next free number): the build and, with -Run, the
   game's own output after it and its exit code. The terminal shows progress and problems only.
   A link that fails with LNK1207 on the host's own PDB (left corrupted by an interrupted link) has that PDB and its ILK
@@ -29,12 +30,12 @@
   Deletes the configuration's build folder first. The game files, lifts\, logs and
   build\user_data are kept.
 .PARAMETER Arch
-  x86 (default): the playable 32-bit host. x64: the 64-bit host groundwork and its headless tests, never run.
+  x64 (default): the native AMD64 program (always clang-cl + lld-link). x86: the 32-bit reference host.
 .PARAMETER Config
   RelWithDebInfo (default) or Release.
 .PARAMETER Toolchain
-  auto (default): clang-cl for Release, MSVC for RelWithDebInfo. msvc: MSVC for both configurations. clang-cl: the
-  Release toolchain, refused with another -Config.
+  auto (default): clang-cl for x64. For -Arch x86: clang-cl for Release, MSVC for RelWithDebInfo; msvc: MSVC for both
+  configurations; clang-cl: the Release toolchain, refused with another -Config.
 .PARAMETER GenOpt
   Advanced. Compiler optimisation for the lifted C (it never regenerates it; changing it recompiles all of it).
   Default: what the build folder already uses, else /Od for RelWithDebInfo and /O2 for Release.
@@ -52,17 +53,17 @@
   .\tools\build.ps1 -Run
   .\tools\build.ps1 -Config Release
   .\tools\build.ps1 -Config Release -Clean
-  .\tools\build.ps1 -Config Release -Toolchain msvc
+  .\tools\build.ps1 -Arch x86 -Config Release -Toolchain msvc
   .\tools\build.ps1 -Run -VerboseRuntime
   .\tools\build.ps1 -Run -GameArgs "--renderer","d3d11"
   .\tools\build.ps1 -Run -GameArgs "--watchdog","120"
   .\tools\build.ps1 -GenOpt /O2
-  .\tools\build.ps1 -Arch x64
+  .\tools\build.ps1 -Arch x86
 #>
 [CmdletBinding(PositionalBinding = $false)]
 param(
     [switch]$Run,
-    [ValidateSet('x86', 'x64')][string]$Arch = 'x86',
+    [ValidateSet('x86', 'x64')][string]$Arch = 'x64',
     [switch]$VerboseRuntime,
     [switch]$Clean,
     [ValidateSet('RelWithDebInfo', 'Release')][string]$Config = 'RelWithDebInfo',
@@ -77,6 +78,9 @@ param(
 
 . (Join-Path $PSScriptRoot '_common.ps1')
 . (Join-Path $PSScriptRoot '_link_recovery.ps1')
+$runValue = Resolve-RunValue $Run.IsPresent $PSBoundParameters.ContainsKey('Run') $LoaderArgs
+$Run = [bool]$runValue.Run
+$LoaderArgs = @($runValue.Remaining)
 $root = $script:RepoRoot
 $target = Get-Content -LiteralPath (Join-Path $root 'config\target.json') -Raw | ConvertFrom-Json
 $pcrecomp = Join-Path $root 'external\pcrecomp'
@@ -91,15 +95,21 @@ $hostExitMeaning = @{
     8 = 'the game did not leave its loops within 60 s of a close request'
 }
 
-$clangCl = if ($Toolchain -eq 'clang-cl') { $true } elseif ($Toolchain -eq 'msvc') { $false } else { $Config -eq 'Release' -and $Arch -eq 'x86' }
-if ($Toolchain -eq 'clang-cl' -and ($Config -ne 'Release' -or $Arch -ne 'x86')) {
-    Stop-Tool '-Toolchain clang-cl builds only the x86 Release host: use -Config Release and leave -Arch at x86.'
+$x64 = $Arch -eq 'x64'
+if ($x64 -and $Toolchain -eq 'msvc') { Stop-Tool 'The 64-bit program builds only with clang-cl + lld-link (it uses GNU C extensions); -Toolchain msvc needs -Arch x86.' }
+$clangCl = if ($x64 -or $Toolchain -eq 'clang-cl') { $true } elseif ($Toolchain -eq 'msvc') { $false } else { $Config -eq 'Release' }
+if (-not $x64 -and $Toolchain -eq 'clang-cl' -and $Config -ne 'Release') {
+    Stop-Tool '-Toolchain clang-cl builds only the x86 Release host: use -Config Release.'
 }
-if (-not $BuildDir) { $BuildDir = if ($clangCl) { 'build\cmake\clangcl-x86-release' } elseif ($Config -eq 'Release') { "build\cmake\msvc-$Arch-release" } else { "build\cmake\msvc-$Arch" } }
+if (-not $BuildDir) {
+    $BuildDir = if ($x64) { if ($Config -eq 'Release') { 'build\cmake\clangcl-x64-release' } else { 'build\cmake\clangcl-x64' } }
+                elseif ($clangCl) { 'build\cmake\clangcl-x86-release' } elseif ($Config -eq 'Release') { "build\cmake\msvc-$Arch-release" } else { "build\cmake\msvc-$Arch" }
+}
 $buildDir = if ([IO.Path]::IsPathRooted($BuildDir)) { $BuildDir } else { Join-Path $root $BuildDir }
 $buildDir = [IO.Path]::GetFullPath($buildDir)
-[string[]]$hostTargets = if ($Arch -eq 'x64') { 'trespasser_x64_probe', 'x64_tests' } else { @('trespasser_recomp') }
-$hostExe = Join-Path $buildDir "$($hostTargets[0]).exe"
+[string[]]$hostTargets = @('trespasser_recomp')
+$hostExeFolder = if ($x64) { Join-Path $buildDir 'bin' } else { $buildDir }
+$hostExe = Join-Path $hostExeFolder "$($hostTargets[0]).exe"
 
 trap { Stop-OnError $_ }
 
@@ -198,14 +208,20 @@ function Get-CmakeProblem([string]$GenOptWanted, [string]$TraceWanted, [bool]$Cl
     if ((Get-CmakeCacheValue $cache 'CMAKE_BUILD_TYPE') -ne $Config) { return 'another configuration' }
     $compiler = [IO.Path]::GetFileName("$(Get-CmakeCacheValue $cache 'CMAKE_CXX_COMPILER')")
     $linker = [IO.Path]::GetFileName("$(Get-CmakeCacheValue $cache 'CMAKE_LINKER')")
+    $compilerTarget = "$(Get-CmakeCacheValue $cache 'CMAKE_CXX_COMPILER_TARGET')"
     if ($ClangCl) {
         if ($compiler -notmatch '^clang-cl(\.exe)?$' -or $linker -notmatch '^lld-link(\.exe)?$' -or
-            (Get-CmakeCacheValue $cache 'CMAKE_CXX_COMPILER_TARGET') -ne 'i686-pc-windows-msvc') { return 'another toolchain' }
+            $compilerTarget -ne $(if ($x64) { '' } else { 'i686-pc-windows-msvc' })) { return 'another toolchain' }
     } elseif ($compiler -notmatch '^cl(\.exe)?$') {
         return 'another toolchain'
     }
-    if ((Get-CmakeCacheValue $cache 'TRESPASSER_GEN_OPT') -ne $GenOptWanted) { return 'another -GenOpt' }
-    if ((Get-CmakeCacheValue $cache 'TRESPASSER_TRACE') -ne $TraceWanted) { return 'another -Trace' }
+    if ($x64) {
+        if ((Get-CmakeCacheValue $cache 'JPT_LINUX_GEN_OPT') -ne $GenOptWanted) { return 'another -GenOpt' }
+        if ("$(Get-CmakeCacheValue $cache 'FFMPEG_ROOT')" -ne "$ffmpegRoot") { return 'another FFmpeg' }
+    } else {
+        if ((Get-CmakeCacheValue $cache 'TRESPASSER_GEN_OPT') -ne $GenOptWanted) { return 'another -GenOpt' }
+        if ((Get-CmakeCacheValue $cache 'TRESPASSER_TRACE') -ne $TraceWanted) { return 'another -Trace' }
+    }
     if ("$(Get-CmakeCacheValue $cache 'CMAKE_COMMAND')".Replace('/', '\') -ne (Get-Command cmake.exe).Source) { return 'configured by another CMake' }
     return $null
 }
@@ -214,12 +230,6 @@ Open-RunLog
 Write-Host "Log: $($script:RunLogPath)"
 Add-RunLog "command: tools\build.ps1 $(@($PSBoundParameters.GetEnumerator() | ForEach-Object { "-$($_.Key) $($_.Value -join ' ')" }) -join ' ')"
 Add-RunLog "repository $root, build folder $buildDir, configuration $Config, toolchain $(if ($clangCl) { 'clang-cl' } else { 'msvc' })"
-
-if ($Run -and $Arch -eq 'x64') {
-    Write-Warn 'The x64 host cannot run the game yet (docs\X64_MIGRATION.md lists what is missing); -Run is for -Arch x86.'
-    Close-RunLog
-    exit 1
-}
 
 $running = @(Get-RunningHost)
 if ($running.Count -gt 0) {
@@ -250,9 +260,16 @@ if ($clangCl) {
         }
     }
     $env:PATH = "$llvm;$env:PATH"
-    Write-Step "Toolchain clang-cl x86 + lld-link ($((& clang-cl --version | Select-Object -First 1))), $Config"
+    Write-Step "Toolchain clang-cl $Arch + lld-link ($((& clang-cl --version | Select-Object -First 1))), $Config"
 } else {
     Write-Step "Toolchain MSVC $Arch ($msvc), $Config"
+}
+
+$ffmpegRoot = $null
+if ($x64) {
+    Write-Step 'FFmpeg for the videos: pinned, LGPL-only, Smacker only (tools/ffmpeg-bootstrap.sh, built once into build\deps\ffmpeg)'
+    $ffmpegRoot = Sync-FFmpegX64 $Jobs
+    if (-not $ffmpegRoot) { Write-Warn "No FFmpeg: $script:FFmpegProblem. This build skips the game's videos." }
 }
 
 $problem = Get-PcrecompProblem
@@ -264,20 +281,19 @@ if ($problem) {
     Write-Step 'pcrecomp: current'
 }
 
-if ($Arch -eq 'x86') {
-    if ((Invoke-Python 'tools\lifts.py' @('verify')) -ne 0) {
-        Show-LogTail
-        Stop-Tool 'The lifts do not match lifts\manifest.json: restore lifts\ from the source tree (maintainers regenerate them with tools\generate-lift.ps1).'
-    }
-    Write-Step 'Lifts: lifts\manifest.json matches lifts\*.tar.xz (CMake unpacks them)'
+if ((Invoke-Python 'tools\lifts.py' @('verify')) -ne 0) {
+    Show-LogTail
+    Stop-Tool 'The lifts do not match lifts\manifest.json: restore lifts\ from the source tree (maintainers regenerate them with tools\generate-lift.ps1).'
 }
+Write-Step 'Lifts: lifts\manifest.json matches lifts\*.tar.xz (CMake unpacks them)'
 
-if ($Arch -eq 'x86') { Sync-LauncherDependencies }
+Sync-LauncherDependencies
 
 $cache = Join-Path $buildDir 'CMakeCache.txt'
 $cached = Test-Path -LiteralPath $cache
-$defaultGenOpt = if ($Config -eq 'Release') { '/O2' } else { '/Od' }
-$genOptWanted = if ($GenOpt) { $GenOpt } elseif ($cached -and (Get-CmakeCacheValue $cache 'TRESPASSER_GEN_OPT')) { Get-CmakeCacheValue $cache 'TRESPASSER_GEN_OPT' } else { $defaultGenOpt }
+$genOptVariable = if ($x64) { 'JPT_LINUX_GEN_OPT' } else { 'TRESPASSER_GEN_OPT' }
+$defaultGenOpt = if ($x64) { if ($Config -eq 'Release') { '/clang:-O2' } else { '/clang:-O1' } } elseif ($Config -eq 'Release') { '/O2' } else { '/Od' }
+$genOptWanted = if ($GenOpt) { $GenOpt } elseif ($cached -and (Get-CmakeCacheValue $cache $genOptVariable)) { Get-CmakeCacheValue $cache $genOptVariable } else { $defaultGenOpt }
 $traceOn = if ($PSBoundParameters.ContainsKey('Trace')) { $Trace.IsPresent } else { $cached -and ((Get-CmakeCacheValue $cache 'TRESPASSER_TRACE') -eq 'ON') }
 $traceWanted = if ($traceOn) { 'ON' } else { 'OFF' }
 
@@ -288,13 +304,18 @@ if ($problem -eq 'another toolchain') {
 if ($problem) {
     Write-Step "Configuring CMake: $problem"
     $configureArgs = @('-S', $root, '-B', $buildDir, '-G', 'Ninja', "-DCMAKE_BUILD_TYPE=$Config")
-    if ($clangCl) {
-        $configureArgs += @('-DCMAKE_C_COMPILER=clang-cl', '-DCMAKE_CXX_COMPILER=clang-cl',
-            '-DCMAKE_C_COMPILER_TARGET=i686-pc-windows-msvc', '-DCMAKE_CXX_COMPILER_TARGET=i686-pc-windows-msvc')
+    if ($x64) {
+        $configureArgs += @('-DCMAKE_C_COMPILER=clang-cl', '-DCMAKE_CXX_COMPILER=clang-cl', '-DCMAKE_LINKER=lld-link', "-DJPT_LINUX_GEN_OPT=$genOptWanted",
+            '-UJPT_FFMPEG_*', $(if ($ffmpegRoot) { "-DFFMPEG_ROOT=$ffmpegRoot" } else { '-UFFMPEG_ROOT' }))
     } else {
-        $configureArgs += @('-DCMAKE_C_COMPILER=cl', '-DCMAKE_CXX_COMPILER=cl')
+        if ($clangCl) {
+            $configureArgs += @('-DCMAKE_C_COMPILER=clang-cl', '-DCMAKE_CXX_COMPILER=clang-cl',
+                '-DCMAKE_C_COMPILER_TARGET=i686-pc-windows-msvc', '-DCMAKE_CXX_COMPILER_TARGET=i686-pc-windows-msvc')
+        } else {
+            $configureArgs += @('-DCMAKE_C_COMPILER=cl', '-DCMAKE_CXX_COMPILER=cl')
+        }
+        $configureArgs += @("-DTRESPASSER_GEN_OPT=$genOptWanted", "-DTRESPASSER_TRACE=$traceWanted")
     }
-    $configureArgs += @("-DTRESPASSER_GEN_OPT=$genOptWanted", "-DTRESPASSER_TRACE=$traceWanted")
     if ((Invoke-Logged 'cmake' $configureArgs { param($l) $l -match 'error|warning|CMake Error' }) -ne 0) {
         Show-LogTail
         Stop-Tool 'CMake configuration failed'

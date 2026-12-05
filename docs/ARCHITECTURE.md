@@ -1,5 +1,9 @@
 # Architecture
 
+This document describes the 32-bit Windows host (`tools\build.ps1 -Arch x86`), which the releases up to v0.1.6 ship and
+which remains the reference. The Windows program built by default is the 64-bit host shared with Linux:
+[X64_MIGRATION](X64_MIGRATION.md).
+
 ## What runs where
 
 `trespasser_recomp.exe` is a 32-bit Windows process, the only executable of the port: it carries every lifted build and runs the one the selected game version needs. It runs on Windows 11 x64 through WoW64,

@@ -7,11 +7,13 @@
 #include "guest_memory.h"
 #include "guest_ptr.h"
 #include "linux_d3d.h"
+#include "linux_display.h"
 #include "linux_gdi32.h"
 #include "linux_log.h"
 #include "linux_screen.h"
 #include "linux_spine.h"
 #include "linux_user32.h"
+#include "linux_vulkan.h"
 #include "linux_window.h"
 
 #define MAX_OBJECTS LX_DDRAW_OBJECTS
@@ -20,8 +22,9 @@
 #define FACE_BYTES 16u
 #define FACE_MAGIC 0x43464444u /* 'DDFC' */
 #define FACE_DIRECT3D 5        /* IDirect3D3, a face of the DirectDraw object */
-#define FACE_VERSIONS 6
+#define FACE_VERSIONS 7
 #define DISPLAY_BPP 16u
+#define DDCAPS2_PRIMARYGAMMA_ 0x00020000u
 #define DEVICE_IDENTIFIER_BYTES 1064u /* DDDEVICEIDENTIFIER: two 512-byte strings, the driver version, four ids and a GUID */
 
 #define DD_OK 0u
@@ -182,14 +185,11 @@ static int s_free_hint;
 static unsigned s_devices, s_surfaces, s_presents, s_restores;
 static uint8_t* s_convert;
 static size_t s_convert_cap;
+/* The ramp the game sets through IDirectDrawGammaControl: the GPU renderers apply their own copy, Software presents through it. */
+static uint16_t s_gamma[3][256];
+static int s_gamma_plain, s_gamma_stale;
+static uint32_t* s_gamma_565;
 static int s_logged_unsupported[64];
-
-static const struct {
-    uint32_t w, h;
-} k_modes[] = { { 320, 200 },  { 320, 240 },  { 400, 300 },   { 512, 384 },   { 640, 400 },   { 640, 480 },   { 800, 600 },
-                { 1024, 768 }, { 1152, 864 }, { 1280, 720 },  { 1280, 768 },  { 1280, 800 },  { 1280, 960 },  { 1280, 1024 },
-                { 1360, 768 }, { 1366, 768 }, { 1600, 900 },  { 1600, 1200 }, { 1920, 1080 }, { 1920, 1200 }, { 2560, 1440 },
-                { 3840, 2160 } };
 
 unsigned lx_ddraw_device_count(void) { return s_devices; }
 unsigned lx_ddraw_surface_count(void) { return s_surfaces; }
@@ -298,8 +298,8 @@ static int alloc_pixels(surface_t* s) {
 }
 
 static int new_surface(int device, uint32_t w, uint32_t h, const uint32_t pf[8], uint32_t caps) {
-    static const int versions[5] = { 1, 2, 3, 4, LX_DDRAW_FACE_TEXTURE2 };
-    int slot = new_object(O_SURFACE, 5, versions);
+    static const int versions[6] = { 1, 2, 3, 4, LX_DDRAW_FACE_TEXTURE2, LX_DDRAW_FACE_GAMMA };
+    int slot = new_object(O_SURFACE, 6, versions);
     surface_t* s;
     if (slot < 0) return -1;
     s = surf(slot);
@@ -337,14 +337,47 @@ static uint32_t memory_caps(uint32_t requested) {
 
 /* ---- presentation ---- */
 
+static void set_gamma(uint16_t ramp[3][256]) {
+    memcpy(s_gamma, ramp, sizeof s_gamma);
+    s_gamma_plain = 1;
+    for (int c = 0; c < 3; c++)
+        for (int i = 0; i < 256; i++)
+            if (s_gamma[c][i] >> 8 != i) s_gamma_plain = 0;
+    s_gamma_stale = 1;
+    lx_vk_set_gamma_ramp(&s_gamma[0][0]);
+}
+
+static void identity_gamma(void) {
+    uint16_t ramp[3][256];
+    for (int i = 0; i < 256; i++) ramp[0][i] = ramp[1][i] = ramp[2][i] = (uint16_t)(i * 0x101);
+    set_gamma(ramp);
+}
+
+/* As the x86 Software presenter: each channel widened to 8 bits, then taken through its ramp. */
+static uint32_t gamma_pixel(uint32_t v, const uint32_t pf[8]) {
+    return (uint32_t)(s_gamma[0][channel_to_8(v, pf[4])] >> 8) << 16 | (uint32_t)(s_gamma[1][channel_to_8(v, pf[5])] >> 8) << 8 |
+           (uint32_t)(s_gamma[2][channel_to_8(v, pf[6])] >> 8);
+}
+
+static const uint32_t* gamma_table_565(const uint32_t pf[8]) {
+    if (!s_gamma_565) s_gamma_565 = (uint32_t*)malloc(65536 * sizeof *s_gamma_565), s_gamma_stale = 1;
+    if (s_gamma_565 && s_gamma_stale)
+        for (uint32_t v = 0; v < 65536; v++) s_gamma_565[v] = gamma_pixel(v, pf);
+    if (s_gamma_565) s_gamma_stale = 0;
+    return s_gamma_565;
+}
+
 static void present_surface(int slot) {
     const surface_t* s = surf(slot);
     lx_frame_t f;
     const uint8_t* mem = (const uint8_t*)gm_ptr_checked(s->bits, (uint32_t)s->pitch * s->height, 0);
-    if (!mem) return;
+    if (!mem || lx_screen_present_held()) return;
     f.generation = 0;
     f.width = (int)s->width, f.height = (int)s->height;
-    if (s->pf[3] == 16 && s->pf[4] == 0xF800 && s->pf[5] == 0x07E0 && s->pf[6] == 0x001F) {
+    const int rgb565 = s->pf[3] == 16 && s->pf[4] == 0xF800 && s->pf[5] == 0x07E0 && s->pf[6] == 0x001F;
+    const int curve = !s_gamma_plain && !lx_d3d_hardware();
+    const uint32_t* table = curve && rgb565 ? gamma_table_565(s->pf) : NULL;
+    if (rgb565 && !curve) {
         f.pixels = mem, f.pitch = s->pitch, f.format = LX_PF_RGB565;
     } else {
         size_t need = (size_t)s->width * s->height * 4;
@@ -360,7 +393,9 @@ static void present_surface(int slot) {
             for (uint32_t x = 0; x < s->width; x++) {
                 uint32_t v = 0;
                 memcpy(&v, row + (size_t)x * bytes, bytes);
-                out[x] = (channel_to_8(v, s->pf[4]) << 16) | (channel_to_8(v, s->pf[5]) << 8) | channel_to_8(v, s->pf[6]);
+                if (table) out[x] = table[v & 0xFFFFu];
+                else if (curve) out[x] = gamma_pixel(v, s->pf);
+                else out[x] = (channel_to_8(v, s->pf[4]) << 16) | (channel_to_8(v, s->pf[5]) << 8) | channel_to_8(v, s->pf[6]);
             }
         }
         f.pixels = s_convert, f.pitch = (int)(s->width * 4), f.format = LX_PF_XRGB8888;
@@ -522,6 +557,7 @@ static int guid_is(uint32_t va, uint32_t d1, uint16_t d2, uint16_t d3, uint8_t b
 #define IID_SURF2(v) guid_is(v, 0x57805885, 0x6EEC, 0x11CF, 0x94, 0x41, 0xA8, 0x23, 0x03, 0xC1, 0x0E, 0x27)
 #define IID_SURF3(v) guid_is(v, 0xDA044E00, 0x69B2, 0x11D0, 0xA1, 0xD5, 0x00, 0xAA, 0x00, 0xB8, 0xDF, 0xBB)
 #define IID_SURF4(v) guid_is(v, 0x0B2B8630, 0xAD35, 0x11D0, 0x8E, 0xA6, 0x00, 0x60, 0x97, 0x97, 0xEA, 0x5B)
+#define IID_GAMMA(v) guid_is(v, 0x69C11C3E, 0xB46B, 0x11D1, 0xAD, 0x7A, 0x00, 0xC0, 0x4F, 0xC2, 0x9B, 0x4E)
 
 static uint64_t obj_addref(const uint32_t* a, int kind) {
     int slot = object_of(a[0], kind, NULL);
@@ -747,27 +783,25 @@ static uint64_t dd4_CreateSurface(const uint32_t* a, void* u) {
     return create_surface(a, 4);
 }
 
-static int mode_listed(uint32_t w, uint32_t h) {
-    for (size_t i = 0; i < sizeof k_modes / sizeof k_modes[0]; i++)
-        if (k_modes[i].w == w && k_modes[i].h == h) return 1;
-    return 0;
-}
+static int mode_listed(uint32_t w, uint32_t h) { return lx_display_mode_listed((int)w, (int)h); }
 
 static uint64_t enum_modes(const uint32_t* a, int version) {
     uint32_t size = desc_size(version), desc_va, filter[31];
     int have_filter = a[2] != 0;
     uint32_t ret = DD_OK;
+    jpt_size_t modes[JPT_DISPLAY_MODE_LIMIT];
+    const int mode_count = lx_display_modes(modes, JPT_DISPLAY_MODE_LIMIT);
     if (!a[4]) return E_INVALIDARG_;
     if (have_filter && (!gp_copy_in(filter, a[2], size < sizeof filter ? size : (uint32_t)sizeof filter) || filter[0] != size)) return E_INVALIDARG_;
     desc_va = gm_heap_alloc(size, 1);
     if (!desc_va) return E_OUTOFMEMORY_;
-    for (size_t i = 0; i < sizeof k_modes / sizeof k_modes[0]; i++) {
+    for (int i = 0; i < mode_count; i++) {
         uint32_t desc[31] = { 0 }, args[2];
-        if (have_filter && (filter[1] & DDSD_WIDTH) && filter[3] != k_modes[i].w) continue;
-        if (have_filter && (filter[1] & DDSD_HEIGHT) && filter[2] != k_modes[i].h) continue;
+        if (have_filter && (filter[1] & DDSD_WIDTH) && filter[3] != (uint32_t)modes[i].width) continue;
+        if (have_filter && (filter[1] & DDSD_HEIGHT) && filter[2] != (uint32_t)modes[i].height) continue;
         if (have_filter && (filter[1] & DDSD_PIXELFORMAT) && filter[21] != DISPLAY_BPP) continue;
         desc[0] = size, desc[1] = DDSD_WIDTH | DDSD_HEIGHT | DDSD_PITCH | DDSD_PIXELFORMAT;
-        desc[2] = k_modes[i].h, desc[3] = k_modes[i].w, desc[4] = k_modes[i].w * DISPLAY_BPP / 8;
+        desc[2] = (uint32_t)modes[i].height, desc[3] = (uint32_t)modes[i].width, desc[4] = (uint32_t)modes[i].width * DISPLAY_BPP / 8;
         format_rgb565(desc + 18);
         if (a[1] & DDEDM_REFRESHRATES) desc[1] |= DDSD_REFRESHRATE, desc[6] = 60;
         gp_copy_out(desc_va, desc, size);
@@ -805,6 +839,7 @@ static uint64_t dd_GetCaps(const uint32_t* a, void* u) {
     if (lx_d3d_hardware()) surface_caps |= DDSCAPS_TEXTURE | DDSCAPS_3DDEVICE | DDSCAPS_ZBUFFER;
     caps[0] = sizeof caps;
     caps[1] = DDCAPS_BLT | DDCAPS_BLTCOLORFILL | DDCAPS_BLTSTRETCH | DDCAPS_COLORKEY | DDCAPS_CANBLTSYSMEM;
+    caps[2] = DDCAPS2_PRIMARYGAMMA_;
     caps[3] = DDCKEYCAPS_SRCBLT | DDCKEYCAPS_SRCBLTCLRSPACE;
     caps[4] = DDFXCAPS_BLTSTRETCHX | DDFXCAPS_BLTSTRETCHY | DDFXCAPS_BLTSHRINKX | DDFXCAPS_BLTSHRINKY;
     caps[6] = DDPCAPS_8BIT | DDPCAPS_ALLOW256;
@@ -973,6 +1008,7 @@ uint32_t lx_ddraw_surface_query(int slot, uint32_t iid, uint32_t out) {
     else if (IID_SURF3(iid)) face = 3;
     else if (IID_SURF4(iid)) face = 4;
     else if (IID_TEX2(iid) && lx_d3d_hardware() && (surf(slot)->caps & DDSCAPS_TEXTURE)) face = LX_DDRAW_FACE_TEXTURE2;
+    else if (IID_GAMMA(iid) && is_front(slot)) face = LX_DDRAW_FACE_GAMMA;
     if (face < 0) {
         lx_log("Linux DDRAW", "surface QueryInterface: interface not provided");
         return E_NOINTERFACE_;
@@ -1388,6 +1424,28 @@ static uint64_t s2_GetDDInterface(const uint32_t* a, void* u) {
     return DD_OK;
 }
 
+/* ---- IDirectDrawGammaControl ---- */
+
+static uint64_t g_GetGammaRamp(const uint32_t* a, void* u) {
+    (void)u;
+    if (surface_of(a[0], NULL) < 0) return DDERR_INVALIDOBJECT_;
+    return a[2] && gp_copy_out(a[2], s_gamma, sizeof s_gamma) ? DD_OK : E_INVALIDARG_;
+}
+
+static uint64_t g_SetGammaRamp(const uint32_t* a, void* u) {
+    const int slot = surface_of(a[0], NULL);
+    uint16_t ramp[3][256];
+    (void)u;
+    if (slot < 0) return DDERR_INVALIDOBJECT_;
+    if (!a[2] || !gp_copy_in(ramp, a[2], sizeof ramp)) return E_INVALIDARG_;
+    set_gamma(ramp);
+    if (is_front(slot) && !surf(slot)->locked && !surf(slot)->dc_out) {
+        lx_d3d_cpu_access(slot, CPU_ACCESS_FRONT);
+        present_surface(slot);
+    }
+    return DD_OK;
+}
+
 /* ---- IDirectDrawClipper and IDirectDrawPalette ---- */
 
 static uint64_t c_QueryInterface(const uint32_t* a, void* u) {
@@ -1516,6 +1574,12 @@ static const method_t k_surface4_extra[] = {
     { "IDirectDrawSurface4::ChangeUniquenessValue", NULL, 1 },
 };
 
+static const method_t k_gamma[] = {
+    { "IDirectDrawGammaControl::QueryInterface", s_QueryInterface, 3 }, { "IDirectDrawGammaControl::AddRef", s_AddRef, 1 },
+    { "IDirectDrawGammaControl::Release", s_Release, 1 },               { "IDirectDrawGammaControl::GetGammaRamp", g_GetGammaRamp, 3 },
+    { "IDirectDrawGammaControl::SetGammaRamp", g_SetGammaRamp, 3 },
+};
+
 static const method_t k_clipper[] = {
     { "IDirectDrawClipper::QueryInterface", c_QueryInterface, 3 }, { "IDirectDrawClipper::AddRef", c_AddRef, 1 },
     { "IDirectDrawClipper::Release", c_Release, 1 },               { "IDirectDrawClipper::GetClipList", NULL, 4 },
@@ -1555,6 +1619,11 @@ static uint32_t vtable_for(int kind, int version) {
     if (*slot) return *slot;
     if (kind == O_DEVICE && version == FACE_DIRECT3D) return lx_d3d_vtable(LX_D3D_DIRECT3D3);
     if (kind == O_SURFACE && version == LX_DDRAW_FACE_TEXTURE2) return lx_d3d_vtable(LX_D3D_TEXTURE2);
+    if (kind == O_SURFACE && version == LX_DDRAW_FACE_GAMMA) {
+        const method_t* parts[1] = { k_gamma };
+        size_t counts[1] = { sizeof k_gamma / sizeof k_gamma[0] };
+        return *slot = build_vtable(parts, counts, 1, NULL, 0);
+    }
     switch (kind) {
     case O_DEVICE: {
         static const method_t dd2_override[] = { { "IDirectDraw::SetDisplayMode", dd2_SetDisplayMode, 6 } };
@@ -1603,6 +1672,7 @@ static uint64_t d_DirectDrawCreate(const uint32_t* a, void* u) {
     slot = new_object(O_DEVICE, 4, versions);
     if (slot < 0) return E_OUTOFMEMORY_;
     s_devices++;
+    identity_gamma();
     gp_write_u32(a[1], face_va(slot, 0));
     lx_log("Linux DDRAW", "DirectDrawCreate: DirectDraw object at guest 0x%08X (virtual RGB565 display)", face_va(slot, 0));
     return DD_OK;
@@ -1641,6 +1711,7 @@ void hle_ddraw_init(void) {
     s_devices = s_surfaces = s_presents = s_restores = 0;
     s_free_hint = 0;
     lx_d3d_reset();
+    identity_gamma();
 }
 
 void hle_ddraw_shutdown(void) {
@@ -1648,4 +1719,6 @@ void hle_ddraw_shutdown(void) {
     free(s_convert);
     s_convert = NULL;
     s_convert_cap = 0;
+    free(s_gamma_565);
+    s_gamma_565 = NULL;
 }

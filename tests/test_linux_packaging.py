@@ -120,7 +120,7 @@ class Names(unittest.TestCase):
         windows = "%s-v%s-%s.zip" % (config["asset_prefix"], version, config["windows_suffix"])
         linux = "%s-v%s-%s.AppImage" % (config["asset_prefix"], version, config["linux_suffix"])
         script = raw("tools/package-release.ps1")
-        for needle in ("$release.asset_prefix", "$release.windows_suffix", "$release.linux_suffix",
+        for needle in ("$release.asset_prefix", "$release.windows_suffix", "$release.windows_bridge_suffix", "$release.linux_suffix",
                        "windowsName", "linuxName", ".zip", ".AppImage", ".AppImage.sha256",
                        "package.ps1", "package-release-linux.sh", "wsl.exe", "Test-Artifacts", "Get-Sha256"):
             self.assertIn(needle, script, needle)
@@ -361,7 +361,7 @@ class ReleaseFlow(unittest.TestCase):
         for forbidden in ("*.pdb", "*.dmp", "*.log", "DEBUG_SAULO"):
             self.assertIn(forbidden, verify, forbidden)
         self.assertIn("windows_suffix", verify)
-        self.assertEqual(release()["windows_suffix"], "windows-x86")
+        self.assertEqual(release()["windows_suffix"], "windows-x64")
         self.assertIn("/d1trimfile:${JPT_SOURCE_PREFIX}", raw("CMakeLists.txt"), "Release __FILE__ strings carry no checkout path")
         self.assertIn("--no-appstream", raw("tools/package-linux.sh"))
 

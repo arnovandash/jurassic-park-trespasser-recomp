@@ -8,6 +8,8 @@
 #include "debug_menu_layout.h"
 #include "jpt_display.h"
 #include "jpt_video_subtitles.h"
+#include "jpt_sync.h"
+#include "linux_overlay.h"
 #include "linux_screen.h"
 #include "linux_window.h"
 #include "minimap.h"
@@ -116,6 +118,7 @@ static void test_transition(void) {
     lx_window_set_backend(NULL);
     CHECK(lx_screen_mode().width == 640 && lx_screen_mode().height == 480 && lx_screen_mode().bpp == 16, "the default guest screen is 640x480x16");
     CHECK(lx_screen_window_open("t", 1280, 720) && lx_virtual_state()->opened && lx_virtual_state()->width == 1280, "the host window is opened at its own size");
+    CHECK(!strncmp(lx_virtual_state()->title, "Jurassic Park: Trespasser Recompiled | x64 | ", 45), "the host names its window as the x86 host does, not by the guest (%s)", lx_virtual_state()->title);
     f.pixels = px, f.width = 640, f.height = 480, f.pitch = 1280, f.format = LX_PF_RGB565, f.generation = 0;
     lx_screen_present(&f);
     CHECK(lx_virtual_state()->presents == 1 && lx_virtual_state()->last.width == 640, "a 640x480 frame is presented");
@@ -136,11 +139,80 @@ static void test_transition(void) {
     CHECK(!lx_virtual_state()->opened, "the window closes");
 }
 
+typedef struct {
+    int drawn, white, opaque, premultiplied_ok, top, bottom;
+} layer_ink_t;
+
+static layer_ink_t layer_ink(const uint8_t* rgba, int w, int h) {
+    layer_ink_t k = { 0, 0, 0, 1, h, -1 };
+    for (int y = 0; y < h; y++)
+        for (int x = 0; x < w; x++) {
+            const uint8_t* p = rgba + ((size_t)y * (size_t)w + (size_t)x) * 4u;
+            if (p[0] > p[3] || p[1] > p[3] || p[2] > p[3]) k.premultiplied_ok = 0;
+            if (!p[3]) continue;
+            k.drawn++;
+            k.opaque += p[3] == 255;
+            k.white += p[0] == 255 && p[1] == 255 && p[2] == 255 && p[3] == 255;
+            if (y < k.top) k.top = y;
+            if (y > k.bottom) k.bottom = y;
+        }
+    return k;
+}
+
+/* The host's overlays are drawn at the size the picture is shown at, not at the guest's, for CPU frames and GPU scenes alike, and
+ * the pointer reaches them in that layer's own pixels. */
+static void test_native_overlay(void) {
+    static uint8_t px[640 * 480 * 2];
+    lx_frame_t f;
+    const uint8_t* layer;
+    int w = 0, h = 0, ox = -1, oy = -1, small_h, tall_h;
+    layer_ink_t k;
+    lx_virtual_reset();
+    lx_screen_reset();
+    lx_overlay_reset();
+    lx_window_set_backend(NULL);
+    CHECK(lx_screen_window_open("t", 1280, 720), "the host window is opened");
+    memset(&f, 0, sizeof f);
+    f.pixels = px, f.width = 640, f.height = 480, f.pitch = 1280, f.format = LX_PF_RGB565;
+    lx_screen_present(&f);
+    CHECK(!lx_virtual_overlay(&w, &h), "nothing to show: the frame carries no overlay");
+
+    lx_overlay_notice("Quick Save", jpt_time_ms());
+    lx_screen_present(&f);
+    layer = lx_virtual_overlay(&w, &h);
+    CHECK(layer && w == 960 && h == 720, "a 640x480 frame in 1280x720 carries its overlay at the view's 960x720, not at 640x480 (%dx%d)", w, h);
+    CHECK(lx_virtual_state()->last.width == 640 && lx_virtual_state()->last_checksum != 0, "the guest's frame itself is presented as it is");
+    k = layer ? layer_ink(layer, w, h) : (layer_ink_t){ 0, 0, 0, 0, 0, 0 };
+    CHECK(k.drawn > 100 && k.white > 20 && k.premultiplied_ok, "the notice is white over its black outline, premultiplied (%d drawn, %d white)", k.drawn, k.white);
+    CHECK(k.drawn < w * h / 8 && k.top > h * 3 / 4, "only the notice along the bottom is drawn, the rest is clear (rows %d..%d)", k.top, k.bottom);
+    small_h = k.bottom - k.top;
+
+    lx_screen_set_client_size(2560, 1440);
+    lx_screen_present(&f);
+    layer = lx_virtual_overlay(&w, &h);
+    CHECK(layer && w == 1920 && h == 1440, "the overlay follows the window: 1920x1440 in 2560x1440 (%dx%d)", w, h);
+    k = layer ? layer_ink(layer, w, h) : (layer_ink_t){ 0, 0, 0, 0, 0, 0 };
+    tall_h = k.bottom - k.top;
+    CHECK(tall_h >= small_h * 2, "and its text is rasterised at that size: %d rows tall against %d", tall_h, small_h);
+
+    lx_screen_client_to_overlay(320 + 10, 7, &ox, &oy);
+    CHECK(ox == 10 && oy == 7, "a client pixel reaches the layer less the view's offset (%d,%d)", ox, oy);
+    lx_screen_guest_to_overlay(320, 240, &ox, &oy);
+    CHECK(ox == 960 && oy == 720, "a guest pixel (the virtual cursor) reaches it scaled to the view (%d,%d)", ox, oy);
+
+    lx_screen_present_scene(640, 480);
+    layer = lx_virtual_overlay(&w, &h);
+    CHECK(lx_virtual_state()->scene_overlay && layer && w == 1920 && h == 1440, "a GPU scene carries the same view-sized overlay (%dx%d)", w, h);
+    lx_screen_window_close();
+    lx_overlay_reset();
+}
+
 int main(void) {
     test_views();
     test_handheld_1280x800();
     test_mapping();
     test_transition();
+    test_native_overlay();
     printf("linux_present_tests: %d checks, %d failures\n", g_checks, g_failures);
     return g_failures ? 1 : 0;
 }

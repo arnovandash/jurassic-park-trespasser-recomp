@@ -252,9 +252,12 @@ static void TestSettingsUntouched() {
     CHECK(Has(detect, "SoftwareRecovery(config_)") && Has(detect, "CardToStore(") && !Has(detect, "JPT_KEY_RENDERER"));
     const std::string frame = Between(launcher, "    Outcome Frame() {", "    // Lists the installed versions again");
     CHECK(!frame.empty() && !Has(frame, "ListGpus") && !Has(frame, "DetectGraphics"));
-    for (const char* file : {"src/host/main.c", "src/linux/linux_main.c"}) {
-        const std::string host = Source(file);
+    {
+        const std::string host = Source("src/host/main.c");
         CHECK(Has(host, "jpt_launcher_renderer_valid") && Has(host, "launcher_renderer = o") && !Has(host, "add_override(o, \"launcher_renderer"));
+        const std::string linux_args = Source("src/linux/linux_args.c"), linux_main = Source("src/linux/linux_main.c");
+        CHECK(Has(linux_args, "jpt_launcher_renderer_valid") && Has(linux_args, "launcher_renderer = v") && Has(linux_main, "launcher_renderer = o") &&
+              !Has(linux_args, "add_override(o, \"launcher_renderer"));
     }
 }
 
@@ -273,7 +276,7 @@ static void TestFailureDoesNotStartTheGame() {
     CHECK(Has(Between(windows, "case JPT_LAUNCHER_FAILED:", "default:"), "return HOST_EXIT_SETUP;"));
     const std::string linux_play = Between(Source("src/linux/linux_main.c"), "static int play(", "choose_version(");
     CHECK(Has(linux_play, "launched != JPT_LAUNCHER_PLAY") && Has(linux_play, "launched == JPT_LAUNCHER_FAILED ? EXIT_SETUP : 0"));
-    CHECK(Has(linux_play, "o->run_direct ? JPT_LAUNCHER_PLAY"));
+    CHECK(Has(linux_play, "run_launcher(o, paths, settings_file)") && !Has(linux_play, "JPT_LAUNCHER_PLAY :"));
 }
 
 static void TestHostRecovery() {

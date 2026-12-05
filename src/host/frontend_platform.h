@@ -10,7 +10,7 @@
 #include "frontend_layout.h"
 #include "guest_abi.h"
 
-#ifndef _WIN32
+#ifndef JPT_NATIVE32
 #ifndef MAX_PATH
 #define MAX_PATH 1024
 #endif
@@ -61,7 +61,7 @@ void fe_host_level_load_done(void);
 int fe_host_display_built(void);
 #endif
 
-#ifdef _WIN32
+#ifdef JPT_NATIVE32
 #include "gamepad.h"
 #include "host.h"
 #include "jpt_level_session.h"

@@ -54,6 +54,9 @@ its saves and settings in `build\user_data` and never in the repository root. `b
 
 The launcher's About page has a **User data** row: it says which folder is in use and opens it.
 
+The 64-bit Windows program uses the same layout as the earlier 32-bit releases, so an installation of one keeps its
+saves and settings.
+
 ## Upgrading from the flat `user` folder
 
 Earlier builds kept `trespasser.ini`, `recomp-registry.txt`, the saves and the rest side by side in one folder, `user`:

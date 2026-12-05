@@ -27,4 +27,7 @@ bool ValidateStaging(const std::filesystem::path& staging, const std::vector<std
 
 std::vector<std::string> ListStagingFiles(const std::filesystem::path& staging, std::string& error);
 
+// True for a Windows executable image built for x86-64.
+bool IsAmd64Program(const std::filesystem::path& file);
+
 }  // namespace trg::update

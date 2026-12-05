@@ -9,10 +9,11 @@
 #include <stdint.h>
 
 #ifdef _WIN32
-#define WIN32_LEAN_AND_MEAN
-#include <windows.h>
-typedef SRWLOCK hos_rwlock_t;
-#define HOS_RWLOCK_INIT SRWLOCK_INIT
+/* An SRWLOCK, without <windows.h>: the guest HLE defines Win32 names of its own. */
+typedef struct {
+    void* ptr;
+} hos_rwlock_t;
+#define HOS_RWLOCK_INIT { 0 }
 #define HOS_THREAD_LOCAL __declspec(thread)
 #else
 #include <pthread.h>
@@ -26,6 +27,20 @@ extern "C" {
 #endif
 
 enum { HOS_PROT_NONE = 0, HOS_PROT_R = 1, HOS_PROT_RW = 2 };
+
+#if defined(_WIN32)
+#define HOS_IS_WINDOWS 1
+#define HOS_PLATFORM "Windows AMD64"
+#elif defined(__x86_64__)
+#define HOS_PLATFORM "Linux x86_64"
+#elif defined(__aarch64__)
+#define HOS_PLATFORM "Linux AArch64"
+#else
+#define HOS_PLATFORM "Linux 64-bit"
+#endif
+#ifndef HOS_IS_WINDOWS
+#define HOS_IS_WINDOWS 0
+#endif
 
 void hos_rdlock(hos_rwlock_t* lock);
 void hos_wrlock(hos_rwlock_t* lock);
@@ -44,6 +59,11 @@ int hos_decommit(uint8_t* at, size_t size);
 int hos_protect(uint8_t* at, size_t size, int prot);
 /* Whether every page of [at, at+len) inside the reservation is committed and readable (writable if set). */
 int hos_accessible(const uint8_t* at, size_t len, int writable);
+/* Takes the current folder out of the DLL search order on Windows, as the x86 program does; nothing on POSIX. */
+void hos_harden_dll_search(void);
+/* Tells the user why the program cannot start when there is no log to read: a dialog on Windows (the program has no
+ * console); nothing on POSIX, where the message already went to stderr. */
+void hos_show_startup_error(const char* message);
 
 #ifdef __cplusplus
 }

@@ -12,6 +12,7 @@
 #include "linux_log.h"
 #include "linux_mouse.h"
 #include "linux_crash.h"
+#include "linux_display.h"
 #include "host_policy.h"
 #include "linux_vulkan.h"
 #include "linux_window.h"
@@ -20,7 +21,9 @@ typedef struct {
     SDL_Window* window;
     SDL_Renderer* renderer;
     SDL_Texture* texture;
-    int using_vulkan;
+    SDL_Texture* overlay;
+    int overlay_w, overlay_h;
+    int using_gpu;
     int tex_w, tex_h;
     lx_pixel_format_t tex_format;
     int fullscreen, out_w, out_h, guest_w, guest_h;
@@ -80,7 +83,7 @@ static uint32_t vk_of(SDL_Scancode sc) {
 }
 
 static void refresh_output(void) {
-    if (s.using_vulkan && s.window) {
+    if (s.using_gpu && s.window) {
         if (!SDL_GetWindowSizeInPixels(s.window, &s.out_w, &s.out_h)) s.out_w = s.out_h = 0;
         return;
     }
@@ -122,17 +125,75 @@ static SDL_Window* create_window(const lx_window_desc_t* d, SDL_WindowFlags flag
     return window;
 }
 
-static int sdl_open(lx_window_backend_t* b, const lx_window_desc_t* d) {
-    SDL_WindowFlags flags = SDL_WINDOW_HIDDEN | SDL_WINDOW_HIGH_PIXEL_DENSITY;
-    int want_vk = lx_vk_active();
-    SDL_DisplayID display;
-    (void)b;
+static unsigned dpi_of(SDL_DisplayID display) {
+#ifdef _WIN32
+    const float scale = SDL_GetDisplayContentScale(display);
+    return scale > 0.0f ? (unsigned)(scale * 96.0f + 0.5f) : 96u;
+#else
+    (void)display; /* window sizes are logical there: the compositor applies the scale */
+    return 96u;
+#endif
+}
+
+static SDL_DisplayID pointer_display(void) {
+    float x = 0, y = 0;
+    SDL_Point at;
+    SDL_GetGlobalMouseState(&x, &y);
+    at.x = (int)x, at.y = (int)y;
+    return SDL_GetDisplayForPoint(&at);
+}
+
+static int work_area(SDL_DisplayID display, SDL_Rect* work, int* frame_w, int* frame_h, int* left, int* top) {
+    int t = 0, l = 0, bottom = 0, right = 0;
+    if (!display || !SDL_GetDisplayUsableBounds(display, work)) return 0;
+    if (!SDL_GetWindowBordersSize(s.window, &t, &l, &bottom, &right)) t = l = bottom = right = 0;
+    *frame_w = l + right, *frame_h = t + bottom;
+    *left = l, *top = t;
+    return 1;
+}
+
+/* Before the window is first shown, so no frame ever appears at another size or place. */
+static void place_window(const lx_window_desc_t* d, SDL_DisplayID display) {
+    const jpt_size_t content = { d->client_w, d->client_h };
+    jpt_size_t client;
+    SDL_Rect work;
+    int frame_w, frame_h, left, top;
+    if (!display) display = pointer_display();
+    if (!work_area(display, &work, &frame_w, &frame_h, &left, &top)) return;
+    client = lx_display_initial_client(content, d->auto_size ? dpi_of(display) : 96u, frame_w, frame_h, work.w, work.h);
+    SDL_SetWindowSize(s.window, client.width, client.height);
+    SDL_SetWindowPosition(s.window, work.x + (work.w - client.width - frame_w) / 2 + left,
+                          work.y + (work.h - client.height - frame_h) / 2 + top);
+    lx_log("Linux presentation", "window placed: client %dx%d in the %dx%d work area", client.width, client.height, work.w, work.h);
+}
+
+static int video_start(void) {
+    if (s.video_up) return 1;
     jpt_app_identity_apply(NULL);
-    if (SDL_InitSubSystem(SDL_INIT_VIDEO)) s.video_up = 1;
-    else {
+    if (!SDL_InitSubSystem(SDL_INIT_VIDEO)) {
         lx_log("Linux presentation", "SDL3 video: %s", SDL_GetError());
         return 0;
     }
+    s.video_up = 1;
+    return 1;
+}
+
+static int sdl_monitor_size(lx_window_backend_t* b, int setting, int* width, int* height) {
+    jpt_monitor_t m;
+    (void)b;
+    if (!video_start() || !jpt_find_monitor(setting, &m)) return 0;
+    *width = m.bounds.right - m.bounds.left;
+    *height = m.bounds.bottom - m.bounds.top;
+    return *width > 0 && *height > 0;
+}
+
+static int sdl_open(lx_window_backend_t* b, const lx_window_desc_t* d) {
+    SDL_WindowFlags flags = SDL_WINDOW_HIDDEN | SDL_WINDOW_HIGH_PIXEL_DENSITY;
+    int want_gpu = lx_vk_active();
+    int want_vk = want_gpu && lx_vk_uses_vulkan();
+    SDL_DisplayID display;
+    (void)b;
+    if (!video_start()) return 0;
     if (d->resizable) flags |= SDL_WINDOW_RESIZABLE;
     if (d->fullscreen) flags |= SDL_WINDOW_FULLSCREEN;
     if (want_vk) flags |= SDL_WINDOW_VULKAN;
@@ -142,7 +203,7 @@ static int sdl_open(lx_window_backend_t* b, const lx_window_desc_t* d) {
     if (!s.window && want_vk) {
         lx_log("Linux presentation", "SDL3 Vulkan window failed (%s); retrying Software window", SDL_GetError());
         lx_vk_window_failed(SDL_GetError());
-        want_vk = 0;
+        want_gpu = want_vk = 0;
         flags &= ~SDL_WINDOW_VULKAN;
         s.window = create_window(d, flags, display);
     }
@@ -150,16 +211,17 @@ static int sdl_open(lx_window_backend_t* b, const lx_window_desc_t* d) {
         lx_log("Linux presentation", "SDL3 window: %s", SDL_GetError());
         return 0;
     }
-    s.using_vulkan = 0;
-    if (want_vk) {
+    if (!d->fullscreen) place_window(d, display);
+    s.using_gpu = 0;
+    if (want_gpu) {
         int pw = d->client_w, ph = d->client_h;
         SDL_GetWindowSizeInPixels(s.window, &pw, &ph);
         if (pw <= 0 || ph <= 0) pw = d->client_w, ph = d->client_h;
         if (lx_vk_attach_window(s.window, (uint32_t)pw, (uint32_t)ph, d->fullscreen)) {
-            s.using_vulkan = 1;
+            s.using_gpu = 1;
         }
     }
-    if (!s.using_vulkan) {
+    if (!s.using_gpu) {
         s.renderer = SDL_CreateRenderer(s.window, NULL);
         if (!s.renderer) {
             lx_log("Linux presentation", "SDL3 renderer: %s", SDL_GetError());
@@ -175,21 +237,23 @@ static int sdl_open(lx_window_backend_t* b, const lx_window_desc_t* d) {
     s.fullscreen = d->fullscreen;
     refresh_output();
     lx_log("Linux presentation", "SDL3 window %dx%d, renderer %s, video driver %s, gamescope %s", d->client_w, d->client_h,
-           s.using_vulkan ? "Vulkan" : SDL_GetRendererName(s.renderer), SDL_GetCurrentVideoDriver(),
+           s.using_gpu ? (want_vk ? "Vulkan" : "Direct3D 11") : SDL_GetRendererName(s.renderer), SDL_GetCurrentVideoDriver(),
            jpt_port_in_gamescope() ? "yes" : "no");
     return 1;
 }
 
 static void sdl_close(lx_window_backend_t* b) {
     (void)b;
-    if (s.using_vulkan) {
+    if (s.using_gpu) {
         lx_vk_shutdown();
-        s.using_vulkan = 0;
+        s.using_gpu = 0;
     }
     if (s.texture) SDL_DestroyTexture(s.texture);
+    if (s.overlay) SDL_DestroyTexture(s.overlay);
     if (s.renderer) SDL_DestroyRenderer(s.renderer);
     if (s.window) SDL_DestroyWindow(s.window);
-    s.texture = NULL, s.renderer = NULL, s.window = NULL;
+    s.texture = NULL, s.overlay = NULL, s.renderer = NULL, s.window = NULL;
+    s.overlay_w = s.overlay_h = 0;
     s.relative = 0;
     s.tex_w = s.tex_h = 0;
 }
@@ -199,9 +263,18 @@ static void sdl_set_title(lx_window_backend_t* b, const char* title) {
     if (s.window) SDL_SetWindowTitle(s.window, title);
 }
 
+/* The game's resize requests follow its screen as the x86 Auto window does: the width stays, the height takes the new shape. */
 static void sdl_set_client_size(lx_window_backend_t* b, int w, int h) {
+    const jpt_size_t guest = { w, h };
+    jpt_size_t host = { 0, 0 };
+    SDL_Rect work;
+    int frame_w, frame_h, left, top;
     (void)b;
-    if (s.window && !s.fullscreen) SDL_SetWindowSize(s.window, w, h);
+    if (!s.window || s.fullscreen || (SDL_GetWindowFlags(s.window) & (SDL_WINDOW_MAXIMIZED | SDL_WINDOW_MINIMIZED))) return;
+    SDL_GetWindowSize(s.window, &host.width, &host.height);
+    if (!work_area(SDL_GetDisplayForWindow(s.window), &work, &frame_w, &frame_h, &left, &top)) work.w = work.h = frame_w = frame_h = 0;
+    host = jpt_auto_client(host, guest, frame_w, frame_h, work.w, work.h);
+    SDL_SetWindowSize(s.window, host.width, host.height);
 }
 
 static void sdl_client_size(lx_window_backend_t* b, int* w, int* h) {
@@ -229,12 +302,13 @@ int lx_sdl_relative(void) { return s.relative; }
 
 int lx_sdl_fullscreen(void) { return s.window && (SDL_GetWindowFlags(s.window) & SDL_WINDOW_FULLSCREEN) != 0; }
 
-static void sdl_toggle_fullscreen(lx_window_backend_t* b) {
+static int sdl_toggle_fullscreen(lx_window_backend_t* b) {
     (void)b;
-    if (!s.window) return;
+    if (!s.window) return 0;
     s.fullscreen = !s.fullscreen;
     SDL_SetWindowFullscreen(s.window, s.fullscreen != 0);
-    if (s.using_vulkan) lx_vk_set_fullscreen(s.fullscreen);
+    if (s.using_gpu) lx_vk_set_fullscreen(s.fullscreen);
+    return s.fullscreen != 0;
 }
 
 static int sdl_next_event(lx_window_backend_t* b, int timeout_ms, lx_event_t* ev) {
@@ -302,18 +376,18 @@ static int sdl_next_event(lx_window_backend_t* b, int timeout_ms, lx_event_t* ev
             return 1;
         case SDL_EVENT_WINDOW_MINIMIZED:
         case SDL_EVENT_WINDOW_HIDDEN:
-            if (s.using_vulkan) lx_vk_on_resize(0, 0);
+            if (s.using_gpu) lx_vk_on_resize(0, 0);
             break;
         case SDL_EVENT_WINDOW_RESTORED:
         case SDL_EVENT_WINDOW_SHOWN:
             refresh_output();
-            if (s.using_vulkan && s.out_w > 0 && s.out_h > 0) lx_vk_on_resize((uint32_t)s.out_w, (uint32_t)s.out_h);
+            if (s.using_gpu && s.out_w > 0 && s.out_h > 0) lx_vk_on_resize((uint32_t)s.out_w, (uint32_t)s.out_h);
             break;
         case SDL_EVENT_WINDOW_RESIZED:
         case SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED:
             refresh_output();
             ev->kind = LX_EV_RESIZE, ev->x = s.out_w > 0 ? s.out_w : e.window.data1, ev->y = s.out_h > 0 ? s.out_h : e.window.data2;
-            if (s.using_vulkan) lx_vk_on_resize((uint32_t)(s.out_w > 0 ? s.out_w : 0), (uint32_t)(s.out_h > 0 ? s.out_h : 0));
+            if (s.using_gpu) lx_vk_on_resize((uint32_t)(s.out_w > 0 ? s.out_w : 0), (uint32_t)(s.out_h > 0 ? s.out_h : 0));
             return 1;
         default: break;
         }
@@ -334,11 +408,42 @@ static int ensure_texture(const lx_frame_t* f) {
     return 1;
 }
 
+/* The host's overlays, premultiplied, over the picture's view. */
+static void render_overlay(const lx_frame_t* f, const SDL_FRect* dst) {
+    if (!f->overlay || f->overlay_w <= 0 || f->overlay_h <= 0) return;
+    if (!s.overlay || s.overlay_w != f->overlay_w || s.overlay_h != f->overlay_h) {
+        if (s.overlay) SDL_DestroyTexture(s.overlay);
+        s.overlay = SDL_CreateTexture(s.renderer, SDL_PIXELFORMAT_RGBA32, SDL_TEXTUREACCESS_STREAMING, f->overlay_w, f->overlay_h);
+        s.overlay_w = s.overlay ? f->overlay_w : 0, s.overlay_h = s.overlay ? f->overlay_h : 0;
+        if (!s.overlay) {
+            lx_log("Linux presentation", "SDL3 overlay texture: %s", SDL_GetError());
+            return;
+        }
+        SDL_SetTextureBlendMode(s.overlay, SDL_BLENDMODE_BLEND_PREMULTIPLIED);
+    }
+    SDL_UpdateTexture(s.overlay, NULL, f->overlay, f->overlay_w * 4);
+    SDL_SetTextureScaleMode(s.overlay, (int)dst->w == f->overlay_w && (int)dst->h == f->overlay_h ? SDL_SCALEMODE_NEAREST : SDL_SCALEMODE_LINEAR);
+    SDL_RenderTexture(s.renderer, s.overlay, NULL, dst);
+}
+
+static lx_view_t sdl_view(lx_window_backend_t* b, int w, int h, int scene) {
+    (void)b;
+    if (s.using_gpu) return lx_vk_view(w, h, scene);
+    refresh_output();
+    return lx_present_view(s.out_w, s.out_h, w, h, 0);
+}
+
+static float sdl_display_scale(lx_window_backend_t* b) {
+    const float scale = s.window ? SDL_GetWindowDisplayScale(s.window) : 0.0f;
+    (void)b;
+    return scale >= 1.0f ? scale : 1.0f;
+}
+
 static void sdl_present(lx_window_backend_t* b, const lx_frame_t* f) {
     lx_view_t v;
     SDL_FRect dst;
     (void)b;
-    if (s.using_vulkan) {
+    if (s.using_gpu) {
         lx_crash_present_stage(LX_PRESENT_RENDER_PRESENT);
         lx_vk_present_frame(f);
         return;
@@ -357,13 +462,14 @@ static void sdl_present(lx_window_backend_t* b, const lx_frame_t* f) {
     dst.x = (float)v.x, dst.y = (float)v.y, dst.w = (float)v.w, dst.h = (float)v.h;
     lx_crash_present_stage(LX_PRESENT_RENDER_TEXTURE);
     SDL_RenderTexture(s.renderer, s.texture, NULL, &dst);
+    render_overlay(f, &dst);
     lx_crash_present_stage(LX_PRESENT_RENDER_PRESENT);
     SDL_RenderPresent(s.renderer);
 }
 
 static void sdl_present_scene(lx_window_backend_t* b, const lx_scene_frame_t* f) {
     (void)b;
-    if (!s.using_vulkan) return;
+    if (!s.using_gpu) return;
     lx_crash_present_stage(LX_PRESENT_RENDER_PRESENT);
     lx_vk_present_scene(f);
 }
@@ -428,6 +534,6 @@ static void sdl_destroy(lx_window_backend_t* b) {
 
 static lx_window_backend_t s_backend = { "SDL3", sdl_open, sdl_close, sdl_set_title, sdl_set_client_size, sdl_client_size, sdl_set_visible,
                                          sdl_next_event, sdl_present, sdl_set_cursor_visible, sdl_set_mouse_grab, sdl_set_relative_mouse, sdl_destroy, sdl_toggle_fullscreen, sdl_present_scene,
-                                         sdl_pointer_position, sdl_relative_mouse };
+                                         sdl_pointer_position, sdl_relative_mouse, sdl_monitor_size, sdl_view, sdl_display_scale };
 
 lx_window_backend_t* lx_sdl_backend(void) { return &s_backend; }

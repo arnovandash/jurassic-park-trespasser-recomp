@@ -3,11 +3,17 @@
 #include <string.h>
 
 #include "ce_effects.h"
+#include "engine_mode.h"
+#include "gpu_polygons.h"
 #include "guest_abi.h"
 #include "guest_features.h"
-#include "jpt_custom_level.h"
+#include "host_policy.h"
+#include "jpt_render_queue.h"
 #include "linux_d3d.h"
 #include "linux_features.h"
+#include "linux_spine.h"
+#include "perf_sections.h"
+#include "planar_gradient.h"
 #include "scene_options.h"
 #include "sky_layers.h"
 #include "texhw_guest.h"
@@ -39,7 +45,7 @@
 #define NO_LIMIT 0x7FFFFFFFL
 
 static recomp_func_t s_sky_lifted, s_draw_lifted, s_lock_lifted;
-static int s_drawing, s_store_only;
+static int s_drawing, s_store_only, s_gpu_polygons;
 
 static float rdf(uint32_t va) { return *(const float*)ADDR(va); }
 
@@ -99,6 +105,8 @@ static void draw_polygon(void) {
         s_draw_lifted();
         return;
     }
+    planar_gradient_follow(g_ecx);
+    gpu_polygons_draw_begin(g_ecx);
     s_drawing++;
     texhw_lit_begin(MEM32(g_esp + 4));
     s_draw_lifted();
@@ -109,7 +117,15 @@ static void draw_polygon(void) {
 static void raster_lock(void) {
     uint32_t raster = g_ecx, origin;
     long box[4];
-    if (g_alias_entry || !s_drawing || !raster_box(box)) {
+    if (g_alias_entry || !s_drawing) {
+        s_lock_lifted();
+        return;
+    }
+    if (gpu_polygons_lock(raster)) {
+        g_esp += 4;
+        return;
+    }
+    if (!raster_box(box)) {
         s_lock_lifted();
         return;
     }
@@ -136,11 +152,31 @@ static void store_only(int i) {
     s_store_only--;
 }
 
+#define BUMP_PRIMITIVE_INDEX 1
+#define TEXTURE_PRIMITIVE_INDEX 3
+
+static void run_bump_primitive(void) { store_only(BUMP_PRIMITIVE_INDEX); }
+static void run_texture_primitive(void) { store_only(TEXTURE_PRIMITIVE_INDEX); }
+
 static void store_only_0(void) { store_only(0); }
-static void store_only_1(void) { store_only(1); }
+static void store_only_1(void) {
+    if (g_alias_entry || !s_drawing || !gpu_polygons_primitive(GPU_POLYGONS_BUMP, run_bump_primitive))
+        store_only(BUMP_PRIMITIVE_INDEX);
+}
 static void store_only_2(void) { store_only(2); }
-static void store_only_3(void) { store_only(3); }
+static void store_only_3(void) {
+    if (g_alias_entry || !s_drawing || !gpu_polygons_primitive(GPU_POLYGONS_TEXTURE, run_texture_primitive))
+        store_only(TEXTURE_PRIMITIVE_INDEX);
+}
 static void store_only_4(void) { store_only(4); }
+
+void gpu_polygons_host_intercept(gpu_polygons_span_fn interceptor) { lx_spine_intercept_selfmod(interceptor); }
+
+gpu_polygon_status_t gpu_polygons_host_prepare(uint32_t surface, const gpu_texture_polygon_t* p) {
+    return lx_d3d_texture_polygon_prepare(surface, p);
+}
+
+int gpu_polygons_host_draw(uint32_t surface, const gpu_texture_polygon_t* p) { return lx_d3d_texture_polygon(surface, p); }
 
 static int scene_shown(void) {
     guest_ui_view_t v;
@@ -148,11 +184,51 @@ static int scene_shown(void) {
 }
 
 static recomp_func_t s_upload_lifted;
+static struct {
+    lx_thread_t* thread;
+    int active, started, ran_out;
+    uint32_t tick;
+    int64_t start_ns;
+    double budget_ms;
+} s_upload;
+
+/* The x86 host's upload window (texture_streaming.c): the game's time limit is read on the performance counter, not in
+ * GetTickCount's 15.6 ms steps. */
+uint32_t lx_d3d_upload_tick(uint32_t now) {
+    double spent;
+    if (!s_upload.active || lx_thread_current() != s_upload.thread) return now;
+    spent = (double)(jpt_rq_now_ns() - s_upload.start_ns) / 1e6;
+    if (!s_upload.started) {
+        s_upload.started = 1;
+        s_upload.tick = now;
+    }
+    if (spent > s_upload.budget_ms) s_upload.ran_out = 1;
+    return engine_upload_clock(s_upload.tick, spent, s_upload.budget_ms);
+}
 
 static void upload_polygons(void) {
     const uint32_t count = g_alias_entry ? 0 : GUEST_ARG(0), polygons = g_alias_entry ? 0 : GUEST_ARG(1);
+    if (g_alias_entry) {
+        s_upload_lifted();
+        return;
+    }
+    const int64_t section = perf_section_begin();
+    s_upload.budget_ms = engine_upload_budget_ms(s_upload.ran_out);
+    s_upload.thread = lx_thread_current();
+    s_upload.start_ns = jpt_rq_now_ns();
+    s_upload.started = s_upload.ran_out = 0;
+    s_upload.active = engine_limits_modern();
     s_upload_lifted();
+    s_upload.active = 0;
     texhw_tag_polygons(count, polygons, lx_d3d_texture_override);
+    perf_section_end(PS_TEXTURE_UPLOADS, section);
+}
+
+void texture_streaming_log(void) {
+    if (s_upload_lifted && engine_limits_modern())
+        host_log("graphics", "  texture uploads: up to %.0f ms per frame, %.0f ms right after a frame that left textures for later "
+                 "(the game's %u ms in GetTickCount steps of 15.6 ms)",
+                 ENGINE_UPLOAD_BUDGET_MS, ENGINE_UPLOAD_BACKLOG_MS, ENGINE_UPLOAD_MS_ORIGINAL);
 }
 
 static void install_polygons(void) {
@@ -163,26 +239,33 @@ static void install_polygons(void) {
         return;
     }
     for (int i = 0; i < STORE_ONLY_COUNT; i++) guest_override_install(GVA_AT(k_store_only[i]), entries[i], &s_store_only_lifted[i]);
+    if (!planar_gradient_install()) host_log("host", "software polygons: the trapezoid gradient limit was left as the game has it");
+    gpu_polygons_init(jpt_active_lift() == JPT_LIFT_116);
+    s_gpu_polygons = 1;
 }
 
 void lx_d3d_guest_install(const jpt_config_t* cfg) {
     if (!lx_d3d_hardware()) return;
-    s_drawing = s_store_only = 0;
+    s_drawing = s_store_only = s_gpu_polygons = 0;
     lx_d3d_configure_effects(cfg->water_refraction, cfg->enhanced_sky, cfg->ambient_occlusion);
     lx_d3d_set_fog_sync(scene_fog_color);
     lx_d3d_set_view(scene_shown, widescreen_view_tan_half_height);
     lx_d3d_set_lock_caller(lock_caller);
     water_rows_observer = water_texel;
     sky_layers_install(lx_d3d_sky_free);
-    if (!guest_override_install(WATER_ROWS_VA, water_rows, &water_rows_lifted))
-        host_log("host", "warning: the water's rows could not be hooked: water refraction is not available");
+    if (!water_rows_lifted) host_log("host", "warning: the water's rows are not hooked: water refraction is not available");
     if (!guest_override_install(SKY_DRAW_D3D, sky_draw, &s_sky_lifted))
         host_log("host", "warning: the sky's Direct3D draw could not be hooked: Enhanced sky is not available");
     install_polygons();
-    if (jpt_custom_level_requires(JPT_LEVEL_CAP_TEXHW)) guest_override_install(UPLOAD_POLYGONS_VA, upload_polygons, &s_upload_lifted);
+    memset(&s_upload, 0, sizeof s_upload);
+    if (!guest_override_install(UPLOAD_POLYGONS_VA, upload_polygons, &s_upload_lifted))
+        host_log("host", "warning: the texture uploads could not be hooked: the game keeps its tick-stepped upload limit");
 }
 
 void lx_d3d_guest_remove(void) {
+    if (s_gpu_polygons) gpu_polygons_summary();
+    s_gpu_polygons = 0;
+    gpu_polygons_host_intercept(NULL);
     water_rows_observer = NULL;
     lx_d3d_set_fog_sync(NULL);
     lx_d3d_set_view(NULL, NULL);

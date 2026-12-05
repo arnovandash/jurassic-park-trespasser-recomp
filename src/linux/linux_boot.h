@@ -33,6 +33,7 @@ typedef struct {
     lx_window_backend_t* backend; /* the host window; NULL = the virtual backend (no window) */
     int unbounded;         /* run until the guest exits: no frame and no idle limit */
     int use_features;      /* the host features over the lifted game (src/host guest_features.h); the executable turns them on */
+    int lifted_kernels;
     int use_gamepad;       /* SDL3 gamepads drive the game's input (the executable); headless suites leave them off */
     int play_videos;       /* let the game play its Smacker videos (needs FFmpeg in the build); 0 answers NoVideo = 1 */
     unsigned frame_limit;  /* stop after this many presented frames; default 1 */
@@ -47,8 +48,10 @@ typedef struct {
     char detail[200];       /* module!function of the missing import, or the reason */
     uint32_t entry, guest_eip, caller, exit_code;
     unsigned imports_total, imports_implemented, imports_reached;
+    unsigned imports_from_modules; /* of imports_implemented: bound to a lifted DLL's export */
     unsigned selfmod_entries, lift_hooks, overrides_listed, overrides_installed, overrides_required;
     int quit_reason, cleanup_complete;
+    int crt_exit, crt_exit_from_entry; /* the guest ended through exit()/_exit(), and from its entry function (WinMain's return) */
     unsigned host_ended_guest, windows_ended_by_host;
     struct {
         unsigned files, stream_views, finds, ddraw_surfaces, audio_buffers, guest_threads, smack_objects;

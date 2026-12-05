@@ -20,7 +20,6 @@ void lx_screen_set_mode(int width, int height, int bpp);
 int lx_screen_window_open(const char* title, int client_w, int client_h);
 int lx_screen_window_is_open(void);
 void lx_screen_window_close(void);
-void lx_screen_set_title(const char* title);
 void lx_screen_set_visible(int visible);
 void lx_screen_window_client(int* w, int* h);
 void lx_screen_set_client_size(int w, int h);
@@ -29,6 +28,18 @@ void lx_screen_set_client_size(int w, int h);
 void lx_screen_present(const lx_frame_t* frame);
 /* The same for a frame whose picture is the GPU's scene. */
 void lx_screen_present_scene(int width, int height);
+/* The UI canvas is up: in its menus, pointer positions are the canvas's (ui_canvas.c). */
+void lx_screen_set_ui_canvas(int on);
+int lx_screen_canvas_active(void);
+/* 0 for a press the canvas cannot take: outside it. */
+int lx_screen_press_accepted(int cx, int cy);
+/* A client pixel in the frame the host's overlays were last drawn on (the window, or the guest screen). */
+void lx_screen_client_to_overlay(int cx, int cy, int* ox, int* oy);
+/* A guest pixel of the last frame in the host's overlay layer (the virtual cursor's). */
+void lx_screen_guest_to_overlay(int gx, int gy, int* ox, int* oy);
+/* While held() says so, the guest's DirectDraw presents are not shown (ui_canvas_present_held); NULL: never. */
+void lx_screen_set_present_hold(int (*held)(void));
+int lx_screen_present_held(void);
 unsigned lx_screen_frames(void);
 /* Headless runs: ends the run (LX_STOP) after this many frames were presented; 0 = never. */
 void lx_screen_set_frame_limit(unsigned frames);

@@ -17,6 +17,7 @@ function Check([bool]$Passed, [string]$Name) {
 }
 
 $text = [IO.File]::ReadAllText($buildScript)
+$cmakeLinux = [IO.File]::ReadAllText((Join-Path $root 'cmake\JptLinux.cmake'))
 $errors = $null
 $tokens = $null
 $ast = [System.Management.Automation.Language.Parser]::ParseFile($buildScript, [ref]$tokens, [ref]$errors)
@@ -37,16 +38,16 @@ function Get-ValidateSet($Parameter) {
 Check ((Get-ValidateSet $parameters['Arch']) -join ',' -eq 'x86,x64') '-Arch accepts x86 and x64'
 Check ((Get-ValidateSet $parameters['Config']) -join ',' -eq 'RelWithDebInfo,Release') '-Config accepts RelWithDebInfo and Release'
 Check ((Get-ValidateSet $parameters['Toolchain']) -join ',' -eq 'auto,msvc,clang-cl') '-Toolchain accepts auto, msvc and clang-cl'
-Check ($parameters['Arch'].DefaultValue.Value -eq 'x86') 'the default architecture is the playable x86 host'
+Check ($parameters['Arch'].DefaultValue.Value -eq 'x64') 'the default architecture is the AMD64 program'
 Check ($parameters['Config'].DefaultValue.Value -eq 'RelWithDebInfo') 'the default configuration is RelWithDebInfo'
 Check ($parameters['Toolchain'].DefaultValue.Value -eq 'auto') 'the default toolchain is auto (clang-cl for Release)'
 Check ($text.Contains("'build\cmake\clangcl-x86-release'") -and $text.Contains('build\cmake\msvc-$Arch-release') -and $text.Contains('build\cmake\msvc-$Arch"')) 'Release has its clang-cl folder and MSVC keeps its folders'
-Check ($text.Contains("Config -eq 'Release' -and `$Arch -eq 'x86'")) 'Release defaults to clang-cl on x86'
-Check ($text.Contains("Toolchain -eq 'clang-cl' -and (`$Config -ne 'Release' -or `$Arch -ne 'x86')")) 'clang-cl is refused outside the x86 Release host'
+Check ($text.Contains('$clangCl = if ($x64 -or $Toolchain -eq ') -and $text.Contains('else { $Config -eq ') -and $text.Contains("'Release' }")) 'Release defaults to clang-cl on x86 and x64 always uses it'
+Check ($text.Contains("-not `$x64 -and `$Toolchain -eq 'clang-cl' -and `$Config -ne 'Release'")) 'clang-cl is refused on a non-Release x86 build'
 Check ($text.Contains('-DCMAKE_C_COMPILER=clang-cl') -and $text.Contains('-DCMAKE_C_COMPILER_TARGET=i686-pc-windows-msvc')) 'the clang-cl configure pins the i686 MSVC ABI'
 Check ($text.Contains("'another toolchain'")) 'a build folder configured with another compiler is refused'
 
-Check ($text -match "\[string\[\]\]\`$hostTargets = if \(\`$Arch -eq 'x64'\) \{ 'trespasser_x64_probe', 'x64_tests' \} else \{ @\('trespasser_recomp'\) \}") 'the default build target is the game alone (x64: the probe and its tests)'
+Check ($text -match "\[string\[\]\]\`$hostTargets = @\('trespasser_recomp'\)") 'the default build target is the game alone, for x86 and x64'
 Check ($text -notmatch "hostTargets[^\r\n]*_tests'[^\r\n]*else[^\r\n]*_tests") 'no x86 test target is part of the default build'
 Check ($text.Contains('$ninjaArgs += $hostTargets')) 'ninja builds only the host targets'
 
@@ -55,7 +56,8 @@ Check ($text.Contains("-notcontains '--user_data_root'")) 'an explicit --user_da
 Check ($text.Contains("-notcontains '--game'") -and $text.Contains("(Join-Path `$root 'game')")) 'development runs use the repository game\ unless --game is given'
 Check ($text.Contains("'--run', '--log-file'")) 'a run starts the game with --run and one log file'
 Check ($text.Contains("'--log-dir', '--log-file'")) '--log-dir and --log-file are dropped from the arguments'
-Check ($text -match 'if \(\$Run -and \$Arch -eq .x64.\)') '-Run is refused for x64'
+Check ($text.Contains('$hostExeFolder = if ($x64) { Join-Path $buildDir ''bin'' } else { $buildDir }') -and $text.Contains('Join-Path $hostExeFolder')) 'the x64 program is resolved in the bin folder CMake writes, the x86 one in the build folder'
+Check ($cmakeLinux -match 'set_target_properties\(trespasser_recomp PROPERTIES RUNTIME_OUTPUT_DIRECTORY "\$\{CMAKE_BINARY_DIR\}/bin"') 'the x64 target writes trespasser_recomp.exe to bin of the build folder'
 Check ($text -match 'GameArgs.*LoaderArgs|LoaderArgs.*GameArgs') 'game arguments from -GameArgs and trailing tokens are combined'
 
 Check ($text.Contains('StartsWith($buildRoot')) '-Clean only removes folders under build\'
@@ -113,14 +115,14 @@ Check ($configure[0].cacheVariables.CMAKE_C_COMPILER_TARGET -eq 'i686-pc-windows
 $buildPreset = @($presets.buildPresets | Where-Object { $_.name -eq 'clang-cl-x86-release' })
 Check ($buildPreset.Count -eq 1 -and ($buildPreset[0].targets -contains 'trespasser_recomp')) 'the build preset builds the host'
 $clangBuild = [IO.File]::ReadAllText((Join-Path $root 'tools\build-clang-cl.ps1'))
-foreach ($needle in "Config = 'Release'", "Toolchain = 'clang-cl'", 'build.ps1') {
+foreach ($needle in "Arch = 'x86'", "Config = 'Release'", "Toolchain = 'clang-cl'", 'build.ps1') {
     Check ($clangBuild.Contains($needle)) "the clang-cl shorthand uses $needle"
 }
 $packageText = [IO.File]::ReadAllText((Join-Path $root 'tools\package.ps1'))
-Check ($packageText.Contains("build\cmake\clangcl-x86-release") -and -not $packageText.Contains("build\cmake\msvc-x86-release")) 'the package stages the clang-cl Release host'
-Check ($packageText.Contains("Toolchain = 'clang-cl'")) 'the package builds with the clang-cl toolchain'
+Check ($packageText.Contains("build\cmake\clangcl-x64-release") -and -not $packageText.Contains('clangcl-x86')) 'the package stages the AMD64 Release program'
+Check ($packageText.Contains("Arch = 'x64'; Config = 'Release'")) 'the package builds the AMD64 Release program'
 Check ($packageText.Contains("'CMAKE_CXX_COMPILER', '^clang-cl(\.exe)?$'") -and $packageText.Contains("'CMAKE_LINKER', '^lld-link(\.exe)?$'")) 'the package refuses a build folder from another compiler'
-Check ($packageText.Contains("'i686-pc-windows-msvc'")) 'the package checks the i686 target'
+Check ($packageText.Contains("'JPT_FFMPEG_AVCODEC'") -and $packageText.Contains('-lgpl-smacker-win64')) 'the package refuses a program without the pinned FFmpeg'
 $updaterRc = [IO.File]::ReadAllText((Join-Path $root 'launcher\updater\trg-updater.rc'))
 Check ($updaterRc.Contains('VALUE "OriginalFilename", "trg-updater.exe"')) 'the update helper resource names its own file'
 Check ($updaterRc.Contains('RT_MANIFEST "trg-updater.manifest"')) 'the update helper resource embeds the manifest'
@@ -138,5 +140,32 @@ foreach ($needle in 'clang++', 'llvm-objcopy', 'llvm-objdump', 'windres', '-mwin
 $packageText = [IO.File]::ReadAllText((Join-Path $root 'tools\package.ps1'))
 Check ($packageText.Contains('build-updater.ps1') -and $packageText.Contains('trg-updater.debug')) 'the package uses the CLANG64 helper and keeps its debug outside'
 
+# -Run is a switch: "-Run True" must not reach the game as an argument (it made the program exit with code 1 before any log).
+& {
+    . (Join-Path $root 'tools\_common.ps1')
+    $flag = Resolve-RunValue $true $true @('True')
+    Check ($flag.Run -and $flag.Remaining.Count -eq 0) '-Run True runs and forwards nothing'
+    $flag = Resolve-RunValue $true $true @('$true', '--renderer', 'd3d11')
+    Check ($flag.Run -and ($flag.Remaining -join ' ') -eq '--renderer d3d11') '-Run $true is consumed and the game arguments stay'
+    $flag = Resolve-RunValue $true $true @('False')
+    Check (-not $flag.Run -and $flag.Remaining.Count -eq 0) '-Run False does not run'
+    $flag = Resolve-RunValue $true $true @('--renderer', 'true')
+    Check ($flag.Run -and ($flag.Remaining -join ' ') -eq '--renderer true') 'only the first remaining argument can be the value of -Run'
+    $flag = Resolve-RunValue $false $false @('True')
+    Check (-not $flag.Run -and ($flag.Remaining -join ' ') -eq 'True') 'without -Run nothing is consumed'
+    $flag = Resolve-RunValue $true $true @()
+    Check ($flag.Run -and $flag.Remaining.Count -eq 0) 'a bare -Run runs'
+}
+Check ($text.Contains("Resolve-RunValue `$Run.IsPresent `$PSBoundParameters.ContainsKey('Run') `$LoaderArgs")) 'build.ps1 resolves the -Run value from the remaining arguments'
+Check ($text.IndexOf('Resolve-RunValue') -lt $text.IndexOf('if (-not $Run)')) 'the -Run value is resolved before it is read'
+Check ($cmakeLinux.Contains('${CMAKE_BINARY_DIR}/bin/assets/launcher')) 'the launcher images are copied beside the x64 program, in bin\assets\launcher'
+$common = [IO.File]::ReadAllText((Join-Path $root 'tools\_common.ps1'))
+$bootstrap = [IO.File]::ReadAllText((Join-Path $root 'tools\ffmpeg-bootstrap.sh'))
+Check ($text.IndexOf('Sync-FFmpegX64 $Jobs') -gt 0 -and $text.IndexOf('Sync-FFmpegX64 $Jobs') -lt $text.IndexOf('Get-CmakeProblem $genOptWanted')) 'the x64 build prepares FFmpeg before it decides whether to configure'
+Check ($text.Contains('"-DFFMPEG_ROOT=$ffmpegRoot"') -and $text.Contains("'another FFmpeg'")) 'the x64 configure gets the FFmpeg prefix, and another prefix reconfigures'
+Check ($common.Contains('tools/ffmpeg-bootstrap.sh') -and $common.Contains("'build\deps\ffmpeg'") -and $common.Contains("MSYS2_PATH_TYPE = 'inherit'")) 'FFmpeg for x64 is the Linux pin, built by MSYS2 with the Visual Studio tools into build\deps\ffmpeg'
+Check ($bootstrap.Contains('--toolchain=msvc') -and $bootstrap.Contains('--extra-cflags=-MD') -and $bootstrap.Contains('-fmacro-prefix-map') -and $bootstrap.Contains('names the build folder')) 'the Windows FFmpeg uses clang-cl, the DLL C runtime, and keeps no build path'
+$ffmpegFlags = [regex]::Match($bootstrap, '(?s)configure_flags=\((.*?)\n\)').Groups[1].Value
+Check ($ffmpegFlags.Contains('--enable-demuxer=smacker') -and $ffmpegFlags -notmatch '--enable-(gpl|nonfree|version3)') 'the FFmpeg pin stays LGPL-only'
 Write-Host "$script:checks checks, $script:failures failed"
 exit $(if ($script:failures) { 1 } else { 0 })

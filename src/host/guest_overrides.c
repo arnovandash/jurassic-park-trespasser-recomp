@@ -1,10 +1,7 @@
 #include "host.h"
 
 #include "lift_registry.h"
-#include "occlusion_kernel.h"
 #include "override_registry.h"
-#include "polygon_submit.h"
-#include "water_kernels.h"
 
 #define OVERRIDE_LIFT lift116_
 #define OVERRIDE_LIST "guest_override_list.h"
@@ -56,20 +53,6 @@ int guest_override_install(uint32_t va, recomp_func_t replacement, recomp_func_t
 recomp_func_t guest_override_lifted(uint32_t va) {
     override_entry_t* e = s_registry ? override_registry_find(s_registry, va) : NULL;
     return e ? e->lifted : NULL;
-}
-
-void guest_kernels_install(void) {
-    const struct {
-        uint32_t va;
-        recomp_func_t kernel;
-        recomp_func_t* lifted;
-    } k[] = {
-        { WATER_ROWS_VA, water_rows, &water_rows_lifted },
-        { WATER_WAVE_STEP_VA, water_wave_step, &water_wave_step_lifted },
-        { OCCLUSION_TEST_VA, occlusion_test, &occlusion_test_lifted },
-        { POLYGON_SUBMIT_VA, polygon_submit, &polygon_submit_lifted },
-    };
-    for (size_t i = 0; i < sizeof k / sizeof k[0]; i++) guest_override_install(k[i].va, k[i].kernel, k[i].lifted);
 }
 
 int guest_overrides_check(void) {

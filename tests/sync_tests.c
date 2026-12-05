@@ -5,6 +5,8 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include <SDL3/SDL.h>
+
 #include "jpt_sync.h"
 
 static int g_checks, g_failures;
@@ -276,6 +278,16 @@ static void test_clocks_and_timers(void) {
     jpt_waitable_free(p.fired);
 }
 
+/* The launcher quits SDL before the game starts, and SDL then restarts its own tick origin: the guest's clock goes on. */
+static void test_clock_survives_sdl_quit(void) {
+    const uint32_t before = jpt_time_ms();
+    uint32_t after;
+    jpt_sleep_ms(30);
+    SDL_Quit();
+    after = jpt_time_ms();
+    CHECK(after - before >= 25u && after - before < 10000u, "the millisecond clock keeps its origin across SDL_Quit (%u -> %u)", before, after);
+}
+
 int main(void) {
     test_events();
     test_semaphore();
@@ -284,6 +296,7 @@ int main(void) {
     test_waits();
     test_critical_section();
     test_clocks_and_timers();
+    test_clock_survives_sdl_quit();
     printf("sync_tests: %d checks, %d failures\n", g_checks, g_failures);
     return g_failures ? 1 : 0;
 }

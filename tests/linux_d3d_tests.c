@@ -10,6 +10,7 @@
 #include "linux_ddraw.h"
 #include "linux_user32.h"
 #include "linux_win32_harness.h"
+#include "temp_tree.h"
 #include "texhw_fixture.h"
 
 #define W 640u
@@ -65,6 +66,8 @@ static struct {
     int ao_level, ao_gameplay, has_waves, alive[MAX_TEX];
     uint32_t texel0[MAX_TEX];
     uint16_t scene;
+    unsigned seq, overlay_seq, poly_seq, poly_prepares, poly_draws;
+    gpu_texture_polygon_t poly;
 } G;
 
 static int g_available(void) { return G.available; }
@@ -141,15 +144,28 @@ static int g_read_last(uint16_t* out, uint32_t w, uint32_t h, size_t pitch) {
 static int g_overlay(const uint32_t* bgra, size_t pitch, const jpt_render_rect_t* box, uint32_t w, uint32_t h, int opaque) {
     (void)pitch, (void)w, (void)h;
     G.overlays++;
+    G.overlay_seq = ++G.seq;
     G.opaque_overlays += opaque != 0;
     G.overlay = *box;
     G.overlay_texel = bgra[0];
     return 1;
 }
 static unsigned g_generation(void) { return G.generation; }
+static gpu_polygon_status_t g_poly_prepare(const gpu_texture_polygon_t* p) {
+    G.poly_prepares++;
+    G.poly = *p;
+    return GPU_POLYGON_READY;
+}
+static int g_poly_draw(const gpu_texture_polygon_t* p) {
+    G.poly_draws++;
+    G.poly_seq = ++G.seq;
+    G.poly = *p;
+    return 1;
+}
 
 static const lx_gpu_ops_t k_ops = { "Recorder", g_available, g_begin, g_size, g_mips, g_create, g_update, g_alive, g_destroy, g_scissor, g_draw,
-                                    g_clear, g_select, g_water, g_sky, g_ao, g_read, g_read_last, g_overlay, g_generation };
+                                    g_clear, g_select, g_water, g_sky, g_ao, g_read, g_read_last, g_overlay, g_generation,
+                                    g_poly_prepare, g_poly_draw };
 
 /* ---- helpers ---- */
 
@@ -538,12 +554,13 @@ static void test_override(void) {
     static uint8_t file[4096];
     const uint32_t vid = texture(TEXTURE_VIDEO, 64, 32), sys = texture(TEXTURE_SYSTEM, 64, 32), vid_t = texture_face(vid), sys_t = texture_face(sys);
     uint32_t creates;
-    char dir[600];
+    char dir[600], base[500];
     size_t size = fx_bmp(file, 8, 8, 24, 0x00AABBCCu);
-    snprintf(dir, sizeof dir, "/tmp/jpt_texhw_linux/custom_levels/Tex");
+    snprintf(base, sizeof base, "%s/jpt_texhw_linux", getenv("TMPDIR") && *getenv("TMPDIR") ? getenv("TMPDIR") : "/tmp");
+    snprintf(dir, sizeof dir, "%s/custom_levels/Tex", base);
     CHECK(fx_file(dir, "texhw/Map/w/crate.bmp", file, size), "a picture");
     size = fx_bmp(file, 4, 4, 24, 0x008080FFu);
-    CHECK(fx_file(dir, "texhw/Map/w/crate.norm.bmp", file, size) && fx_activate("/tmp/jpt_texhw_linux", k_files, 2), "the package");
+    CHECK(fx_file(dir, "texhw/Map/w/crate.norm.bmp", file, size) && fx_activate(base, k_files, 2), "the package");
     jpt_texhw_name(1, "Map\\w\\crate.bmp");
     jpt_texhw_frame();
     CHECK(com(s_dev, DV_SETTEXTURE, 3, 0u, vid_t) == OK && com(vid_t, TX_LOAD, 2, sys_t) == OK, "a texture");
@@ -571,6 +588,7 @@ static void test_override(void) {
     CHECK(G.creates == creates + 2 && G.desc_w == 64, "and so it is after the session");
     com(s_dev, DV_SETTEXTURE, 3, 0u, 0u);
     com(vid_t, TX_RELEASE, 1), com(vid, S_RELEASE, 1), com(sys_t, TX_RELEASE, 1), com(sys, S_RELEASE, 1);
+    CHECK(temp_tree_remove(base), "the package folder is removed");
 }
 
 static void test_many_textures(void) {
@@ -776,6 +794,63 @@ static void test_hybrid(void) {
     CHECK(G.opaque_overlays == 1, "the first draw after it starts from that picture");
 }
 
+static void triangle(gpu_texture_polygon_t* p, float x, float y, uint32_t origin_bytes) {
+    memset(p, 0, sizeof *p);
+    p->count = 3;
+    p->x[0] = x, p->y[0] = y, p->x[1] = x + 40.0f, p->y[1] = y, p->x[2] = x + 20.0f, p->y[2] = y + 30.0f;
+    p->plane[3][0] = x, p->plane[3][1] = y;
+    p->origin_bytes = origin_bytes;
+}
+
+/* A software polygon the GPU draws in place of its spans (gpu_polygons.c): in the surface's pixels, ordered after the CPU
+ * polygons of the run it overlaps, refused while another Lock holds the screen. */
+static void test_gpu_polygon(void) {
+    const long cpu_box[4] = { 300, 200, 320, 220 };
+    gpu_texture_polygon_t p;
+    lx_d3d_stats_t before, after;
+    uint32_t pitch = 0, va;
+    va = lock(s_back, &pitch);
+    com(s_back, S_UNLOCK, 2, 0u);
+    CHECK(va && pitch >= W * 2, "the back buffer's pitch (%u)", pitch);
+
+    triangle(&p, 10.0f, 10.0f, 4u * pitch + 2u * 8u);
+    G.poly_prepares = G.poly_draws = 0;
+    lx_d3d_stats(&before);
+    CHECK(lx_d3d_texture_polygon_prepare(s_back, &p) == GPU_POLYGON_READY && G.poly_prepares == 1, "an unlocked screen takes the polygon");
+    CHECK(G.poly.origin_bytes == 0 && G.poly.x[0] == 18.0f && G.poly.y[0] == 14.0f && G.poly.x[1] == 58.0f,
+          "its vertices reach the renderer in the surface's pixels (%.1f, %.1f)", G.poly.x[0], G.poly.y[0]);
+    CHECK(lx_d3d_texture_polygon(s_back, &p) == 1 && G.poly_draws == 1 && G.poly.plane[3][0] == 18.0f && G.poly.plane[3][1] == 14.0f,
+          "and its planes' origin with them (%.1f, %.1f)", G.poly.plane[3][0], G.poly.plane[3][1]);
+    lx_d3d_stats(&after);
+    CHECK(after.gpu_polygons == before.gpu_polygons + 1, "counted as a GPU polygon");
+    CHECK(lx_d3d_texture_polygon(s_back, &p) == 0 && G.poly_draws == 1, "one draw per preparation");
+
+    lx_d3d_cpu_polygon(s_back, cpu_box, 0, 0);
+    va = lock(s_back, &pitch);
+    for (uint32_t y = 205; y < 210; y++) *pixels(va + y * pitch + 2 * 305, 2) = 0x07E0;
+    triangle(&p, 295.0f, 195.0f, 0);
+    G.overlays = 0;
+    CHECK(lx_d3d_texture_polygon_prepare(s_back, &p) == GPU_POLYGON_READY && G.overlays == 1,
+          "the CPU polygons of the run it overlaps reach the GPU (%u overlays)", G.overlays);
+    CHECK(lx_d3d_texture_polygon(s_back, &p) == 1 && G.overlay_seq < G.poly_seq, "before the polygon is drawn");
+    triangle(&p, 500.0f, 400.0f, 0);
+    G.overlays = 0;
+    CHECK(lx_d3d_texture_polygon_prepare(s_back, &p) == GPU_POLYGON_READY && G.overlays == 0 && lx_d3d_texture_polygon(s_back, &p) == 1,
+          "one clear of the run keeps it as it is");
+    com(s_back, S_UNLOCK, 2, 0u);
+    lx_d3d_cpu_polygon_done();
+
+    va = lock(s_back, &pitch);
+    G.poly_prepares = 0;
+    CHECK(lx_d3d_texture_polygon_prepare(s_back, &p) == GPU_POLYGON_BUSY && G.poly_prepares == 0, "a screen another Lock holds refuses it");
+    CHECK(lx_d3d_texture_polygon(s_back, &p) == 0, "and draws nothing");
+    com(s_back, S_UNLOCK, 2, 0u);
+    CHECK(lx_d3d_texture_polygon_prepare(s_z, &p) == GPU_POLYGON_NO_TARGET, "a surface that is no target refuses it");
+    p.count = 2;
+    CHECK(lx_d3d_texture_polygon_prepare(s_back, &p) == GPU_POLYGON_NO_RESOURCES, "so does a polygon of two vertices");
+    draw();
+}
+
 static void test_cleanup(void) {
     lx_d3d_stats_t st;
     com(s_dev, DV_END, 1);
@@ -816,6 +891,7 @@ int main(void) {
     test_water();
     test_sky();
     test_hybrid();
+    test_gpu_polygon();
     test_cleanup();
     lx_d3d_set_gpu(NULL);
     harness_stop();

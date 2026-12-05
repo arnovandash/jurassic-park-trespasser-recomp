@@ -21,6 +21,7 @@
 #include "linux_log.h"
 #include "linux_mouse.h"
 #include "linux_resource.h"
+#include "jpt_display.h"
 #include "linux_screen.h"
 #include "linux_text.h"
 #include "linux_spine.h"
@@ -275,6 +276,7 @@ int lx_user32_clipped(void) { return s_clipped; }
 void lx_user32_cursor_nudge(int dx, int dy) {
     int w = 0, h = 0;
     lx_screen_window_client(&w, &h);
+    if (lx_screen_canvas_active()) w = JPT_UI_CANVAS_W, h = JPT_UI_CANVAS_H;
     s_cursor_x += dx;
     s_cursor_y += dy;
     if (w > 0 && h > 0) {
@@ -334,7 +336,9 @@ static void translate_event(const lx_event_t* ev) {
         if (gx == s_cursor_x && gy == s_cursor_y) break;
         s_cursor_x = gx;
         s_cursor_y = gy;
-        if (lx_features_pointer_move(gx, gy)) break;
+        int ox = gx, oy = gy;
+        if (lx_screen_window_is_open()) lx_screen_client_to_overlay(ev->x, ev->y, &ox, &oy);
+        if (lx_features_pointer_move(ox, oy)) break;
         if (w) lx_user32_post(target, WM_MOUSEMOVE, key_state_flags(), mouse_lparam(gx, gy));
         break;
     }
@@ -344,7 +348,14 @@ static void translate_event(const lx_event_t* ev) {
         if (ev->down && !ev->synthetic) lx_gamepad_note_mouse_button();
         if (ev->down) s_buttons |= (int)ev->vk;
         else s_buttons &= ~(int)ev->vk, msg = down_msg + 1;
-        if (lx_features_pointer_button(ev->vk, ev->down, s_cursor_x, s_cursor_y)) break;
+        lx_window_backend_t* b = lx_window_backend();
+        int cx = 0, cy = 0, px = s_cursor_x, py = s_cursor_y;
+        const int placed = !ev->synthetic && lx_screen_window_is_open() && !lx_mouse_cursor_virtual() && b->pointer_position &&
+                           b->pointer_position(b, &cx, &cy);
+        if (placed) lx_screen_client_to_overlay(cx, cy, &px, &py);
+        else if (lx_screen_window_is_open()) lx_screen_guest_to_overlay(s_cursor_x, s_cursor_y, &px, &py);
+        if (lx_features_pointer_button(ev->vk, ev->down, px, py)) break;
+        if (ev->down && placed && !lx_screen_press_accepted(cx, cy)) break;
         if (ev->down && w && s_class[w->cls].style & CS_DBLCLKS) {
             uint64_t t = jpt_time_ms();
             if (s_last_click_message == down_msg && t - s_last_click_ms < 500 && s_last_click_x == s_cursor_x && s_last_click_y == s_cursor_y)
@@ -459,10 +470,6 @@ static int write_rect(uint32_t va, const int32_t r[4]) { return gp_copy_out(va, 
 
 static void set_text(window_t* w, const char* text) {
     snprintf(w->text, sizeof w->text, "%s", text ? text : "");
-    if (hwnd_of(w) == s_main) {
-        char title_utf8[MAX_TEXT * 3];
-        lx_screen_set_title(lx_text_to_utf8(w->text, lx_text_active_codepage(), title_utf8, sizeof title_utf8));
-    }
 }
 
 static void paint_invalidate(window_t* w, int erase) {
@@ -951,6 +958,7 @@ static void store_message(uint32_t va, const message_t* m) {
 static uint64_t u_PeekMessageA(const uint32_t* a, void* u) {
     message_t m;
     (void)u;
+    if (lx_shutdown_state() == LX_RUNNING && lx_guest_at_video(lx_guest_eip())) lx_gamepad_video_loop();
     if (lx_shutdown_state() == LX_QUIT_REQUESTED && lx_guest_quit_step(lx_guest_eip()) == LX_QUIT_STEP_SKIP_VIDEO) {
         memset(&m, 0, sizeof m);
         m.hwnd = s_main, m.message = WM_KEYUP, m.wparam = 0x1B, m.lparam = 0xC0010001u, m.time = now_ms();
@@ -1157,6 +1165,9 @@ static uint64_t u_GetDC(const uint32_t* a, void* u) {
     const window_t* w = window_of(a[0]);
     int cw, ch;
     (void)u;
+    /* The gameplay text font (0x0050E750) measures its advance widths on GetDC(NULL): without a context every width
+     * was stale stack, and the word wrap ran past its line table. */
+    if (!a[0]) return lx_gdi_screen_dc();
     if (!w) return 0;
     client_of(w, &cw, &ch);
     return lx_gdi_window_dc(a[0], cw, ch);

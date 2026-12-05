@@ -19,6 +19,8 @@
 
 static uint32_t s_atexit[MAX_ATEXIT];
 static unsigned s_natexit;
+static int s_exit_called;
+static uint32_t s_exit_caller;
 static uint32_t s_fmode_cell, s_commode_cell, s_errno_cell, s_acmdln_cell, s_adjust_fdiv_cell, s_cmdline;
 static uint32_t s_cw = 0x0009001Fu;
 static int s_app_type;
@@ -38,6 +40,8 @@ static uint32_t guest_string(const char* text) {
 
 void hle_msvcrt_init(const char* command_line) {
     s_natexit = 0;
+    s_exit_called = 0;
+    s_exit_caller = 0;
     s_cw = 0x0009001Fu;
     s_app_type = 0;
     s_rand_seed = 1;
@@ -136,8 +140,19 @@ static void terminate(uint32_t code) {
     lx_call_guest(exit_thunk, LX_STDCALL, 1, &code, 0, NULL);
 }
 
+static void note_exit(void) {
+    s_exit_called = 1;
+    s_exit_caller = g_cur_func;
+}
+
+int hle_msvcrt_exit_caller(uint32_t* caller) {
+    if (s_exit_called && caller) *caller = s_exit_caller;
+    return s_exit_called;
+}
+
 static uint64_t m_exit(const uint32_t* a, void* u) {
     (void)u;
+    note_exit();
     while (s_natexit) lx_call_guest(s_atexit[--s_natexit], LX_CDECL, 0, NULL, 0, NULL);
     terminate(a[0]);
     return 0;
@@ -145,6 +160,7 @@ static uint64_t m_exit(const uint32_t* a, void* u) {
 
 static uint64_t m__exit(const uint32_t* a, void* u) {
     (void)u;
+    note_exit();
     terminate(a[0]);
     return 0;
 }

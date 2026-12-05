@@ -20,13 +20,14 @@ static SDL_Mutex* s_hub;
 static SDL_Condition* s_hub_changed;
 static SDL_InitState s_init;
 static jpt_waitable_t* s_mutexes;
-static Uint64 s_epoch_ns;
+/* The raw counter, not SDL_GetTicksNS: SDL_Quit (the launcher's, before the game starts) restarts SDL's tick origin. */
+static Uint64 s_epoch_counter;
 
 static void init_once(void) {
     if (!SDL_ShouldInit(&s_init)) return;
     s_hub = SDL_CreateMutex();
     s_hub_changed = SDL_CreateCondition();
-    s_epoch_ns = SDL_GetTicksNS();
+    s_epoch_counter = SDL_GetPerformanceCounter();
     SDL_SetInitialized(&s_init, true);
 }
 
@@ -315,8 +316,11 @@ void jpt_cs_free(jpt_cs_t* cs) {
 /* ---- clocks and timers ---- */
 
 uint32_t jpt_time_ms(void) {
+    Uint64 ticks, frequency;
     init_once();
-    return (uint32_t)((SDL_GetTicksNS() - s_epoch_ns) / 1000000ull);
+    ticks = SDL_GetPerformanceCounter() - s_epoch_counter;
+    frequency = SDL_GetPerformanceFrequency();
+    return (uint32_t)(ticks / frequency * 1000u + ticks % frequency * 1000u / frequency);
 }
 
 uint64_t jpt_counter(void) { return (uint64_t)SDL_GetPerformanceCounter(); }

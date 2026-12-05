@@ -2,6 +2,8 @@
 
 #include <stdlib.h>
 
+#include <SDL3/SDL_stdinc.h>
+
 #include "audio_backend.h"
 #include "dsound_compat.h"
 #include "guest_memory.h"
@@ -43,7 +45,8 @@ static int ensure_installed(void) {
     dsound_binding_t binding;
     if (s_installed) return 1;
     for (int i = 0; i < DSM_COUNT; i++) s_method[i] = (dsound_method_t)i;
-    if (s_headless) setenv("SDL_AUDIODRIVER", "dummy", 1);
+    /* SDL reads its own copy of the environment, taken when SDL first started: setenv alone never reached it on Windows. */
+    if (s_headless && !SDL_SetEnvironmentVariable(SDL_GetEnvironment(), "SDL_AUDIODRIVER", "dummy", true)) return 0;
     binding.guest.context = NULL;
     binding.guest.resolve = guest_resolve;
     binding.guest.alloc = guest_alloc;

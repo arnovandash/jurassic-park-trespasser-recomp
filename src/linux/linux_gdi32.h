@@ -16,9 +16,33 @@ void hle_gdi32_shutdown(void);
 /* GetDC / BeginPaint for a window, and the matching release. 0 when the window has no client area. */
 /* Frees a GDI object of the guest by its handle (a host that replaced it). */
 void lx_gdi_delete_object(uint32_t handle);
+/* The host's prompts (tutorial_prompts.c): hook() sees each TextOutA first and returns 1 when it drew the line itself. */
+void lx_gdi_set_text_hook(int (*hook)(uint32_t hdc, int x, int y, uint32_t text, int count));
+/* While drawing() answers 1, TextOutA's text is also kept in the text layer (text_layer.h). */
+void lx_gdi_set_text_layer(int (*drawing)(void));
+/* The text hook is about to draw into this device box of hdc (tutorial prompts' tp_text_box). */
+void lx_gdi_text_box(uint32_t hdc, int x0, int y0, int x1, int y1);
+/* An aliased copy of a guest font at an lfHeight; a bold stand-in when the token is stale. */
+uint32_t lx_gdi_font_resized(uint32_t font, int height);
+int lx_gdi_text_width(uint32_t font, const char* s, int count);
+/* The font token that was selected, 0 when either token is stale. */
+uint32_t lx_gdi_select_font(uint32_t hdc, uint32_t font);
+uint32_t lx_gdi_text_color(uint32_t hdc);
+void lx_gdi_set_text_color(uint32_t hdc, uint32_t colorref);
+/* TextOutA without the hooks. */
+int lx_gdi_text_out(uint32_t hdc, int x, int y, const char* s, int count);
+/* Writes the pixels of a host XRGB image that differ from key. */
+int lx_gdi_blit_keyed(uint32_t hdc, int x, int y, const uint32_t* pixels, int width, int height, uint32_t key);
 /* While active() says so, TextOutA draws LOC's lines (white, shadowed, transparent, at loc_font_px size). */
 void lx_gdi_set_text_boost(int (*active)(void));
 uint32_t lx_gdi_window_dc(uint32_t hwnd, int client_w, int client_h);
+/* GetDC(NULL): the screen's context, for measuring text and reading device caps; it has no surface, so drawing on it fails. */
+uint32_t lx_gdi_screen_dc(void);
+/* The advance of one character in a font the guest created; 0 for a stale token. */
+int lx_gdi_font_char_width(uint32_t font, unsigned char c);
+/* A non-antialiased copy of a guest font; 0 for a stale token. */
+uint32_t lx_gdi_font_aliased(uint32_t font);
+int lx_gdi_font_extent(uint32_t font, unsigned char c, int* width, int* height);
 int lx_gdi_release_dc(uint32_t hdc);
 /* The window no longer exists: its surface and the contexts on it go. */
 void lx_gdi_window_gone(uint32_t hwnd);

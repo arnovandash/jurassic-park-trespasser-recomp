@@ -1,0 +1,31 @@
+/* The software perspective-textured and bump primitives drawn by the GPU renderer in place of their spans (1.0.116), for
+ * the x86 host (cpu_polygons.c) and the 64-bit host (linux_d3d_guest.c). */
+#ifndef TRESPASSER_GPU_POLYGONS_H
+#define TRESPASSER_GPU_POLYGONS_H
+
+#include <stdint.h>
+
+#include "gpu_polygon.h"
+#include "guest_abi.h"
+
+enum { GPU_POLYGONS_TEXTURE, GPU_POLYGONS_BUMP, GPU_POLYGONS_KINDS };
+
+/* What the host provides. surface is the guest's IDirectDrawSurface4 of the screen raster. */
+typedef recomp_func_t (*gpu_polygons_span_fn)(uint32_t va);
+/* While set on this thread, every SelfMod entry goes to the function returned instead of the lifted span. */
+void gpu_polygons_host_intercept(gpu_polygons_span_fn interceptor);
+gpu_polygon_status_t gpu_polygons_host_prepare(uint32_t surface, const gpu_texture_polygon_t* p);
+int gpu_polygons_host_draw(uint32_t surface, const gpu_texture_polygon_t* p);
+
+/* JPT_GPU_POLYGONS=0 and JPT_GPU_BUMP=0 keep each kind on the CPU; only the 1.0.116 lift has the span addresses. */
+void gpu_polygons_init(int lift_116);
+/* DrawPolygon of this CScreenRenderDWI begins. */
+void gpu_polygons_draw_begin(uint32_t screen_render);
+/* The primitive's entry: 1 when the polygon went through the GPU session (drawn, or dropped after its Locks were
+ * skipped); 0 when the caller runs the primitive as it is. */
+int gpu_polygons_primitive(unsigned kind, recomp_func_t primitive);
+/* The screen Lock while a primitive runs: 1 when the Lock is skipped. */
+int gpu_polygons_lock(uint32_t raster);
+void gpu_polygons_summary(void);
+
+#endif

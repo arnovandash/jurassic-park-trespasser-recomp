@@ -2,7 +2,7 @@
  * as the guest called it (arguments from the guest's stack, results in eax) and implemented over the host, with guest
  * structures read and written at their 32-bit Win32 layouts.
  *
- * An import with no entry here is not stubbed: it is bound to a thunk that reports "Linux HLE missing: module!function"
+ * An import with no entry here is not stubbed: it is bound to a thunk that reports "HLE missing: module!function"
  * and ends the run when the guest calls it. */
 #ifndef JPT_LINUX_HLE_H
 #define JPT_LINUX_HLE_H
@@ -28,6 +28,8 @@ typedef struct {
  * GetModuleHandleA(NULL) and GetModuleFileNameA. Both are borrowed. */
 void hle_init(jpt_vpath_t* vpath, uint32_t image_base, const char* exe_guest_path);
 void hle_shutdown(void);
+/* Appended to the game's command line by the next hle_init. */
+void hle_set_guest_arguments(const char* arguments);
 
 size_t hle_entry_count(void);
 const hle_entry_t* hle_entry_at(size_t index);

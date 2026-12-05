@@ -1,7 +1,5 @@
 #include "crash_dump.h"
 
-#include "host.h"
-
 #include <dbghelp.h>
 #include <stdio.h>
 #include <string.h>

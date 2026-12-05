@@ -23,6 +23,7 @@ enum {
 
 #define CLASS_NAME "DWI - Trespasser"
 #define WS_STYLE 0x90080000u
+#define HOST_TITLE "Jurassic Park: Trespasser Recompiled | x64 | Software"
 
 static uint32_t s_class_name, s_wndclass;
 
@@ -84,8 +85,8 @@ static void test_window_creation(void) {
     CHECK(logged_before(WM_NCCREATE, WM_CREATE) && logged_before(WM_CREATE, WM_SHOWWINDOW) && logged_before(WM_ACTIVATE, WM_SETFOCUS),
           "in the order Windows sends them");
     CHECK(g_fake_wp_msg[0] == WM_GETMINMAXINFO && g_fake_wp_hwnd[2] == hwnd, "every message carries the window's token");
-    CHECK(v->opened && v->visible && v->width == 640 && v->height == 480 && !strcmp(v->title, "Trespasser"),
-          "the host window opened 640x480 titled Trespasser (%d, %dx%d, \"%s\")", v->opened, v->width, v->height, v->title);
+    CHECK(v->opened && v->visible && v->width == 640 && v->height == 480 && !strcmp(v->title, HOST_TITLE),
+          "the host window opened 640x480 under the host's title (%d, %dx%d, \"%s\")", v->opened, v->width, v->height, v->title);
     CHECK(U32(GetClientRect, 2, hwnd, rect) == 1 && rd(rect) == 0 && rd(rect + 4) == 0 && rd(rect + 8) == 640 && rd(rect + 12) == 480,
           "GetClientRect of the popup window is 640x480");
     CHECK(U32(GetWindowRect, 2, hwnd, rect) == 1 && rd(rect + 8) == 640 && rd(rect + 12) == 480, "GetWindowRect");
@@ -93,8 +94,8 @@ static void test_window_creation(void) {
     CHECK(U32(GetSystemMetrics, 1, 0u) == 640 && U32(GetSystemMetrics, 1, 1u) == 480, "SM_CXSCREEN/SM_CYSCREEN follow the guest's display mode");
     CHECK(U32(SendMessageA, 4, hwnd, (uint32_t)WM_USER, 0u, 41u) == 42, "SendMessageA runs the window procedure and returns its result");
     CHECK(U32(IsIconic, 1, hwnd) == 0 && U32(GetActiveWindow, 0) == hwnd && U32(GetForegroundWindow, 0) == hwnd, "the shown window is active");
-    CHECK(U32(SetWindowTextA, 2, hwnd, put_string(g_scratch + 0x700, "Renamed")) == 1 && !strcmp(lx_virtual_state()->title, "Renamed"),
-          "SetWindowTextA reaches the host window title");
+    CHECK(U32(SetWindowTextA, 2, hwnd, put_string(g_scratch + 0x700, "Renamed")) == 1 && !strcmp(lx_virtual_state()->title, HOST_TITLE),
+          "SetWindowTextA succeeds and the host keeps its title, as on x86");
 
     CHECK(U32(DestroyWindow, 1, hwnd) == 1 && !lx_user32_window_exists(hwnd) && lx_user32_window_count() == 0, "DestroyWindow frees the slot");
     CHECK(U32(GetClientRect, 2, hwnd, rect) == 0, "the stale token fails (GetClientRect)");

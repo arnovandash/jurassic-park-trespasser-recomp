@@ -43,7 +43,7 @@ extern const uint32_t jpt_gva_canonical[JPT_GVA_COUNT]; /* the 1.0.116 address o
 extern uint32_t jpt_gva[JPT_GVA_COUNT];
 extern jpt_layout_t jpt_layout;
 extern unsigned jpt_patch_groups;
-/* The lifted function of each GSUB id in the active lift (filled by lift_activate, which links the lifts). */
+/* The lifted function of each GSUB id in the active lift (filled by lift_activate on x86, lx_features_start on the x64 spine). */
 extern void (*jpt_gsub[JPT_GSUB_COUNT])(void);
 
 #define JPT_P117_HAND_JUMP ((jpt_patch_groups & JPT_PATCH_HAND_JUMP) != 0)

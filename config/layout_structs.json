@@ -615,7 +615,8 @@
     "cpu_polygons.c",
     "game_text.c",
     "tutorial_prompts.c",
-    "overlay_text.c"
+    "overlay_text.c",
+    "planar_gradient.c"
    ],
    "names": [
     "RASTER_H",
@@ -1036,6 +1037,7 @@
    ],
    "files": [
     "game_text.c",
+    "game_text_platform.h",
     "tutorial_prompts.c"
    ],
    "set": "CFont"
@@ -1256,7 +1258,8 @@
     "SCREEN_RENDER_RASTER"
    ],
    "files": [
-    "cpu_polygons.c"
+    "cpu_polygons.c",
+    "planar_gradient.c"
    ],
    "class": "CScreenRenderDWI"
   },

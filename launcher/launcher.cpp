@@ -1738,7 +1738,7 @@ private:
                                                                 : Tr(GameStateTitle(check_.state))},
                      {"Renderer", renderer},
 #ifdef _WIN32
-                     {"Platform", "Windows x86"}});
+                     {"Platform", sizeof(void*) == 8 ? "Windows x64" : "Windows x86"}});
 #else
                      {"Platform", "Linux x86_64"}});
 #endif

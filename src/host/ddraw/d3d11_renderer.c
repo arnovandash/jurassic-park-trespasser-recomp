@@ -17,7 +17,7 @@
 #include "d3d11_render_thread.h"
 #include "d3d11_shaders.h"
 #include "frame_metrics.h"
-#include "host.h"
+#include "render_host.h"
 #include "jpt_config.h"
 #include "jpt_display.h"
 #include "jpt_level_session.h"
@@ -30,6 +30,10 @@
 #include "page_guard.h"
 #include "perf_sections.h"
 #include "renderer_backend.h"
+#ifdef JPT_HOST64
+#include "d3d11_seam.h"
+#include "video_gpu.h"
+#endif
 #include <stdarg.h>
 #include "perf_stat.h"
 #include "target_sync.h"
@@ -444,6 +448,40 @@ static struct {
         d3dr_target_t* frame;
     } ao;
 } R;
+
+/* The 64-bit host's device (d3d11_seam.h): host-owned shadow objects that the draw path takes as a guest device. */
+typedef struct {
+    dd_surface_t surface; /* no pixels: its GPU copy is made by the seam */
+} seam_texture_t;
+
+static struct {
+    int active, frame_open, water, ao_gameplay;
+    dd_device_t dd;
+    dd_surface_t target, zbuffer, waves[FX_WAVE_TEXTURES];
+    d3d_device_t dev;
+    d3d_viewport_t viewport;
+    d3dr_target_t* t;
+    D3D11_RECT scissor;
+    unsigned wave_slot, epoch, device_generation;
+    float sky[5];
+    const jpt_lit_draw_t* lit;
+    struct d3dr_texture* normal;
+    seam_texture_t** textures;
+    unsigned texture_count, texture_cap, free_hint;
+    ID3D11Texture2D *frame, *overlay, *picture;
+    ID3D11RenderTargetView* frame_rtv;
+    ID3D11ShaderResourceView *frame_srv, *overlay_srv, *picture_srv;
+    UINT frame_w, frame_h, overlay_w, overlay_h, picture_w, picture_h;
+    uint32_t* rows;
+    size_t rows_cap;
+    DDGAMMARAMP gamma;
+#ifdef JPT_HOST64
+    struct video_gpu* video;
+    ID3D11DeviceContext* video_ctx;
+#endif
+} S;
+
+static int seam_device(const d3d_device_t* dev) { return S.active && dev == &S.dev; }
 
 enum { EFFECT_NONE, EFFECT_WATER, EFFECT_SKY, EFFECT_LIT };
 
@@ -2836,6 +2874,7 @@ static void update_constants(ID3D11Buffer* buffer, const void* data, UINT size) 
 
 static D3D11_RECT viewport_scissor(const d3d_device_t* dev, const d3dr_target_t* t) {
     D3D11_RECT r = { 0, 0, (LONG)t->width, (LONG)t->height };
+    if (seam_device(dev)) return S.scissor;
     if (dev->current && dev->current->data_set) {
         const D3DVIEWPORT2* v = &dev->current->data;
         d3dt_rect_t s = d3dt_scale_rect((long)v->dwX, (long)v->dwY, (long)v->dwWidth, (long)v->dwHeight, t->legacy_w,
@@ -3016,7 +3055,7 @@ static int draw_effect(const d3d_device_t* dev) {
     if (!R.fx.water_setting || R.fx.water_failed || !dev->texture || !r[D3DRENDERSTATE_ALPHABLENDENABLE] ||
         r[D3DRENDERSTATE_SRCBLEND] != D3DBLEND_SRCALPHA || r[D3DRENDERSTATE_DESTBLEND] != D3DBLEND_INVSRCALPHA)
         return EFFECT_NONE;
-    return fx_water_link(dev->texture) ? EFFECT_WATER : EFFECT_NONE;
+    return (seam_device(dev) ? S.water : fx_water_link(dev->texture) != NULL) ? EFFECT_WATER : EFFECT_NONE;
 }
 
 static void d3d11_be_texture_loaded(dd_surface_t* dst, const dd_surface_t* src) {
@@ -3068,6 +3107,8 @@ static int water_targets_ready(d3dr_target_t* t) {
 
 static ID3D11ShaderResourceView* wave_view(dd_surface_t* s) {
     int at = -1, free_at = -1;
+    for (int i = 0; S.active && i < FX_WAVE_TEXTURES; i++)
+        if (s == &S.waves[i]) return R.fx.waves[i].surface == s ? R.fx.waves[i].srv : NULL;
     size_t bytes = (size_t)s->width * s->height * 8;
     unsigned serial = fx_water_serial();
     const fx_water_link_t* link = fx_water_link(s);
@@ -3170,7 +3211,8 @@ static int water_ready(d3dr_target_t* t, dd_surface_t* s, const D3D11_RECT* view
     if (!fx_constants_ready() || !water_targets_ready(t)) return water_unavailable("deferred targets are unavailable");
     views[0] = wave_view(s);
     if (!views[0]) return 0;
-    water_numbers(t, fx_water_link(s));
+    const fx_water_link_t* link = fx_water_link(s);
+    if (link) water_numbers(t, link);
     if (!water_mask_live(t)) {
         const float zero[4] = { 0 };
         ID3D11DeviceContext_ClearRenderTargetView(RCTX, t->water_mask_rtv, zero);
@@ -3507,9 +3549,15 @@ static HRESULT draw_translate(d3d_device_t* dev, int type, DWORD fvf, const void
               ao_overlay_draw(dev->target->zbuffer != NULL && dev->render[D3DRENDERSTATE_ZENABLE] != D3DZB_FALSE && dev->render[D3DRENDERSTATE_ZWRITEENABLE],
                               dev->render[D3DRENDERSTATE_ALPHABLENDENABLE], dev->render[D3DRENDERSTATE_SRCBLEND], dev->render[D3DRENDERSTATE_DESTBLEND],
                               srv != NULL, tex && tex->alpha_kind == D3DT_ALPHA_BLENDED);
-    water = effect == EFFECT_WATER ? dev->texture : NULL;
-    lit = effect == EFFECT_NONE && srv && !indices && !R.debug_output && tex != dev->texture->gpu_texture ? jpt_lit_draw(count) : NULL;
-    if (lit && (normal = override_picture(lit->normal, JPT_TEXHW_NORMAL, D3DT_FMT_ARGB8888)) != NULL && texture_view(normal)) effect = EFFECT_LIT;
+    water = effect != EFFECT_WATER ? NULL : seam_device(dev) ? &S.waves[S.wave_slot] : dev->texture;
+    if (seam_device(dev)) {
+        lit = effect == EFFECT_NONE && srv && !indices && !R.debug_output ? S.lit : NULL;
+        normal = lit ? S.normal : NULL;
+    } else {
+        lit = effect == EFFECT_NONE && srv && !indices && !R.debug_output && tex != dev->texture->gpu_texture ? jpt_lit_draw(count) : NULL;
+        normal = lit ? override_picture(lit->normal, JPT_TEXHW_NORMAL, D3DT_FMT_ARGB8888) : NULL;
+    }
+    if (lit && normal && texture_view(normal)) effect = EFFECT_LIT;
     if (s_draw_timed) s_draw_stage[1] = ticks();
     R.detail.draw_primitive_calls++;
     if (R.batch_dev != dev || R.batch_topology != topology ||
@@ -3537,7 +3585,7 @@ static HRESULT draw_translate(d3d_device_t* dev, int type, DWORD fvf, const void
         R.perf.texture_joins++;
         R.texture_joins++;
     }
-    gpu_write(t);
+    if (!seam_device(dev)) gpu_write(t);
     R.batch_effect = effect;
     R.batch_water = water;
     R.batch_overlay = overlay;
@@ -4220,6 +4268,29 @@ static int dirty_overlaps(const d3dt_dirty_t* d, const d3dt_rect_t* box) {
     return 0;
 }
 
+/* The polygon's texels (placed at texels by the cache), its CLUT or its bump table and CLUT. */
+static gpu_polygon_status_t poly_upload_inputs(const gpu_texture_polygon_t* p, int64_t texels, int upload) {
+    if (upload) poly_upload(s_poly.texels, (uint32_t)texels, p->texels, p->texel_bytes);
+    s_poly.texel_offset = (uint32_t)texels;
+    if (p->kind == GPU_POLYGON_BUMP) {
+        int64_t table, clut;
+        if (!poly_bump_resources_ready()) return GPU_POLYGON_NO_RESOURCES;
+        table = tgpu_texture_cache_find_checked(&s_poly.bump_table_cache, p->bump_table, TGPU_BUMP_TABLE_BYTES, &upload);
+        if (table < 0) return GPU_POLYGON_NO_RESOURCES;
+        if (upload) poly_upload(s_poly.bump_tables, (uint32_t)table, p->bump_table, TGPU_BUMP_TABLE_BYTES);
+        s_poly.bump_table_offset = (uint32_t)table;
+        clut = tgpu_texture_cache_find_checked(&s_poly.bump_clut_cache, (const uint8_t*)p->clut, p->clut_entries * 2u,
+                                               &upload);
+        if (clut < 0) return GPU_POLYGON_NO_RESOURCES;
+        if (upload) poly_upload(s_poly.bump_clut, (uint32_t)clut, p->clut, p->clut_entries * 2u);
+        s_poly.bump_clut_offset = (uint32_t)clut / 2u;
+    } else {
+        s_poly.clut_slot = tgpu_clut_cache_find(&s_poly.cluts, p->clut, &upload);
+        if (upload) poly_upload(s_poly.clut, s_poly.clut_slot * TGPU_CLUT_ENTRIES * 2u, p->clut, TGPU_CLUT_ENTRIES * 2u);
+    }
+    return GPU_POLYGON_READY;
+}
+
 /* Everything that can fail before the polygon's spans run: the target, the resources, the texture and CLUT uploads and
  * the order against the CPU polygons already written (a surface the game holds locked keeps its run, split where the
  * polygon overlaps it so the pixels written earlier reach the target first). */
@@ -4254,45 +4325,22 @@ static gpu_polygon_status_t d3d11_be_texture_polygon_prepare(void* surface_iface
         if (action != TGPU_RUN_FRESH) begin_polygon_run(t, readback_caller());
     }
     if (action == TGPU_RUN_ADOPT) R.perf.cpu_polygon_adopted++;
-    if (upload) poly_upload(s_poly.texels, (uint32_t)texels, p->texels, p->texel_bytes);
-    s_poly.texel_offset = (uint32_t)texels;
-    if (p->kind == GPU_POLYGON_BUMP) {
-        int64_t table, clut;
-        if (!poly_bump_resources_ready()) return GPU_POLYGON_NO_RESOURCES;
-        table = tgpu_texture_cache_find_checked(&s_poly.bump_table_cache, p->bump_table, TGPU_BUMP_TABLE_BYTES, &upload);
-        if (table < 0) return GPU_POLYGON_NO_RESOURCES;
-        if (upload) poly_upload(s_poly.bump_tables, (uint32_t)table, p->bump_table, TGPU_BUMP_TABLE_BYTES);
-        s_poly.bump_table_offset = (uint32_t)table;
-        clut = tgpu_texture_cache_find_checked(&s_poly.bump_clut_cache, (const uint8_t*)p->clut, p->clut_entries * 2u,
-                                               &upload);
-        if (clut < 0) return GPU_POLYGON_NO_RESOURCES;
-        if (upload) poly_upload(s_poly.bump_clut, (uint32_t)clut, p->clut, p->clut_entries * 2u);
-        s_poly.bump_clut_offset = (uint32_t)clut / 2u;
-    } else {
-        s_poly.clut_slot = tgpu_clut_cache_find(&s_poly.cluts, p->clut, &upload);
-        if (upload) poly_upload(s_poly.clut, s_poly.clut_slot * TGPU_CLUT_ENTRIES * 2u, p->clut, TGPU_CLUT_ENTRIES * 2u);
-    }
+    if (poly_upload_inputs(p, texels, upload) != GPU_POLYGON_READY) return GPU_POLYGON_NO_RESOURCES;
     s_poly.prepared = t;
     return GPU_POLYGON_READY;
 }
 
-/* Draws a polygon the preparation accepted. */
-static int d3d11_be_texture_polygon(void* surface_iface, const gpu_texture_polygon_t* p) {
-    dd_surface_t* s;
-    d3dr_target_t* t = poly_target(surface_iface, &s);
+/* The polygon's fan on the target, its vertices ox, oy from the surface's first pixel; drawn: the pixels it covers. */
+static void poly_draw(d3dr_target_t* t, const gpu_texture_polygon_t* p, float ox, float oy, const d3dt_rect_t* drawn) {
     poly_constants_t c;
     ID3D11ShaderResourceView* views[2];
     ID3D11ShaderResourceView* bump_views[2];
     ID3D11ShaderResourceView* none[2] = { NULL, NULL };
     D3D11_VIEWPORT vp;
     D3D11_RECT scissor;
-    d3dt_rect_t drawn;
-    float ox, oy, factor[4] = { 0, 0, 0, 0 };
+    float factor[4] = { 0, 0, 0, 0 };
     int mark;
-    if (!t || t != s_poly.prepared || p->count < 3 || p->count > POLY_MAX_VERTICES) return 0;
-    s_poly.prepared = NULL;
     memset(&c, 0, sizeof c);
-    drawn = poly_box(p, s, &ox, &oy);
     for (unsigned i = 0; i < p->count; i++) {
         c.xy[i >> 1][(i & 1u) * 2u] = p->x[i] + ox;
         c.xy[i >> 1][(i & 1u) * 2u + 1u] = p->y[i] + oy;
@@ -4359,9 +4407,21 @@ static int d3d11_be_texture_polygon(void* surface_iface, const gpu_texture_polyg
     }
     ID3D11DeviceContext_PSSetShaderResources(RCTX, 21, 2, none);
     if (p->kind == GPU_POLYGON_BUMP) ID3D11DeviceContext_PSSetShaderResources(RCTX, 23, 2, none);
-    gpu_box_add(t, &drawn);
+    gpu_box_add(t, drawn);
     s_poly.drawn++;
     R.overlays++;
+}
+
+/* Draws a polygon the preparation accepted. */
+static int d3d11_be_texture_polygon(void* surface_iface, const gpu_texture_polygon_t* p) {
+    dd_surface_t* s;
+    d3dr_target_t* t = poly_target(surface_iface, &s);
+    d3dt_rect_t drawn;
+    float ox, oy;
+    if (!t || t != s_poly.prepared || p->count < 3 || p->count > POLY_MAX_VERTICES) return 0;
+    s_poly.prepared = NULL;
+    drawn = poly_box(p, s, &ox, &oy);
+    poly_draw(t, p, ox, oy, &drawn);
     return 1;
 }
 
@@ -4996,7 +5056,7 @@ static int ao_frame_for(d3dr_target_t* t) {
     f.ready = assao_ready() && t->depth_srv && t->stencil_srv;
     f.masked = R.ao.marking;
     f.scene = t->ao_scene;
-    f.gameplay = f.level != JPT_AO_OFF && f.scene && gameplay_now();
+    f.gameplay = f.level != JPT_AO_OFF && f.scene && (S.active ? S.ao_gameplay : gameplay_now());
     f.tan_half_h = f.gameplay ? widescreen_view_tan_half_height() : 0.0f;
     return ao_frame_wanted(&f);
 }
@@ -6075,3 +6135,833 @@ const jpt_win_backend_ops_t jpt_software_backend_ops = {
     .present_set_vsync = d3d11_present_set_vsync,
     .present_set_graphics_card = d3d11_present_set_graphics_card,
 };
+
+#ifdef JPT_HOST64
+/* ---- the 64-bit host's seam (d3d11_seam.h) ----
+ * One device of the renderer's own, on host-owned shadow objects: linux_d3d_target.c keeps the guest's surfaces and their
+ * coherence, so this target never syncs with a CPU copy and its textures arrive already converted. */
+
+#define SEAM_MAX_SIDE 16384u
+#define SEAM_MAX_TEXTURE 8192u /* texture_anomaly's limit */
+
+/* Handles carry the epoch; it never repeats within the process, across restarts of the seam either. */
+static unsigned s_seam_epochs;
+
+static void seam_log_once(int* flag, const char* what) {
+    if (*flag) return;
+    *flag = 1;
+    host_log("d3d11", "%s", what);
+}
+
+static void seam_release_present(void) {
+    SAFE_RELEASE(S.frame_srv);
+    SAFE_RELEASE(S.frame_rtv);
+    SAFE_RELEASE(S.frame);
+    SAFE_RELEASE(S.overlay_srv);
+    SAFE_RELEASE(S.overlay);
+    SAFE_RELEASE(S.picture_srv);
+    SAFE_RELEASE(S.picture);
+    S.frame_w = S.frame_h = S.overlay_w = S.overlay_h = S.picture_w = S.picture_h = 0;
+    video_gpu_destroy(S.video);
+    S.video = NULL;
+    S.video_ctx = NULL;
+}
+
+static void seam_drop_texture(unsigned i) {
+    seam_texture_t* e = S.textures[i];
+    if (!e) return;
+    if (e->surface.gpu_texture) destroy_texture((d3dr_texture_t*)e->surface.gpu_texture);
+    free(e);
+    S.textures[i] = NULL;
+    if (i < S.free_hint) S.free_hint = i;
+}
+
+/* Nothing made on another device can be drawn: the host makes it again when the generation changes. */
+static void seam_follow_device(void) {
+    if (S.device_generation == R.generation) return;
+    for (unsigned i = 0; i < S.texture_count; i++) seam_drop_texture(i);
+    S.texture_count = S.free_hint = 0;
+    seam_release_present();
+    if (S.t) S.t->frame_started = S.t->ao_scene = S.t->water_active = 0;
+    S.frame_open = 0;
+    S.device_generation = R.generation;
+    S.epoch = ++s_seam_epochs;
+}
+
+static int seam_ready(void) {
+    if (!S.active || !R.hardware || !ensure_device()) return 0;
+    seam_follow_device();
+    return 1;
+}
+
+static uint64_t seam_handle(unsigned i) { return ((uint64_t)S.epoch << 32) | (uint64_t)(i + 1u); }
+
+static seam_texture_t* seam_texture(uint64_t id) {
+    const unsigned i = (unsigned)(id & 0xFFFFFFFFu);
+    if (!S.active || (unsigned)(id >> 32) != S.epoch || !i || i > S.texture_count) return NULL;
+    return S.textures[i - 1];
+}
+
+static d3dr_texture_t* seam_gpu(const seam_texture_t* e) {
+    d3dr_texture_t* t = e ? (d3dr_texture_t*)e->surface.gpu_texture : NULL;
+    return t && t->generation == R.generation ? t : NULL;
+}
+
+static unsigned seam_free_slot(void) {
+    for (unsigned i = S.free_hint; i < S.texture_count; i++)
+        if (!S.textures[i]) return S.free_hint = i;
+    if (S.texture_count == S.texture_cap) {
+        const unsigned cap = S.texture_cap ? S.texture_cap * 2u : 1024u;
+        seam_texture_t** grown = cap > S.texture_cap ? (seam_texture_t**)realloc(S.textures, (size_t)cap * sizeof *grown) : NULL;
+        if (!grown) return UINT_MAX;
+        S.textures = grown;
+        S.texture_cap = cap;
+    }
+    S.textures[S.texture_count] = NULL;
+    return S.free_hint = S.texture_count++;
+}
+
+static UINT seam_levels(const jpt_render_tex_desc_t* d) { return d->mip_levels > 1 ? d->mip_levels : 1u; }
+
+static int seam_desc_ok(const jpt_render_tex_desc_t* d) {
+    static int s_format_logged, s_pitch_logged;
+    if (!d || !d->width || !d->height || d->width > SEAM_MAX_TEXTURE || d->height > SEAM_MAX_TEXTURE) return 0;
+    if (d->format != JPT_TEXFMT_BGRA8888_PREPARED) {
+        seam_log_once(&s_format_logged, "a texture that is not prepared BGRA8888 was refused: the host converts every texture");
+        return 0;
+    }
+    if (d->pitch && d->pitch != d->width * 4u) {
+        seam_log_once(&s_pitch_logged, "a texture with padded rows was refused: the host packs its rows");
+        return 0;
+    }
+    return seam_levels(d) <= d3dt_mip_count(d->width, d->height);
+}
+
+/* The texture as the draw path sees a guest surface: its format, colour key and finished GPU copy, and no pixels. */
+static void seam_describe(dd_surface_t* s, const jpt_render_tex_desc_t* d) {
+    s->device = &S.dd;
+    s->width = d->width;
+    s->height = d->height;
+    s->pitch = (LONG)(d->width * 4u);
+    memset(&s->format, 0, sizeof s->format);
+    s->format.dwSize = sizeof s->format;
+    s->format.dwFlags = DDPF_RGB | (d->has_alpha ? DDPF_ALPHAPIXELS : 0);
+    s->format.dwRGBBitCount = 32;
+    s->format.dwRBitMask = 0x00FF0000u;
+    s->format.dwGBitMask = 0x0000FF00u;
+    s->format.dwBBitMask = 0x000000FFu;
+    s->format.dwRGBAlphaBitMask = d->has_alpha ? 0xFF000000u : 0u;
+    s->has_src_key = d->has_colorkey != 0;
+    s->src_key.dwColorSpaceLowValue = d->colorkey_lo;
+    s->src_key.dwColorSpaceHighValue = d->colorkey_hi;
+    memset(&s->texture_dirty, 0, sizeof s->texture_dirty);
+}
+
+static d3dr_texture_t* seam_make(const jpt_render_tex_desc_t* d, int format) {
+    const UINT levels = seam_levels(d);
+    d3dr_texture_t* t = (d3dr_texture_t*)calloc(1, sizeof *t);
+    if (!t) return NULL;
+    if (d->standalone || !pool_take(t, d->width, d->height, levels)) {
+        t->tex = make_texture(d->width, d->height, DXGI_FORMAT_B8G8R8A8_UNORM, 1, D3D11_USAGE_DEFAULT,
+                              D3D11_BIND_SHADER_RESOURCE, 0, levels, 0);
+        if (!t->tex || !(t->srv = array_view(t->tex, levels, 1))) {
+            SAFE_RELEASE(t->tex);
+            free(t);
+            return NULL;
+        }
+    }
+    t->width = d->width;
+    t->height = d->height;
+    t->levels = levels;
+    t->format = format;
+    t->generation = R.generation;
+    t->world = jpt_session_world_generation();
+    t->bytes = d3dt_mip_chain_texels(d->width, d->height, levels) * 4;
+    R.texture_memory += t->bytes;
+    R.textures_alive++;
+    R.textures_created_window++;
+    if (R.textures_alive > R.textures_peak) R.textures_peak = R.textures_alive;
+    if (levels > 1) R.textures_mipped++;
+    return t;
+}
+
+static void seam_upload_all(d3dr_texture_t* t, const void* pixels) {
+    const uint32_t* level = (const uint32_t*)pixels;
+    int64_t start = ticks();
+    settle_batch_texture(t);
+    t->alpha_kind = d3dt_alpha_kind(level, (size_t)t->width * t->height);
+    for (UINT i = 0; i < t->levels; i++) {
+        unsigned lw, lh;
+        d3dt_mip_size(t->width, t->height, i, &lw, &lh);
+        d3d11rt_update_subresource(texture_resource(t), texture_subresource(t, i), NULL, level, lw * 4, 0,
+                                   D3D11RT_DATA_TEXTURE);
+        level += (size_t)lw * lh;
+        R.upload_update_calls++;
+    }
+    count_upload(t->uploads ? UPLOAD_WITH_MIPS : UPLOAD_FIRST, d3dt_mip_chain_texels(t->width, t->height, t->levels), start);
+    fm_count(FM_UPLOADS, 1);
+    fm_count(FM_UPLOAD_BYTES, (uint64_t)d3dt_mip_chain_texels(t->width, t->height, t->levels) * 4u);
+    t->uploads++;
+    R.texture_uploads++;
+    perf_add(PERF_UPLOAD, start);
+}
+
+static void seam_upload_box(d3dr_texture_t* t, const void* pixels, const jpt_render_rect_t* r) {
+    const UINT pitch = t->width * 4u;
+    const uint32_t* first = (const uint32_t*)pixels + (size_t)r->y * t->width + (size_t)r->x;
+    const D3D11_BOX box = { (UINT)r->x, (UINT)r->y, 0, (UINT)r->x + r->w, (UINT)r->y + r->h, 1 };
+    int64_t start = ticks();
+    settle_batch_texture(t);
+    d3d11rt_update_subresource(texture_resource(t), texture_subresource(t, 0), &box, first, pitch, 0, D3D11RT_DATA_TEXTURE);
+    if (d3dt_format_has_alpha(t->format))
+        for (uint32_t y = 0; y < r->h && t->alpha_kind != D3DT_ALPHA_BLENDED; y++)
+            if (ao_texels_graded(first + (size_t)y * t->width, r->w)) t->alpha_kind = D3DT_ALPHA_BLENDED;
+    R.upload_update_calls++;
+    count_upload(UPLOAD_REGION, (size_t)r->w * r->h, start);
+    fm_count(FM_UPLOADS, 1);
+    fm_count(FM_UPLOAD_BYTES, (uint64_t)r->w * r->h * 4u);
+    t->uploads++;
+    R.texture_uploads++;
+    perf_add(PERF_UPLOAD, start);
+}
+
+static void seam_set(DWORD* slot, int change, DWORD state, DWORD value) {
+    if (*slot == value) return;
+    d3d11_be_state_will_change(&S.dev, change, state, value);
+    *slot = value;
+}
+
+#define SEAM_RS(name, value) seam_set(&r[D3DRENDERSTATE_##name], D3DR_CHANGE_RENDER, D3DRENDERSTATE_##name, (DWORD)(value))
+#define SEAM_TSS(name, value) seam_set(&s[D3DTSS_##name], D3DR_CHANGE_STAGE, D3DTSS_##name, (DWORD)(value))
+
+static void seam_apply_state(const jpt_render_state_t* st) {
+    DWORD* r = S.dev.render;
+    DWORD* s = S.dev.stage[0];
+    SEAM_RS(ZENABLE, st->z_enable);
+    SEAM_RS(ZWRITEENABLE, st->z_write);
+    SEAM_RS(ZFUNC, st->z_func);
+    SEAM_RS(ZBIAS, st->z_bias);
+    SEAM_RS(ALPHABLENDENABLE, st->alpha_blend);
+    SEAM_RS(SRCBLEND, st->src_blend);
+    SEAM_RS(DESTBLEND, st->dst_blend);
+    SEAM_RS(ALPHATESTENABLE, st->alpha_test);
+    SEAM_RS(ALPHAREF, st->alpha_ref);
+    SEAM_RS(ALPHAFUNC, st->alpha_func);
+    SEAM_RS(FOGENABLE, st->fog_enable);
+    SEAM_RS(FOGCOLOR, st->fog_color);
+    SEAM_RS(SPECULARENABLE, st->specular_enable);
+    SEAM_RS(SHADEMODE, st->shade_mode);
+    SEAM_RS(CULLMODE, st->cull_mode);
+    SEAM_RS(FILLMODE, st->fill_mode);
+    SEAM_RS(COLORKEYENABLE, st->colorkey_enable);
+    SEAM_RS(TEXTUREMAPBLEND, st->tex_map_blend);
+    SEAM_TSS(ADDRESSU, st->tex_addr_u);
+    SEAM_TSS(ADDRESSV, st->tex_addr_v);
+    SEAM_TSS(MAGFILTER, st->tex_mag_filter);
+    SEAM_TSS(MINFILTER, st->tex_min_filter);
+    SEAM_TSS(MIPFILTER, st->tex_mip_filter);
+}
+
+#undef SEAM_RS
+#undef SEAM_TSS
+
+static D3D11_RECT seam_whole(const d3dr_target_t* t) {
+    D3D11_RECT r = { 0, 0, (LONG)t->width, (LONG)t->height };
+    return r;
+}
+
+static void seam_close_frame(void) {
+    if (!S.frame_open) return;
+    if (R.batch_dev == &S.dev) flush_for(FLUSH_FRAME);
+    if (R.fx.sky_drawing) d3d11_be_sky_end();
+    if (S.t) {
+        S.t->frame_started = 0;
+        S.t->ao_scene = 0;
+    }
+    S.frame_open = 0;
+}
+
+/* The target follows the guest screen and the render box; it is resized only between frames. */
+static d3dr_target_t* seam_target(uint32_t legacy_w, uint32_t legacy_h) {
+    d3dr_target_t* t = S.t;
+    if (!t) {
+        if (!(t = (d3dr_target_t*)calloc(1, sizeof *t))) return NULL;
+        t->device = &S.dev;
+        t->surface = &S.target;
+        tsync_attach(&t->sync);
+        S.t = t;
+        S.dev.backend = t;
+        S.target.target = t;
+    }
+    if (t->legacy_w != legacy_w || t->legacy_h != legacy_h) {
+        if (R.batch_dev == &S.dev) flush_for(FLUSH_SURFACE);
+        release_target_resources(t);
+        t->legacy_w = legacy_w;
+        t->legacy_h = legacy_h;
+    } else if (!S.frame_open && target_usable(t)) {
+        UINT w, h;
+        choose_size(legacy_w, legacy_h, &w, &h);
+        if (w != t->width || h != t->height) release_target_resources(t);
+    }
+    S.target.width = legacy_w;
+    S.target.height = legacy_h;
+    S.target.pitch = (LONG)(legacy_w * 2u);
+    if (!target_ready(t)) return NULL;
+    if (S.scissor.right > (LONG)t->width || S.scissor.bottom > (LONG)t->height || S.scissor.right <= S.scissor.left)
+        S.scissor = seam_whole(t);
+    return t;
+}
+
+int d3d11_seam_start(const jpt_win_renderer_cfg_t* cfg) {
+    if (S.active) return R.hardware;
+    if (!cfg) return 0;
+    d3d11_be_configure_hw(cfg);
+    d3d11_present_set_vsync(cfg->vsync);
+    d3d11_present_set_graphics_card(cfg->gpu_request ? cfg->gpu_request : "");
+    d3d11_be_configure_ao(cfg->ao_level);
+    d3d11_be_configure_effects(cfg->water_refraction, cfg->enhanced_sky);
+    if (!d3d11_be_startup_hw()) return 0;
+    memset(&S, 0, sizeof S);
+    for (int i = 0; i < 256; i++) S.gamma.red[i] = S.gamma.green[i] = S.gamma.blue[i] = (WORD)(i * 257);
+    S.target.device = &S.dd;
+    S.target.zbuffer = &S.zbuffer;
+    S.target.format.dwSize = sizeof S.target.format;
+    S.target.format.dwFlags = DDPF_RGB;
+    S.target.format.dwRGBBitCount = 16;
+    S.target.format.dwRBitMask = 0xF800;
+    S.target.format.dwGBitMask = 0x07E0;
+    S.target.format.dwBBitMask = 0x001F;
+    S.zbuffer.device = &S.dd;
+    S.dev.dd = &S.dd;
+    S.dev.target = &S.target;
+    S.dev.current = &S.viewport;
+    S.dev.in_scene = 1;
+    S.viewport.device = &S.dev;
+    S.device_generation = R.generation;
+    S.epoch = ++s_seam_epochs;
+    S.active = 1;
+    R.devices++;
+    video_gpu_prepare();
+    return 1;
+}
+
+int d3d11_seam_active(void) { return S.active && R.hardware; }
+
+void d3d11_seam_stop(void) {
+    if (!S.active) return;
+    seam_close_frame();
+    R.batch_dev = NULL;
+    R.batch_tex = NULL;
+    R.nverts = R.nindices = 0;
+    for (unsigned i = 0; i < S.texture_count; i++) seam_drop_texture(i);
+    free(S.textures);
+    seam_release_present();
+    if (S.t) {
+        release_target_resources(S.t);
+        free(S.t);
+    }
+    free(S.rows);
+    d3d11_be_summary();
+    memset(&S, 0, sizeof S);
+    d3d11_present_release();
+}
+
+void d3d11_seam_set_render_box(unsigned width, unsigned height) {
+    R.fixed_w = width && height ? width : 0;
+    R.fixed_h = width && height ? height : 0;
+}
+
+int d3d11_seam_begin(uint32_t legacy_w, uint32_t legacy_h) {
+    if (!legacy_w || !legacy_h || legacy_w > SEAM_MAX_SIDE || legacy_h > SEAM_MAX_SIDE || !seam_ready()) return 0;
+    if (!seam_target(legacy_w, legacy_h)) return 0;
+    if (S.frame_open) return 1;
+    d3d11_be_level_loaded(jpt_session_world_generation());
+    S.t->frame_started = 1;
+    d3d11rt_resume();
+    frame_gpu_begin();
+    S.frame_open = 1;
+    return 1;
+}
+
+void d3d11_seam_target_size(uint32_t* w, uint32_t* h) {
+    *w = S.t ? S.t->width : 0;
+    *h = S.t ? S.t->height : 0;
+}
+
+int d3d11_seam_uses_mips(void) { return d3dt_filter_uses_mips(R.filter); }
+
+uint64_t d3d11_seam_texture_create(const jpt_render_tex_desc_t* desc, const void* pixels) {
+    seam_texture_t* e;
+    d3dr_texture_t* t;
+    unsigned i;
+    if (!pixels || !seam_desc_ok(desc) || !seam_ready()) return 0;
+    if ((e = (seam_texture_t*)calloc(1, sizeof *e)) == NULL) return 0;
+    seam_describe(&e->surface, desc);
+    if ((t = seam_make(desc, pixelformat_texture_format(&e->surface.format))) == NULL ||
+        (i = seam_free_slot()) == UINT_MAX) {
+        if (t) destroy_texture(t);
+        free(e);
+        return 0;
+    }
+    fm_count(FM_TEXTURE_MISSES, 1);
+    seam_upload_all(t, pixels);
+    e->surface.gpu_texture = t;
+    S.textures[i] = e;
+    return seam_handle(i);
+}
+
+int d3d11_seam_texture_update(uint64_t id, const jpt_render_tex_desc_t* desc, const void* pixels, const jpt_render_rect_t* dirty) {
+    seam_texture_t* e = seam_texture(id);
+    d3dr_texture_t* t = seam_gpu(e);
+    if (!t || !pixels || !seam_desc_ok(desc)) return 0;
+    seam_describe(&e->surface, desc);
+    if (t->width != desc->width || t->height != desc->height || t->levels != seam_levels(desc)) {
+        d3dr_texture_t* made = seam_make(desc, pixelformat_texture_format(&e->surface.format));
+        if (!made) return 0;
+        destroy_texture(t);
+        e->surface.gpu_texture = t = made;
+        seam_upload_all(t, pixels);
+        return 1;
+    }
+    t->format = pixelformat_texture_format(&e->surface.format);
+    if (dirty && t->levels == 1 && dirty->x >= 0 && dirty->y >= 0 && dirty->w && dirty->h &&
+        (uint64_t)(uint32_t)dirty->x + dirty->w <= t->width && (uint64_t)(uint32_t)dirty->y + dirty->h <= t->height)
+        seam_upload_box(t, pixels, dirty);
+    else
+        seam_upload_all(t, pixels);
+    return 1;
+}
+
+int d3d11_seam_texture_alive(uint64_t id) { return seam_gpu(seam_texture(id)) != NULL; }
+
+void d3d11_seam_texture_destroy(uint64_t id) {
+    if (seam_texture(id)) seam_drop_texture((unsigned)(id & 0xFFFFFFFFu) - 1u);
+}
+
+void d3d11_seam_scissor(int enabled, int32_t x, int32_t y, uint32_t w, uint32_t h) {
+    D3D11_RECT r;
+    if (!S.t || !S.t->width) return;
+    r = seam_whole(S.t);
+    if (enabled) {
+        const int64_t right = (int64_t)x + w, bottom = (int64_t)y + h;
+        r.left = x > 0 ? x : 0;
+        r.top = y > 0 ? y : 0;
+        r.right = right < r.right ? (LONG)right : r.right;
+        r.bottom = bottom < r.bottom ? (LONG)bottom : r.bottom;
+        if (r.right < r.left) r.right = r.left;
+        if (r.bottom < r.top) r.bottom = r.top;
+    }
+    if (!memcmp(&r, &S.scissor, sizeof r)) return;
+    d3d11_be_state_will_change(&S.dev, D3DR_CHANGE_VIEWPORT, 0, 0);
+    S.scissor = r;
+}
+
+int d3d11_seam_draw(const jpt_render_state_t* st, int prim, const jpt_render_vertex_t* vertices, uint32_t count,
+                    const uint16_t* indices, uint32_t index_count) {
+    d3dr_target_t* t = S.t;
+    seam_texture_t* tex = NULL;
+    jpt_render_vertex_t* legacy;
+    float sx, sy;
+    HRESULT hr;
+    if (!S.frame_open || !t || !target_usable(t) || !st || !vertices || !count || count > 0x100000u) return 0;
+    if (st->has_texture && (tex = seam_texture(st->texture_id)) != NULL && !seam_gpu(tex)) tex = NULL;
+    if (st->has_texture && !tex) return 0;
+    if (S.rows_cap < (size_t)count * sizeof *legacy) {
+        uint32_t* grown = (uint32_t*)realloc(S.rows, (size_t)count * sizeof *legacy);
+        if (!grown) return 0;
+        S.rows = grown;
+        S.rows_cap = (size_t)count * sizeof *legacy;
+    }
+    legacy = (jpt_render_vertex_t*)(void*)S.rows;
+    sx = (float)t->legacy_w / (float)t->width;
+    sy = (float)t->legacy_h / (float)t->height;
+    for (uint32_t i = 0; i < count; i++) {
+        legacy[i] = vertices[i];
+        legacy[i].sx *= sx;
+        legacy[i].sy *= sy;
+    }
+    seam_apply_state(st);
+    if (!!st->sky_mode != !!R.fx.sky_drawing) {
+        if (st->sky_mode) d3d11_be_sky_begin(S.sky);
+        else d3d11_be_sky_end();
+    }
+    S.water = st->water_mode != 0 && R.fx.waves[S.wave_slot].surface == &S.waves[S.wave_slot];
+    S.lit = st->lit;
+    S.normal = st->lit && st->normal_id ? seam_gpu(seam_texture(st->normal_id)) : NULL;
+    S.dev.texture = tex ? &tex->surface : NULL;
+    hr = d3d11_be_draw(&S.dev, prim, D3DFVF_XYZRHW | D3DFVF_DIFFUSE | D3DFVF_SPECULAR | D3DFVF_TEX1, legacy, count,
+                       indices, indices ? index_count : 0);
+    S.dev.texture = NULL;
+    S.lit = NULL;
+    S.normal = NULL;
+    S.water = 0;
+    return SUCCEEDED(hr);
+}
+
+void d3d11_seam_clear(int color, uint32_t argb, int depth, float z) {
+    d3dr_target_t* t = S.t;
+    d3dt_rect_t r;
+    if (!S.frame_open || !t || !target_usable(t) || (!color && !depth)) return;
+    if (R.batch_dev == &S.dev) flush_for(FLUSH_CLEAR);
+    d3d11rt_resume();
+    r.left = S.scissor.left;
+    r.top = S.scissor.top;
+    r.right = S.scissor.right;
+    r.bottom = S.scissor.bottom;
+    if (d3dt_rect_empty(&r)) return;
+    clear_rect(t, &r, (color ? D3DCLEAR_TARGET : 0u) | (depth ? D3DCLEAR_ZBUFFER : 0u), argb, z);
+    R.clears++;
+}
+
+void d3d11_seam_select_waves(uint32_t slot) { S.wave_slot = slot < FX_WAVE_TEXTURES ? slot : 0u; }
+
+/* The slot's wave field, as wave_view fills one from a guest surface. */
+void d3d11_seam_water_params(const float* waves, uint32_t w, uint32_t h) {
+    const unsigned at = S.wave_slot;
+    D3D11_MAPPED_SUBRESOURCE m;
+    if (!waves || !w || !h || w > SEAM_MAX_SIDE || h > SEAM_MAX_SIDE || !seam_ready()) return;
+    if (R.nindices && R.batch_water == &S.waves[at]) flush_for(FLUSH_TEXTURE);
+    if (R.fx.waves[at].surface != &S.waves[at] || !R.fx.waves[at].tex || R.fx.waves[at].w != w || R.fx.waves[at].h != h) {
+        fx_release_wave((int)at);
+        R.fx.waves[at].tex = make_texture(w, h, DXGI_FORMAT_R32G32_FLOAT, 1, D3D11_USAGE_DYNAMIC, D3D11_BIND_SHADER_RESOURCE,
+                                          D3D11_CPU_ACCESS_WRITE, 1, 0);
+        if (!R.fx.waves[at].tex || FAILED(ID3D11Device_CreateShaderResourceView(R.dev, (ID3D11Resource*)R.fx.waves[at].tex,
+                                                                                 NULL, &R.fx.waves[at].srv))) {
+            fx_release_wave((int)at);
+            return;
+        }
+        R.fx.waves[at].w = w;
+        R.fx.waves[at].h = h;
+        R.fx.waves[at].surface = &S.waves[at];
+        S.waves[at].width = w;
+        S.waves[at].height = h;
+    }
+    if (FAILED(ID3D11DeviceContext_Map(RCTX, (ID3D11Resource*)R.fx.waves[at].tex, 0, D3D11_MAP_WRITE_DISCARD, 0, &m))) return;
+    for (uint32_t y = 0; y < h; y++)
+        memcpy((BYTE*)m.pData + (size_t)y * m.RowPitch, waves + (size_t)y * w * 2u, (size_t)w * 8u);
+    ID3D11DeviceContext_Unmap(RCTX, (ID3D11Resource*)R.fx.waves[at].tex, 0);
+}
+
+void d3d11_seam_sky_params(const float sky[5]) { memcpy(S.sky, sky, sizeof S.sky); }
+
+void d3d11_seam_ao_params(int level, int gameplay) { S.ao_gameplay = level != JPT_AO_OFF && gameplay; }
+
+static int seam_box(const d3dr_target_t* t, const jpt_render_rect_t* box, uint32_t legacy_w, uint32_t legacy_h, d3dt_rect_t* out) {
+    if (!S.frame_open || !t || !target_usable(t) || !box || t->legacy_w != legacy_w || t->legacy_h != legacy_h) return 0;
+    if (box->x < 0 || box->y < 0 || !box->w || !box->h || (uint64_t)(uint32_t)box->x + box->w > legacy_w ||
+        (uint64_t)(uint32_t)box->y + box->h > legacy_h)
+        return 0;
+    out->left = box->x;
+    out->top = box->y;
+    out->right = box->x + (long)box->w;
+    out->bottom = box->y + (long)box->h;
+    return 1;
+}
+
+int d3d11_seam_read_scene(const jpt_render_rect_t* box, uint32_t legacy_w, uint32_t legacy_h, uint16_t* out, size_t pitch_pixels) {
+    d3dr_target_t* t = S.t;
+    D3D11_MAPPED_SUBRESOURCE m;
+    d3dt_rect_t r;
+    int64_t start = ticks();
+    if (!out || !seam_box(t, box, legacy_w, legacy_h, &r) || pitch_pixels < box->w) return 0;
+    if (R.batch_dev == &S.dev) flush_for(FLUSH_CPU_ACCESS);
+    if (!map_target(t, 0, &r, &m, NULL)) return 0;
+    for (long y = r.top; y < r.bottom; y++)
+        memcpy(out + (size_t)(y - r.top) * pitch_pixels, (const BYTE*)m.pData + (size_t)y * m.RowPitch + (size_t)r.left * 2u,
+               (size_t)box->w * 2u);
+    ID3D11DeviceContext_Unmap(RCTX, (ID3D11Resource*)t->staging, 0);
+    note_readback(READBACK_OTHER, elapsed_ms(start), (size_t)box->w * box->h * 2u);
+    return 1;
+}
+
+int d3d11_seam_read_last(uint16_t* out, uint32_t w, uint32_t h, size_t pitch_pixels) {
+    dd_surface_t s;
+    if (!out || !w || !h || pitch_pixels < w || !seam_ready() || !R.last_valid || R.last_legacy_w != w || R.last_legacy_h != h)
+        return 0;
+    memset(&s, 0, sizeof s);
+    s.width = w;
+    s.height = h;
+    s.pitch = (LONG)(pitch_pixels * 2u);
+    s.bits = (BYTE*)out;
+    s.format = S.target.format;
+    readback_last_frame(&s);
+    return 1;
+}
+
+int d3d11_seam_overlay(const uint32_t* bgra, size_t pitch_pixels, const jpt_render_rect_t* box, uint32_t legacy_w,
+                       uint32_t legacy_h, int opaque) {
+    d3dr_target_t* t = S.t;
+    d3dt_rect_t r;
+    D3D11_BOX upload;
+    int64_t start = ticks();
+    if (!bgra || !seam_box(t, box, legacy_w, legacy_h, &r) || pitch_pixels < box->w) return 0;
+    if (R.batch_dev == &S.dev) flush_for(FLUSH_CPU_ACCESS);
+    upload.left = (UINT)r.left;
+    upload.top = (UINT)r.top;
+    upload.front = 0;
+    upload.right = (UINT)r.right;
+    upload.bottom = (UINT)r.bottom;
+    upload.back = 1;
+    d3d11rt_update_subresource((ID3D11Resource*)t->picture, 0, &upload, bgra, (UINT)(pitch_pixels * 4u), 0,
+                               D3D11RT_DATA_COMPOSITE);
+    draw_picture_box(t, &r, opaque);
+    R.overlays++;
+    if (opaque) R.perf.uploads++;
+    else R.perf.composites++;
+    perf_add(PERF_OVERLAY, start);
+    return 1;
+}
+
+unsigned d3d11_seam_generation(void) { return S.epoch; }
+
+/* The host ordered the polygon against its CPU polygons (linux_d3d_target.c); its vertices are the target's legacy pixels. */
+gpu_polygon_status_t d3d11_seam_texture_polygon_prepare(const gpu_texture_polygon_t* p) {
+    d3dr_target_t* t = S.t;
+    int64_t texels;
+    int upload;
+    s_poly.prepared = NULL;
+    if (!S.frame_open || !t || !target_usable(t)) return GPU_POLYGON_NO_TARGET;
+    if (p->count < 3 || p->count > POLY_MAX_VERTICES || p->origin_bytes || !poly_resources_ready() ||
+        (p->kind == GPU_POLYGON_BUMP && !poly_bump_resources_ready()))
+        return GPU_POLYGON_NO_RESOURCES;
+    if ((texels = tgpu_texture_cache_find(&s_poly.textures, p->texels, p->texel_bytes, R.frames_hw, &upload)) < 0)
+        return GPU_POLYGON_NO_RESOURCES;
+    if (R.nindices) flush_for(FLUSH_CPU_ACCESS);
+    if (poly_upload_inputs(p, texels, upload) != GPU_POLYGON_READY) return GPU_POLYGON_NO_RESOURCES;
+    s_poly.prepared = t;
+    return GPU_POLYGON_READY;
+}
+
+int d3d11_seam_texture_polygon(const gpu_texture_polygon_t* p) {
+    d3dr_target_t* t = S.t;
+    d3dt_rect_t drawn;
+    float ox, oy;
+    if (!S.frame_open || !t || t != s_poly.prepared || p->count < 3 || p->count > POLY_MAX_VERTICES || p->origin_bytes)
+        return 0;
+    s_poly.prepared = NULL;
+    if (R.nindices) flush_for(FLUSH_CPU_ACCESS);
+    drawn = poly_box(p, &S.target, &ox, &oy);
+    poly_draw(t, p, ox, oy, &drawn);
+    return 1;
+}
+
+static int seam_layer(ID3D11Texture2D** tex, ID3D11ShaderResourceView** srv, UINT* tw, UINT* th, DXGI_FORMAT format,
+                      const void* pixels, UINT w, UINT h, UINT pitch) {
+    if (!*tex || *tw != w || *th != h) {
+        SAFE_RELEASE(*srv);
+        SAFE_RELEASE(*tex);
+        *tw = *th = 0;
+        *tex = make_texture(w, h, format, 1, D3D11_USAGE_DEFAULT, D3D11_BIND_SHADER_RESOURCE, 0, 1, 0);
+        if (!*tex || FAILED(ID3D11Device_CreateShaderResourceView(R.dev, (ID3D11Resource*)*tex, NULL, srv))) {
+            SAFE_RELEASE(*tex);
+            return 0;
+        }
+        *tw = w;
+        *th = h;
+    }
+    d3d11rt_update_subresource((ID3D11Resource*)*tex, 0, NULL, pixels, pitch, 0, D3D11RT_DATA_OTHER);
+    return 1;
+}
+
+static int seam_frame_target(UINT w, UINT h) {
+    if (S.frame && S.frame_w == w && S.frame_h == h) return 1;
+    SAFE_RELEASE(S.frame_srv);
+    SAFE_RELEASE(S.frame_rtv);
+    SAFE_RELEASE(S.frame);
+    S.frame_w = S.frame_h = 0;
+    S.frame = make_texture(w, h, DXGI_FORMAT_B8G8R8A8_UNORM, 1, D3D11_USAGE_DEFAULT,
+                           D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE, 0, 1, 0);
+    if (!S.frame || FAILED(ID3D11Device_CreateRenderTargetView(R.dev, (ID3D11Resource*)S.frame, NULL, &S.frame_rtv)) ||
+        FAILED(ID3D11Device_CreateShaderResourceView(R.dev, (ID3D11Resource*)S.frame, NULL, &S.frame_srv))) {
+        SAFE_RELEASE(S.frame_rtv);
+        SAFE_RELEASE(S.frame);
+        return 0;
+    }
+    S.frame_w = w;
+    S.frame_h = h;
+    return 1;
+}
+
+static int seam_view_ok(const d3d11_seam_present_t* p) {
+    return p && p->window && p->width && p->height && p->view[2] > p->view[0] && p->view[3] > p->view[1];
+}
+
+void d3d11_seam_set_gamma(const uint16_t* ramp) { memcpy(&S.gamma, ramp, sizeof S.gamma); }
+
+/* The picture and the host's overlays go into the picture's view of the window; the bars stay black. */
+static int seam_present_window(const d3d11_seam_present_t* p, ID3D11ShaderResourceView* picture, UINT w, UINT h, int shader) {
+    const float rect[4] = { p->view[0] * 2.0f - 1.0f, 1.0f - p->view[1] * 2.0f, p->view[2] * 2.0f - 1.0f,
+                            1.0f - p->view[3] * 2.0f };
+    const float view_w = (p->view[2] - p->view[0]) * (float)p->width, view_h = (p->view[3] - p->view[1]) * (float)p->height;
+    const int exact = (UINT)(view_w + 0.5f) == w && (UINT)(view_h + 0.5f) == h;
+    ID3D11RenderTargetView* rtv = present_target(p->window, p->width, p->height);
+    if (!rtv) {
+        frame_gpu_end();
+        return 0;
+    }
+    ID3D11DeviceContext_OMSetRenderTargets(RCTX, 1, &rtv, NULL);
+    R.bound.valid = 0;
+    if (p->view[0] > 0.0f || p->view[1] > 0.0f || p->view[2] < 1.0f || p->view[3] < 1.0f) {
+        /* Flip-model buffers keep no earlier frame: the bars are drawn every time. */
+        static const float black[4] = { 0.0f, 0.0f, 0.0f, 1.0f };
+        ID3D11DeviceContext_ClearRenderTargetView(RCTX, rtv, black);
+    }
+    set_pass(rect, k_full_uv, NULL, 0.0f);
+    draw_pass(R.ps[shader], picture, exact ? R.point_clamp : R.linear_clamp, R.blend_none, NULL, p->width,
+              p->height, NULL);
+    if (p->overlay && p->overlay_w > 0 && p->overlay_h > 0 &&
+        seam_layer(&S.overlay, &S.overlay_srv, &S.overlay_w, &S.overlay_h, DXGI_FORMAT_R8G8B8A8_UNORM, p->overlay,
+                   (UINT)p->overlay_w, (UINT)p->overlay_h, (UINT)p->overlay_w * 4u)) {
+        const int native = (UINT)p->overlay_w == (UINT)(view_w + 0.5f) && (UINT)p->overlay_h == (UINT)(view_h + 0.5f);
+        set_pass(rect, k_full_uv, NULL, 0.0f);
+        draw_pass(R.ps[D3D11_SHADER_PS_COPY], S.overlay_srv, native ? R.point_clamp : R.linear_clamp, R.blend_premultiplied,
+                  NULL, p->width, p->height, NULL);
+    }
+    unbind_views();
+    ID3D11DeviceContext_OMSetRenderTargets(RCTX, 0, NULL, NULL);
+    R.bound.valid = 0;
+    frame_gpu_end();
+    return present_submit(p->vsync, 0);
+}
+
+int d3d11_seam_present_scene(const d3d11_seam_present_t* p) {
+    d3dr_target_t* t = S.t;
+    ID3D11ShaderResourceView* picture;
+    unsigned long selfmod_now;
+    int presented = 0;
+    if (!seam_view_ok(p) || !S.frame_open || !t || !target_usable(t) || !window_host_frames_allowed()) return 0;
+    if (R.batch_dev == &S.dev) flush_for(FLUSH_FRAME);
+    if (R.fx.sky_drawing) d3d11_be_sky_end();
+    picture = compose_water(t);
+    keep_last_frame(t, picture == t->water_output_srv ? t->water_output : t->single);
+    R.ao.frame = ao_frame_for(t) ? t : NULL;
+    d3d11rt_resume();
+    if (seam_frame_target(t->width, t->height)) {
+        update_gamma(&S.gamma);
+        ID3D11DeviceContext_OMSetRenderTargets(RCTX, 1, &S.frame_rtv, NULL);
+        R.bound.valid = 0;
+        set_pass(k_full_rect, k_full_uv, NULL, 0.0f);
+        draw_pass(R.ps[D3D11_SHADER_PS_PRESENT], picture, R.point_clamp, R.blend_none, NULL, t->width, t->height, NULL);
+        if (R.ao.frame) apply_ambient_occlusion(R.ao.frame, S.frame_rtv, picture);
+        if (jpt_geometry_enabled() && S.ao_gameplay) {
+            const jpt_geometry_packet_t* geometry = jpt_geometry_consume(jpt_session_world_generation(), R.generation);
+            if (draw_geometry(S.frame_rtv, t->width, t->height, geometry) == 2 && jpt_geometry_uploaded())
+                host_log("geometry", "D3D11 uploaded mesh %08X, world %u (cached across frames)", geometry->mesh, geometry->world);
+        }
+        unbind_views();
+        presented = seam_present_window(p, S.frame_srv, t->width, t->height, D3D11_SHADER_PS_COPY);
+    } else {
+        frame_gpu_end();
+    }
+    R.ao.frame = NULL;
+    R.ao.marking = R.ao.level != JPT_AO_OFF && assao_ready();
+    t->frame_started = 0;
+    t->ao_scene = 0;
+    t->water_active = 0;
+    S.frame_open = 0;
+    selfmod_now = selfmod_entries();
+    R.selfmod_hw += selfmod_now - R.selfmod_mark;
+    R.selfmod_mark = selfmod_now;
+    if (!presented) return 0;
+    R.frames_hw++;
+    if (!R.first_frame_logged) {
+        R.first_frame_logged = 1;
+        host_log("renderer", "first hardware frame presented: %llu draw calls, %llu triangles, %llu textures bound so far",
+                 R.draw_calls, R.triangles, R.textures_bound);
+    } else if (host_perf_logging() && now_seconds() - R.last_summary >= SUMMARY_INTERVAL) {
+        R.last_summary = now_seconds();
+        log_metric_lines("summary:");
+        log_state_classes();
+    }
+    return 1;
+}
+
+int d3d11_seam_present_picture(const d3d11_seam_present_t* p, const void* pixels, int w, int h, int pitch, int rgb565) {
+    const size_t texels = (size_t)w * (size_t)h;
+    const BYTE* in = (const BYTE*)pixels;
+    uint32_t* rows;
+    if (!seam_view_ok(p) || !pixels || w <= 0 || h <= 0 || (UINT)w > SEAM_MAX_SIDE || (UINT)h > SEAM_MAX_SIDE ||
+        pitch < w * (rgb565 ? 2 : 4) || !window_host_frames_allowed() || !seam_ready())
+        return 0;
+    seam_close_frame();
+    if (S.rows_cap < texels * 4u) {
+        uint32_t* grown = (uint32_t*)realloc(S.rows, texels * 4u);
+        if (!grown) return 0;
+        S.rows = grown;
+        S.rows_cap = texels * 4u;
+    }
+    rows = S.rows;
+    for (int y = 0; y < h; y++, in += pitch) {
+        uint32_t* out = rows + (size_t)y * (size_t)w;
+        if (rgb565) {
+            const uint16_t* row = (const uint16_t*)(const void*)in;
+            for (int x = 0; x < w; x++) out[x] = R.rgb565_table[row[x]];
+        } else {
+            const uint32_t* row = (const uint32_t*)(const void*)in;
+            for (int x = 0; x < w; x++) out[x] = row[x] | 0xFF000000u;
+        }
+    }
+    d3d11rt_resume();
+    if (!seam_layer(&S.picture, &S.picture_srv, &S.picture_w, &S.picture_h, DXGI_FORMAT_B8G8R8A8_UNORM, rows, (UINT)w, (UINT)h,
+                    (UINT)w * 4u))
+        return 0;
+    frame_gpu_begin();
+    update_gamma(&S.gamma);
+    if (!seam_present_window(p, S.picture_srv, (UINT)w, (UINT)h, D3D11_SHADER_PS_PRESENT)) return 0;
+    R.frames_dib++;
+    return 1;
+}
+
+/* video_hd.c's passes (video_gpu.c) straight into the window's back buffer, as the x86 host draws them on its video surface. */
+int d3d11_seam_present_video(const d3d11_seam_present_t* p, const video_gpu_frame_t* f, const vl_layout_t* layout,
+                             const d3d11_seam_subtitle_t* subtitle) {
+    ID3D11RenderTargetView* rtv;
+    video_gpu_frame_t frame;
+    int drawn = 1;
+    if (!p || !p->window || !p->width || !p->height || (f && !layout) || !window_host_frames_allowed() || !seam_ready()) return 0;
+    seam_close_frame();
+    d3d11rt_resume();
+    if (S.video && S.video_ctx != RCTX) {
+        video_gpu_destroy(S.video);
+        S.video = NULL;
+    }
+    if (!S.video) {
+        if (!video_gpu_create(R.dev, RCTX, &S.video)) {
+            host_log("d3d11", "HD video passes: %s", video_gpu_error());
+            return 0;
+        }
+        S.video_ctx = RCTX;
+    }
+    frame_gpu_begin();
+    rtv = present_target(p->window, p->width, p->height);
+    if (!rtv) {
+        frame_gpu_end();
+        return 0;
+    }
+    if (f) {
+        frame = *f;
+        frame.gamma = (const uint16_t*)&S.gamma;
+        drawn = video_gpu_draw(S.video, &frame, layout, (int)p->width, (int)p->height, rtv);
+    } else {
+        video_gpu_draw_black(S.video, rtv);
+    }
+    if (drawn && subtitle && subtitle->pixels) {
+        video_subtitle_image_t image;
+        image.pixels = subtitle->pixels;
+        image.x = subtitle->x, image.y = subtitle->y, image.w = subtitle->w, image.h = subtitle->h;
+        image.generation = subtitle->generation;
+        d3dr_draw_video_subtitle(rtv, (int)p->width, (int)p->height, &image);
+    }
+    unbind_views();
+    ID3D11DeviceContext_OMSetRenderTargets(RCTX, 0, NULL, NULL);
+    R.bound.valid = 0;
+    frame_gpu_end();
+    if (!drawn) {
+        host_log("d3d11", "HD video frame: %s", video_gpu_error());
+        return 0;
+    }
+    if (!present_submit(p->vsync, 0)) return 0;
+    R.frames_dib++;
+    return 1;
+}
+#endif

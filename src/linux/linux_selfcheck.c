@@ -22,7 +22,7 @@
 #include "host_policy.h"
 #include "jpt_config.h"
 #include "jpt_prompt_text.h"
-#include "linux_card.h"
+#include "tutorial_prompts_platform.h"
 #include "linux_features.h"
 #include "linux_gamepad.h"
 #include "linux_lift.h"
@@ -123,6 +123,7 @@ typedef struct {
 
 static void install_counts(const jpt_config_t* config, unsigned* installed, unsigned* required_refused) {
     lx_lift_register_overrides(JPT_LIFT_116);
+    lx_features_lift_calls(jpt_gsub_by_lift);
     if (!lx_features_start(config, "", "en-116", NULL, NULL)) {
         *installed = 0;
         *required_refused = 1;
@@ -219,14 +220,17 @@ static int probe_frontend(void) {
 }
 
 static void probe_card_and_text(void) {
-    static uint32_t frame[320 * 240];
     const jpt_card_t* card = jpt_prompt_card(0);
-    int drawn;
-    lx_card_reset();
-    lx_card_show();
-    drawn = lx_card_draw(frame, 320, 320, 240, 0, 0, 320, 240);
-    lx_card_reset();
-    cap("controls_card", card && card->count > 0 && drawn, "%d rows, drawn by the host's overlay stage", card ? card->count : 0);
+    tp_surface_t surface = { 0 };
+    pad_glyph_t glyph;
+    int drawn = 0;
+    if (pad_glyph_key(0, "F2", &glyph) && tp_surface_create(&surface, 64, 32)) {
+        tp_surface_label(&surface, &glyph, 32);
+        for (int i = 0; i < 64 * 32; i++) drawn += surface.pixels[i] != 0;
+        tp_surface_release(&surface);
+    }
+    cap("controls_card", card && card->count > 0 && drawn, "%d rows, drawn in the game's text overlay with key glyphs",
+        card ? card->count : 0);
     lx_text_set_codepage(1251);
     {
         const float scale = lx_text_scale(-16);

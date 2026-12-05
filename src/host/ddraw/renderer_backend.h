@@ -2,7 +2,11 @@
 #define TRESPASSER_RENDERER_BACKEND_H
 
 #include "d3d_legacy.h"
+#ifdef JPT_HOST64
+#include "render_host.h"
+#else
 #include "host.h"
+#endif
 #include "jpt_renderer.h"
 #include "vk_renderer.h"
 

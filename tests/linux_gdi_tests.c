@@ -7,6 +7,7 @@
 #include "linux_text.h"
 #include "linux_user32.h"
 #include "linux_win32_harness.h"
+#include "text_layer.h"
 
 #define SRCCOPY 0x00CC0020u
 #define W 640
@@ -434,6 +435,98 @@ static void test_loc_text(void) {
     free_canvas(c);
 }
 
+static int s_game_text;
+static int game_text(void) { return s_game_text; }
+
+/* The game's gameplay text is kept apart as well (text_layer.h), so the HUD drawn at the window's size can sit under it: only the
+ * pixels the text wrote, the picture under the rest of its box untouched. The game's font is aliased (gt_host_make_aliased). */
+static void test_text_layer(void) {
+    const uint32_t font = G32(CreateFontA, 14, 0xFFFFFFF0u, 0u, 0u, 0u, 400u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, put_string(g_scratch + 0x1E000, "Arial"));
+    const uint32_t aliased = lx_gdi_font_aliased(font);
+    canvas_t c = make_canvas(g_scratch + 0x18000);
+    uint16_t* bits = (uint16_t*)gm_ptr_checked(c.bits, CW * CH * 2, 1);
+    static uint32_t rgba[CW * CH];
+    static uint32_t expand_table[65536];
+    tl_view_t v;
+    int red = 0, grey = 0, marker = 0, kept = 0, outside = 0;
+    for (int i = 0; i < CW * CH; i++) bits[i] = GREY16;
+    for (uint32_t p = 0; p < 65536u; p++) expand_table[p] = p;
+    tl_frame_end();
+    G32(SelectObject, 2, c.dc, aliased);
+    G32(SetBkMode, 2, c.dc, 1u);
+    G32(SetTextColor, 2, c.dc, 0x0000FFu);
+    lx_gdi_set_text_layer(game_text);
+    G32(TextOutA, 5, c.dc, 20u, 20u, put_string(g_scratch + 0x1E200, "Hi"), 2u);
+    CHECK(!tl_current(&v), "text drawn while the game is not drawing its gameplay text stays out of the layer");
+    for (int i = 0; i < CW * CH; i++) bits[i] = GREY16;
+    s_game_text = 1;
+    CHECK(G32(TextOutA, 5, c.dc, 20u, 20u, put_string(g_scratch + 0x1E200, "Hi"), 2u) == 1, "the game's TextOutA");
+    s_game_text = 0;
+    for (int i = 0; i < CW * CH; i++) {
+        red += bits[i] == RED16;
+        grey += bits[i] == GREY16;
+        marker += bits[i] == TL_MARKER;
+    }
+    CHECK(red > 10 && marker == 0 && red + grey == CW * CH,
+          "the surface holds the text over the picture it had, no capture marker left (%d red, %d grey, %d marker)", red, grey, marker);
+    CHECK(tl_current(&v) && v.w == CW && v.h == CH && v.dirty.left >= 0 && v.dirty.right <= CW && v.dirty.left < 20 + 2 &&
+              v.dirty.top < 22 && v.dirty.bottom > 20,
+          "the layer is the surface's size and its dirty box holds the text (%ld,%ld..%ld,%ld)", v.dirty.left, v.dirty.top,
+          v.dirty.right, v.dirty.bottom);
+    if (tl_current(&v)) {
+        const size_t w = (size_t)(v.dirty.right - v.dirty.left);
+        tl_expand(&v.dirty, expand_table, rgba, w);
+        for (long y = v.dirty.top; y < v.dirty.bottom; y++)
+            for (long x = v.dirty.left; x < v.dirty.right; x++) {
+                const uint32_t p = rgba[(size_t)(y - v.dirty.top) * w + (size_t)(x - v.dirty.left)];
+                const uint16_t s = bits[y * CW + x];
+                if (p >> 24) kept += (p & 0xFFFFu) == s && s == RED16;
+                else outside += s != GREY16;
+            }
+    }
+    CHECK(kept == red && outside == 0, "the layer holds exactly the text's pixels and nothing of the picture (%d of %d, %d wrong)", kept,
+          red, outside);
+    tl_frame_end();
+    CHECK(!tl_current(&v), "the next frame starts with no text");
+    lx_gdi_set_text_layer(NULL);
+    free_canvas(c);
+    G32(DeleteObject, 1, aliased);
+    G32(DeleteObject, 1, font);
+}
+
+/* The gameplay text font (0x0050E750) as lift116 builds it: GetDC(NULL), SelectObject, one GetTextExtentPointA per character
+ * 0x20..0xFE into the same stack SIZE, ReleaseDC(NULL). A context that failed left every width at whatever the SIZE held, and
+ * the word wrap (0x0050E8C0) then started a line per character until its 28-line table overran the caller's frame. */
+static void test_screen_dc_measures_the_text_font(void) {
+    const uint32_t stale = 0x012FF9E8u, size = g_scratch + 0x1E300, ch = g_scratch + 0x1E310;
+    uint32_t font = G32(CreateFontA, 14, 15u, 0u, 0u, 0u, 400u, 0u, 0u, 0u, 0u, 0u, 2u, 0u, 0u, put_string(g_scratch + 0x1E320, "Arial"));
+    uint32_t dc = U32(GetDC, 1, 0u), old, widest = 0, narrowest = 0xFFFFFFFFu, tallest = 0;
+    int unmeasured = 0;
+    CHECK(dc != 0 && dc < 0x01000000u, "GetDC(NULL) returns the screen's context (0x%08X)", dc);
+    old = G32(SelectObject, 2, dc, font);
+    CHECK(old != 0, "the font is selected into the screen's context");
+    for (uint32_t c = 0x20; c < 0xFF; c++) {
+        uint32_t stale_size[2] = { stale, stale };
+        gp_copy_out(size, stale_size, sizeof stale_size);
+        gp_copy_out(ch, &c, 1);
+        if (!G32(GetTextExtentPointA, 4, dc, ch, 1u, size) || rd(size) == stale) {
+            unmeasured++;
+            continue;
+        }
+        if (rd(size) > widest) widest = rd(size);
+        if (rd(size) < narrowest) narrowest = rd(size);
+        if (rd(size + 4) > tallest) tallest = rd(size + 4);
+    }
+    CHECK(!unmeasured, "every character 0x20..0xFE is measured (%d left stale)", unmeasured);
+    CHECK(narrowest > 0 && widest < 64 && tallest > 0 && tallest < 64,
+          "the advances are a 15 px font's (%u..%u px wide, %u px tall), far below an 800 px line", narrowest, widest, tallest);
+    CHECK(G32(TextOutA, 5, dc, 0u, 0u, put_string(g_scratch + 0x1E340, "x"), 1u) == 0, "the screen's context does not draw");
+    G32(SelectObject, 2, dc, old);
+    CHECK(U32(ReleaseDC, 2, 0u, dc) == 1, "ReleaseDC(NULL) releases it");
+    CHECK(U32(ReleaseDC, 2, 0u, dc) == 0, "a released screen context is stale");
+    G32(DeleteObject, 1, font);
+}
+
 int main(void) {
     if (!harness_start()) return 2;
     make_window();
@@ -443,7 +536,9 @@ int main(void) {
     test_paint();
     test_text();
     test_text_codepages();
+    test_screen_dc_measures_the_text_font();
     test_loc_text();
+    test_text_layer();
     test_lines();
     harness_stop();
     printf("linux_gdi_tests: %d checks, %d failures\n", g_checks, g_failures);

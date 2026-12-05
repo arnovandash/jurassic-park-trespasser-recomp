@@ -17,11 +17,13 @@ void perf_section_end(perf_section_t section, int64_t begin) {
     InterlockedIncrement64(&s_calls[section]);
 }
 
-double perf_section_total_ms(perf_section_t section) {
-    LARGE_INTEGER f;
-    QueryPerformanceFrequency(&f);
-    return (double)s_ticks[section] * 1000.0 / (double)f.QuadPart;
+double perf_section_ms(int64_t begin, int64_t end) {
+    static LARGE_INTEGER f;
+    if (!f.QuadPart) QueryPerformanceFrequency(&f);
+    return (double)(end - begin) * 1000.0 / (double)f.QuadPart;
 }
+
+double perf_section_total_ms(perf_section_t section) { return perf_section_ms(0, s_ticks[section]); }
 #else
 #include <time.h>
 
@@ -39,7 +41,9 @@ void perf_section_end(perf_section_t section, int64_t begin) {
     __atomic_fetch_add(&s_calls[section], 1, __ATOMIC_RELAXED);
 }
 
-double perf_section_total_ms(perf_section_t section) { return (double)s_ticks[section] / 1e6; }
+double perf_section_ms(int64_t begin, int64_t end) { return (double)(end - begin) / 1e6; }
+
+double perf_section_total_ms(perf_section_t section) { return perf_section_ms(0, s_ticks[section]); }
 #endif
 
 void perf_section_commit(perf_section_t section, int64_t begin, int64_t end) {

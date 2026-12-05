@@ -11,6 +11,7 @@
 #include "linux_text.h"
 #include "linux_user32.h"
 #include "linux_window.h"
+#include "text_layer.h"
 #include "text_scale.h"
 
 #define MAX_OBJECTS 512
@@ -52,7 +53,7 @@ typedef struct {
 
 typedef struct {
     float scale;
-    int bold;
+    int bold, aliased;
 } font_t;
 
 typedef struct {
@@ -257,6 +258,20 @@ uint32_t lx_gdi_window_dc(uint32_t hwnd, int client_w, int client_h) {
     return t;
 }
 
+int lx_gdi_font_char_width(uint32_t font, unsigned char c) {
+    const object_t* o = object_of(font, K_FONT);
+    char ch = (char)c;
+    return o ? lx_text_width(o->u.font.scale, &ch, 1, o->u.font.bold) : 0;
+}
+
+uint32_t lx_gdi_screen_dc(void) {
+    uint32_t t;
+    object_t* o = alloc_object(K_DC, &t);
+    if (!o) return 0;
+    init_dc(&o->u.dc);
+    return t;
+}
+
 int lx_gdi_release_dc(uint32_t hdc) {
     object_t* o = object_of(hdc, K_DC);
     if (!o) return 0;
@@ -440,25 +455,64 @@ static uint64_t g_CreatePen(const uint32_t* a, void* u) {
     return t;
 }
 
-static uint64_t make_font(int height, int weight) {
+#define NONANTIALIASED_QUALITY_ 3u
+
+static uint64_t make_font(int height, int weight, uint32_t quality) {
     uint32_t t;
     object_t* o = alloc_object(K_FONT, &t);
     if (!o) return 0;
     o->u.font.scale = lx_text_scale(height);
     o->u.font.bold = weight >= 600;
+    o->u.font.aliased = quality == NONANTIALIASED_QUALITY_;
     return t;
+}
+
+uint32_t lx_gdi_font_aliased(uint32_t font) {
+    const object_t* o = object_of(font, K_FONT);
+    uint32_t t;
+    object_t* copy;
+    if (!o) return 0;
+    const font_t f = o->u.font;
+    copy = alloc_object(K_FONT, &t);
+    if (!copy) return 0;
+    copy->u.font = f;
+    copy->u.font.aliased = 1;
+    return t;
+}
+
+uint32_t lx_gdi_font_resized(uint32_t font, int height) {
+    const object_t* o = object_of(font, K_FONT);
+    const int bold = o ? o->u.font.bold : 1;
+    uint32_t t;
+    object_t* copy = alloc_object(K_FONT, &t);
+    if (!copy) return 0;
+    copy->u.font.scale = lx_text_scale(height);
+    copy->u.font.bold = bold;
+    copy->u.font.aliased = 1;
+    return t;
+}
+
+int lx_gdi_font_extent(uint32_t font, unsigned char c, int* width, int* height) {
+    const object_t* o = object_of(font, K_FONT);
+    lx_text_metrics_t m;
+    char ch = (char)c;
+    if (!o) return 0;
+    lx_text_metrics(o->u.font.scale, &m);
+    *width = lx_text_width(o->u.font.scale, &ch, 1, o->u.font.bold);
+    *height = m.height;
+    return 1;
 }
 
 static uint64_t g_CreateFontA(const uint32_t* a, void* u) {
     (void)u;
-    return make_font((int32_t)a[0], (int32_t)a[4]);
+    return make_font((int32_t)a[0], (int32_t)a[4], a[11] & 0xFFu);
 }
 
 static uint64_t g_CreateFontIndirectA(const uint32_t* a, void* u) {
-    uint32_t lf[6];
+    uint32_t lf[7];
     (void)u;
     if (!gp_copy_in(lf, a[0], sizeof lf)) return 0;
-    return make_font((int32_t)lf[0], (int32_t)lf[4]);
+    return make_font((int32_t)lf[0], (int32_t)lf[4], (lf[6] >> 16) & 0xFFu);
 }
 
 static uint64_t g_CreateRectRgn(const uint32_t* a, void* u) {
@@ -691,6 +745,7 @@ typedef struct {
     surf_t s;
     uint32_t fg;
     int clip[4];
+    int aliased;
 } text_ctx_t;
 
 static void text_pixel(void* c, int x, int y, int coverage) {
@@ -698,6 +753,8 @@ static void text_pixel(void* c, int x, int y, int coverage) {
     uint8_t* p;
     uint32_t bg, out = 0;
     if (x < t->clip[0] || x >= t->clip[2] || y < t->clip[1] || y >= t->clip[3]) return;
+    if (t->aliased) coverage = coverage >= 128 ? 255 : 0;
+    if (coverage <= 0) return;
     p = t->s.base + (ptrdiff_t)y * t->s.pitch + (ptrdiff_t)x * bytes_per_pixel(t->s.fmt);
     bg = to_xrgb(&t->s, p);
     for (int shift = 0; shift < 24; shift += 8) {
@@ -723,6 +780,7 @@ static void draw_run(const dc_t* dc, text_ctx_t* t, int x, int y, const char* s,
     const font_t* f = dc_font(dc);
     lx_text_metrics_t m;
     int pen = x;
+    t->aliased = f->aliased;
     lx_text_metrics(scale, &m);
     if (dc->bk_mode == 2) fill_surface(&t->s, x, y, x + lx_text_width(scale, s, n, f->bold), y + m.height, colorref_to_xrgb(dc->bk_color));
     for (int i = 0; i < n; i++) {
@@ -746,23 +804,11 @@ static void loc_text_run(dc_t* dc, text_ctx_t* t, int x, int y, const char* s, i
     dc->bk_mode = bk_mode;
 }
 
-static uint64_t g_TextOutA(const uint32_t* a, void* u) {
-    dc_t* dc = dc_of(a[0]);
-    text_ctx_t t;
+static void text_out(dc_t* dc, text_ctx_t* t, int x, int y, const char* s, int n) {
+    const font_t* f = dc_font(dc);
+    const float scale = f->scale;
     lx_text_metrics_t m;
-    const font_t* f;
-    const char* s = text_arg(a[3], (int32_t)a[4]);
-    int x = (int32_t)a[1], y = (int32_t)a[2], n = (int32_t)a[4], w;
-    float scale;
-    (void)u;
-    if (!dc || !s || !dc_surface(dc, &t.s)) return 0;
-    f = dc_font(dc);
-    scale = f->scale;
-    if (s_text_boost && s_text_boost()) {
-        loc_text_run(dc, &t, x, y, s, n);
-        window_drawn(dc);
-        return 1;
-    }
+    int w;
     lx_text_metrics(scale, &m);
     w = lx_text_width(scale, s, n, f->bold);
     if (dc->align & 1) x = dc->pos_x, y = dc->pos_y;
@@ -770,12 +816,125 @@ static uint64_t g_TextOutA(const uint32_t* a, void* u) {
     else if (dc->align & 2) x -= w;
     if ((dc->align & 24) == 24) y -= m.ascent;
     else if (dc->align & 8) y -= m.height;
-    t.fg = colorref_to_xrgb(dc->text_color);
-    text_clip(&t.s, NULL, t.clip);
-    draw_run(dc, &t, x - dc->org_x, y - dc->org_y, s, n, scale);
+    t->fg = colorref_to_xrgb(dc->text_color);
+    text_clip(&t->s, NULL, t->clip);
+    draw_run(dc, t, x - dc->org_x, y - dc->org_y, s, n, scale);
     if (dc->align & 1) dc->pos_x = x + w;
+}
+
+static int (*s_text_hook)(uint32_t hdc, int x, int y, uint32_t text, int count);
+
+void lx_gdi_set_text_hook(int (*hook)(uint32_t hdc, int x, int y, uint32_t text, int count)) { s_text_hook = hook; }
+
+/* The game's gameplay text goes to the text layer too (text_layer.h), so the HUD drawn over the picture can sit under it. */
+static int (*s_text_layer)(void);
+static const uint8_t* s_claimed;
+static dc_t* s_capturing;
+
+void lx_gdi_set_text_layer(int (*drawing)(void)) { s_text_layer = drawing; }
+
+static void claim_box(dc_t* dc, int x0, int y0, int x1, int y1) {
+    surf_t s;
+    tl_rect_t box;
+    if (!dc_surface(dc, &s) || s.fmt != F565 || s.pitch <= 0) return;
+    box.left = (x0 < x1 ? x0 : x1) - dc->org_x;
+    box.right = (x0 < x1 ? x1 : x0) - dc->org_x;
+    box.top = (y0 < y1 ? y0 : y1) - dc->org_y;
+    box.bottom = (y0 < y1 ? y1 : y0) - dc->org_y;
+    if (tl_claim(s.base, s.pitch, (unsigned)s.w, (unsigned)s.h, &box)) s_claimed = s.base;
+}
+
+void lx_gdi_text_box(uint32_t hdc, int x0, int y0, int x1, int y1) {
+    dc_t* dc = dc_of(hdc);
+    if (dc && dc == s_capturing) claim_box(dc, x0, y0, x1, y1);
+}
+
+/* What TextOutA can change: the string's extent widened by a glyph either side, as the Windows host claims it. */
+static void claim_text(dc_t* dc, int x, int y, const char* s, int n) {
+    const font_t* f = dc_font(dc);
+    lx_text_metrics_t m;
+    int w;
+    if (dc->align & 31) return;
+    lx_text_metrics(f->scale, &m);
+    w = lx_text_width(f->scale, s, n, f->bold);
+    claim_box(dc, x - m.height, y - 2, x + w + m.height, y + m.height + 2);
+}
+
+static void settle_text(void) {
+    if (s_claimed) tl_settle(s_claimed);
+    s_claimed = NULL;
+    s_capturing = NULL;
+}
+
+static uint64_t g_TextOutA(const uint32_t* a, void* u) {
+    dc_t* dc = dc_of(a[0]);
+    text_ctx_t t;
+    const char* s = text_arg(a[3], (int32_t)a[4]);
+    int x = (int32_t)a[1], y = (int32_t)a[2], n = (int32_t)a[4];
+    (void)u;
+    if (!dc || !s || !dc_surface(dc, &t.s)) return 0;
+    if (s_text_boost && s_text_boost()) {
+        loc_text_run(dc, &t, x, y, s, n);
+    } else {
+        if (n > 0 && s_text_layer && s_text_layer()) s_capturing = dc;
+        if (s_text_hook && n > 0 && s_text_hook(a[0], x, y, a[3], n)) {
+            settle_text();
+            return 1;
+        }
+        if (s_capturing) claim_text(dc, x, y, s, n);
+        text_out(dc, &t, x, y, s, n);
+        settle_text();
+    }
     window_drawn(dc);
     return 1;
+}
+
+int lx_gdi_text_out(uint32_t hdc, int x, int y, const char* s, int count) {
+    dc_t* dc = dc_of(hdc);
+    text_ctx_t t;
+    if (!dc || !s || count < 0 || !dc_surface(dc, &t.s)) return 0;
+    text_out(dc, &t, x, y, s, count);
+    window_drawn(dc);
+    return 1;
+}
+
+int lx_gdi_blit_keyed(uint32_t hdc, int x, int y, const uint32_t* pixels, int width, int height, uint32_t key) {
+    dc_t* dc = dc_of(hdc);
+    surf_t s;
+    if (!dc || !pixels || width <= 0 || height <= 0 || !dc_surface(dc, &s)) return 0;
+    x -= dc->org_x, y -= dc->org_y;
+    for (int row = y < 0 ? -y : 0; row < height && y + row < s.h; row++)
+        for (int column = x < 0 ? -x : 0; column < width && x + column < s.w; column++) {
+            const uint32_t pixel = pixels[(size_t)row * (size_t)width + (size_t)column];
+            if (pixel != key)
+                from_xrgb(&s, s.base + (ptrdiff_t)(y + row) * s.pitch + (ptrdiff_t)(x + column) * bytes_per_pixel(s.fmt), pixel);
+        }
+    window_drawn(dc);
+    return 1;
+}
+
+uint32_t lx_gdi_select_font(uint32_t hdc, uint32_t font) {
+    dc_t* dc = dc_of(hdc);
+    uint32_t old;
+    if (!dc || !object_of(font, K_FONT)) return 0;
+    old = dc->font;
+    dc->font = font;
+    return old;
+}
+
+uint32_t lx_gdi_text_color(uint32_t hdc) {
+    const dc_t* dc = dc_of(hdc);
+    return dc ? dc->text_color : 0;
+}
+
+void lx_gdi_set_text_color(uint32_t hdc, uint32_t colorref) {
+    dc_t* dc = dc_of(hdc);
+    if (dc) dc->text_color = colorref;
+}
+
+int lx_gdi_text_width(uint32_t font, const char* s, int count) {
+    const object_t* o = object_of(font, K_FONT);
+    return o && s && count >= 0 ? lx_text_width(o->u.font.scale, s, count, o->u.font.bold) : -1;
 }
 
 enum {

@@ -37,7 +37,7 @@ constexpr size_t kLevelLogBytes = 2 * 1024 * 1024;
 
 constexpr std::string_view kGameStartMarks[] = {"[launcher] closed, starting the game",
                                                 "[launcher] starting the game: the launcher closes now",
-                                                "[loader  ] image mapped at", "[Linux guest] entry"};
+                                                "[loader  ] image mapped at", "[Linux guest] entry", "[guest] entry "};
 constexpr std::string_view kLauncherClosedMark = "[launcher] closed";
 constexpr std::string_view kGuestCodeMark = "[guest   ] entering the CRT entry point";
 

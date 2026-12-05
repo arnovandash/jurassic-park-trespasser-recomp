@@ -546,12 +546,6 @@ static void log_settings(const jpt_config_t* c, jpt_size_t box, int monitor_w, i
              jpt_key_label(c->hotkey_vk[JPT_HOTKEY_QUICK_LOAD], load, sizeof load));
 }
 
-static const char* filter_label(const jpt_config_t* c) {
-    static const char* const labels[JPT_FILTER_COUNT] = { "original", "nearest", "bilinear", "anisotropic 4x",
-                                                         "anisotropic 8x", "anisotropic 16x" };
-    return labels[c->texture_filter];
-}
-
 static void renderer_filter(const jpt_config_t* c, int dev_filter, int* filter, unsigned* anisotropy) {
     static const unsigned levels[JPT_FILTER_COUNT] = { 0, 0, 0, 4, 8, 16 };
     *anisotropy = levels[c->texture_filter];
@@ -910,7 +904,7 @@ static int host_main(int argc, char** argv) {
     l10n_install();
     menu_audio_install();
     if (!guest_overrides_check()) return HOST_EXIT_SETUP;
-    engine_limits_log(d3dr_hardware(), filter_label(&cfg), cfg.msaa, cfg.vsync);
+    engine_limits_log(d3dr_hardware(), engine_filter_label(cfg.texture_filter), cfg.msaa, cfg.vsync);
     level_session_start(version->id, renderer_backend_key(), cfg.language);
     launch_handoff_phase(JPT_HANDOFF_PHASE_WINDOW);
     host_log("guest", "entering the CRT entry point 0x%08X", lift_entry_va);

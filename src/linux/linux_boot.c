@@ -8,9 +8,11 @@
 #include <string.h>
 
 #include "guest_memory.h"
+#include "host_os.h"
 #include "guest_ptr.h"
 #include "active_profile.h"
 #include "jpt_fs.h"
+#include "jpt_exit_policy.h"
 #include "jpt_game_version.h"
 #include "jpt_hash.h"
 #include "jpt_level_scripts.h"
@@ -24,6 +26,7 @@
 #include "linux_advapi32.h"
 #include "linux_dsound.h"
 #include "linux_ddraw.h"
+#include "linux_msvcrt.h"
 #include "dsound_compat.h"
 #include "smacker_compat.h"
 #include "linux_gamepad.h"
@@ -44,6 +47,7 @@
 #include "linux_video_subtitles.h"
 #include "linux_spine.h"
 #include "linux_user32.h"
+#include "linux_vulkan.h"
 
 #define GUEST_STACK_BYTES (2u * 1024u * 1024u)
 
@@ -125,7 +129,8 @@ static void run_entry(void* arg) {
 }
 
 int lx_boot_process_exit_code(const lx_boot_result_t* r) {
-    return r->quit_reason != LX_QUIT_NONE ? lx_shutdown_exit_code() : (int)r->exit_code;
+    if (r->quit_reason != LX_QUIT_NONE) return lx_shutdown_exit_code();
+    return r->crt_exit ? jpt_exit_code_for_guest_exit((int)r->exit_code, r->crt_exit_from_entry) : (int)r->exit_code;
 }
 
 const char* lx_boot_status_name(lx_boot_status_t status) {
@@ -189,13 +194,16 @@ static int find_image(jpt_vpath_t* vp, const char* version, char* host, size_t c
 }
 
 typedef struct {
-    unsigned total, implemented;
+    unsigned total, implemented, from_modules;
 } bind_count_t;
 
 static uint32_t bind_import(const char* dll, const char* name, uint16_t ordinal, void* user) {
     bind_count_t* c = (bind_count_t*)user;
+    uint32_t va = 0;
     c->total++;
-    if (hle_find_import(dll, name, ordinal)) c->implemented++;
+    /* hle_resolve's order: a lifted DLL's export (msvcirt.dll) before the host's own implementation. */
+    if (lx_module_resolve(dll, name, ordinal, &va) && va) c->from_modules++, c->implemented++;
+    else if (hle_find_import(dll, name, ordinal)) c->implemented++;
     return hle_resolve(dll, name, ordinal, NULL);
 }
 
@@ -233,7 +241,7 @@ lx_boot_status_t lx_boot_headless(const lx_boot_options_t* o, lx_boot_result_t* 
     size_t size = 0;
     jpt_vpath_t* vp = jpt_vpath_new();
     gm_image_t img;
-    bind_count_t counts = { 0, 0 };
+    bind_count_t counts = { 0, 0, 0 };
     lx_thread_t* thread;
     entry_call_t call;
     lx_status_t run_status;
@@ -305,6 +313,9 @@ lx_boot_status_t lx_boot_headless(const lx_boot_options_t* o, lx_boot_result_t* 
     lx_smack_set_play_videos(o->play_videos);
     lx_vsub_init(o->settings_file, o->version ? o->version : "en-116");
     hle_init(vp, img.base, "C:\\trespass.exe");
+    char cache_dir[JPT_PATH_MAX];
+    snprintf(cache_dir, sizeof cache_dir, "%s/cache", o->user_root ? o->user_root : "user_data");
+    lx_settings_set_cache_dir(cache_dir);
     lx_settings_load(o->settings_file, &settings);
     if (o->gpu) lx_d3d_set_gpu(o->gpu);
     if (jpt_custom_level_active()) settings.skip_intro = 1;
@@ -316,12 +327,12 @@ lx_boot_status_t lx_boot_headless(const lx_boot_options_t* o, lx_boot_result_t* 
     lx_screen_set_frame_limit(o->unbounded ? 0 : o->frame_limit ? o->frame_limit : 1);
     lx_user32_set_idle_limit(o->unbounded ? 0 : o->idle_limit ? o->idle_limit : 200000);
     lx_spine_init(image->main, image->selfmod);
-    char cache_dir[JPT_PATH_MAX];
-    snprintf(cache_dir, sizeof cache_dir, "%s/cache", o->user_root ? o->user_root : "user_data");
     minimap_terrain_set_cache_dir(cache_dir);
     jpt_level_world_set_loaded(world_loaded);
     jpt_session_set_level_ready(minimap_terrain_level_ready);
     if (o->use_features) lx_lift_register_overrides(image->lift);
+    lx_features_lifted_kernels(o->lifted_kernels);
+    lx_features_lift_calls(jpt_gsub_by_lift);
     if (o->use_features && !lx_features_start(&settings, mount_dir, o->version, o->settings_file, cache_dir)) {
         gm_shutdown();
         jpt_vpath_free(vp);
@@ -351,14 +362,24 @@ lx_boot_status_t lx_boot_headless(const lx_boot_options_t* o, lx_boot_result_t* 
     gm_pe_bind(&img, bind_import, &counts, NULL);
     r->imports_total = counts.total;
     r->imports_implemented = counts.implemented;
-    level_session_start(o->version ? o->version : "en-116", jpt_renderer_key((jpt_renderer_t)settings.renderer), settings.language);
+    r->imports_from_modules = counts.from_modules;
+    {
+        char renderer[64];
+        level_session_start(o->version ? o->version : "en-116", jpt_renderer_session_label(lx_vk_decision(), renderer, sizeof renderer),
+                            settings.language);
+    }
+    lx_log("boot", "%s host, %d-bit process; profile %s, %s; lifted guest code compiled for the host (no native x86 code, no emulator); "
+           "guest window %p, %llu MB reserved",
+           HOS_PLATFORM, (int)(sizeof(void*) * 8), o->version ? o->version : "en-116", image->meta->lift_id, (void*)gm_base(),
+           (unsigned long long)(GM_SPAN >> 20));
     lx_log("Linux guest", "entry %08X, SelfMod lifted entries %u", r->entry, r->selfmod_entries);
     if (o->use_features)
         lx_log("Linux features", "%u/%u overrides installed (%u required), %u lift hooks active", r->overrides_installed,
                r->overrides_listed, r->overrides_required, r->lift_hooks);
     else
         lx_log("Linux features", "host features off: the lifted game runs as retail (%u overrides listed, %u lift hooks)", r->overrides_listed, r->lift_hooks);
-    lx_log("Linux HLE", "resolved %u/%u", r->imports_implemented, r->imports_total);
+    lx_log("Linux HLE", "resolved %u/%u (%u in the host, %u through the lifted DLLs)", r->imports_implemented, r->imports_total,
+           r->imports_implemented - r->imports_from_modules, r->imports_from_modules);
 
     thread = lx_thread_new(GUEST_STACK_BYTES);
     if (!thread) {
@@ -372,6 +393,16 @@ lx_boot_status_t lx_boot_headless(const lx_boot_options_t* o, lx_boot_result_t* 
     call.entry = r->entry;
     run_status = lx_run(run_entry, &call);
     status = run_status == LX_OK ? finish(r, LX_BOOT_EXITED, "the entry point returned") : classify(lx_diag(), r);
+    if (status == LX_BOOT_EXITED) {
+        uint32_t caller = 0;
+        r->crt_exit = hle_msvcrt_exit_caller(&caller);
+        r->crt_exit_from_entry = r->crt_exit && caller == r->entry;
+        if (r->crt_exit_from_entry)
+            lx_log("exit", "WinMain returned %u through the CRT's exit(): %s", r->exit_code,
+                   r->exit_code == 1 ? "the game's success value, a normal exit" : "the game did not finish starting up");
+        else if (r->crt_exit)
+            lx_log("exit", "exit(%u) called by the game from sub_%08X: an error exit, not WinMain's return", r->exit_code, caller);
+    }
     {
         hle_handle_stats_t handles;
         dsound_compat_counts_t audio;

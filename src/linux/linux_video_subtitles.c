@@ -21,13 +21,14 @@ static struct {
     jvs_session_t session;
     int cue;
     int target_w, target_h;
-    jvs_rect_t picture;
+    jvs_rect_t picture, placed;
     uint32_t* image;
     int image_w, image_h, image_x, image_y;
     size_t image_cap, distance_cap;
     uint16_t* distance;
     uint32_t* composed;
     size_t composed_cap;
+    unsigned generation;
 } S = { .enabled = 1, .cue = -1 };
 
 void lx_vsub_set_enabled(int enabled) { S.enabled = enabled; }
@@ -197,6 +198,7 @@ static int render(const char* text, int target_w, int target_h, const jvs_rect_t
     free(glyphs);
     at = jvs_place(target_w, target_h, picture, block_w, block_h);
     S.image_x = at.x, S.image_y = at.y, S.image_w = block_w, S.image_h = block_h;
+    S.generation++;
     return 1;
 }
 
@@ -223,14 +225,40 @@ static uint32_t from_565(uint16_t v) {
     return ((r << 3 | r >> 2) << 16) | ((g << 2 | g >> 4) << 8) | (b << 3 | b >> 2);
 }
 
+int lx_vsub_showing(void) { return S.timeline && S.cue >= 0; }
+
+static int prepare(int target_w, int target_h, const jvs_rect_t* picture) {
+    const char* text;
+    if (S.image_w != 0 && S.target_w == target_w && S.target_h == target_h && !memcmp(&S.placed, picture, sizeof *picture)) return 1;
+    text = lx_vsub_text(S.cue);
+    S.target_w = target_w, S.target_h = target_h, S.placed = *picture;
+    S.image_w = 0;
+    return text && render(text, target_w, target_h, picture);
+}
+
+int lx_vsub_image(int target_w, int target_h, int x, int y, int w, int h, lx_vsub_image_t* out) {
+    const jvs_rect_t picture = { x, y, w, h };
+    if (!lx_vsub_showing() || target_w <= 0 || target_h <= 0 || w <= 0 || h <= 0 || !prepare(target_w, target_h, &picture)) return 0;
+    out->pixels = S.image;
+    out->x = S.image_x, out->y = S.image_y, out->w = S.image_w, out->h = S.image_h;
+    out->generation = S.generation;
+    return 1;
+}
+
+void lx_vsub_compose_into(uint32_t* pixels, int stride, int target_w, int target_h, lx_view_t area, int source_w, int source_h) {
+    jvs_rect_t picture;
+    if (!lx_vsub_showing() || source_w <= 0 || source_h <= 0) return;
+    picture.x = area.x + (int)((long long)S.picture.x * area.w / source_w);
+    picture.y = area.y + (int)((long long)S.picture.y * area.h / source_h);
+    picture.w = (int)((long long)S.picture.w * area.w / source_w);
+    picture.h = (int)((long long)S.picture.h * area.h / source_h);
+    if (prepare(target_w, target_h, &picture)) jvs_blend(pixels, stride, target_w, target_h, S.image, S.image_w, S.image_h, S.image_x, S.image_y);
+}
+
 int lx_vsub_compose(const lx_frame_t* in, lx_frame_t* out) {
     size_t pixels;
-    if (!S.timeline || S.cue < 0 || !in->pixels || in->width <= 0 || in->height <= 0) return 0;
-    if (S.image_w == 0 || S.target_w != in->width || S.target_h != in->height) {
-        const char* text = lx_vsub_text(S.cue);
-        S.target_w = in->width, S.target_h = in->height;
-        if (!text || !render(text, in->width, in->height, &S.picture)) return 0;
-    }
+    if (!lx_vsub_showing() || !in->pixels || in->width <= 0 || in->height <= 0) return 0;
+    if (!prepare(in->width, in->height, &S.picture)) return 0;
     pixels = (size_t)in->width * (size_t)in->height;
     S.composed = (uint32_t*)grow(S.composed, &S.composed_cap, pixels * 4);
     if (S.composed_cap < pixels * 4) return 0;

@@ -9,7 +9,7 @@ Statuses: **PASS** is proved by suites that exist and passed in the run. **WINDO
 (justified)** name a platform-specific implementation and say why. **MISSING (blocked)** is a gap with a reason; no global
 feature may have one.
 
-210 features. 158 PASS / PASS; 30 PASS / WINDOWS ONLY (justified); 22 LINUX ONLY (justified) / PASS.
+210 features. 159 PASS / PASS; 29 PASS / WINDOWS ONLY (justified); 22 LINUX ONLY (justified) / PASS.
 
 | Feature | Scope | Windows | Linux | Windows evidence | Linux evidence | Justification |
 | --- | --- | --- | --- | --- | --- | --- |
@@ -106,10 +106,10 @@ feature may have one.
 | `gamepad` | global | PASS | PASS | `gamepad_tests` | `gamepad_tests`, `linux_gamepad_tests` | - |
 | `gamepad-hotplug` | global | PASS | PASS | `gamepad_tests` | `gamepad_tests`, `linux_gamepad_tests` | - |
 | `gamepad-rumble` | global | PASS | PASS | `gamepad_tests` | `gamepad_tests`, `linux_gamepad_tests` | - |
-| `controls-card` | global | PASS | PASS | `gamepad_tests` | `gamepad_tests`, `linux_frontend_tests`, `linux_gamepad_tests`, `linux_overrides_tests` | - |
+| `controls-card` | global | PASS | PASS | `gamepad_tests` | `gamepad_tests`, `linux_prompts_tests`, `linux_gamepad_tests`, `linux_overrides_tests` | - |
 | `gamepad-menu-navigation` | global | PASS | PASS | `gamepad_tests` | `gamepad_tests`, `linux_gamepad_tests` | - |
 | `keyboard-menu-navigation` | global | PASS | PASS | `menu_nav_tests` | `menu_nav_tests`, `linux_gamepad_tests` | - |
-| `russian-text` | global | PASS | PASS | `frontend_tests`, `l10n_tests` | `linux_frontend_tests`, `linux_panel_tests`, `linux_video_subtitle_tests`, `linux_gdi_tests` | - |
+| `russian-text` | global | PASS | PASS | `frontend_tests`, `l10n_tests` | `linux_frontend_tests`, `linux_prompts_tests`, `linux_panel_tests`, `linux_video_subtitle_tests`, `linux_gdi_tests` | - |
 | `fov` | global | PASS | PASS | `fov_mouse_tests`, `test_setting_parity.py` | `linux_features_tests`, `linux_overrides_tests` | - |
 | `frame-counter` | global | PASS | PASS | `hotkey_tests`, `frame_metrics_tests`, `host_tests`, `debug_menu_tests`, `launcher_tests` | `hotkey_tests`, `frame_metrics_tests`, `linux_hotkey_tests` | - |
 | `performance-metrics` | global | PASS | PASS | `frame_metrics_tests`, `vulkan_render_tests`, `ao_fog_tests` | `frame_metrics_tests`, `vulkan_render_tests` | - |
@@ -126,7 +126,7 @@ feature may have one.
 | `active-ai` | global | PASS | PASS | `active_ai_tests` | `linux_features_tests`, `active_ai_tests` | - |
 | `max-object-detail` | global | PASS | PASS | `ce_tests` | `linux_features_tests` | - |
 | `performance-optimizations` | global | PASS | PASS | `ce_tests` | `ce_tests` | - |
-| `world-detail-distances` | windows | PASS | WINDOWS ONLY (justified) | `ce_tests` | - | the Linux host runs the 1998 engine limits (src/linux/linux_engine.c): the overrides of bInRange, bShouldCache and the terrain update that carry these distances are Windows-only |
+| `world-detail-distances` | global | PASS | PASS | `ce_tests` | `ce_tests`, `linux_overrides_tests` | - |
 | `fog-shadows-options` | global | PASS | PASS | `ce_tests`, `launcher_tests` | `ce_tests` | - |
 | `footstep-fix` | global | PASS | PASS | `ce_tests` | `linux_overrides_tests` | - |
 | `patch-1.1` | global | PASS | PASS | `patch117_tests` | `linux_features_tests`, `linux_overrides_tests` | - |

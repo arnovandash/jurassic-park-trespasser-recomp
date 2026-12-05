@@ -1,7 +1,7 @@
-FFmpeg in the Linux AppImage
-============================
+FFmpeg in the Windows and Linux releases
+========================================
 
-The Linux release statically links the LGPL-only FFmpeg build made by tools/ffmpeg-bootstrap.sh for the Smacker
+The Windows x64 program and the Linux AppImage statically link the LGPL-only FFmpeg build made by tools/ffmpeg-bootstrap.sh for the Smacker
 video backend.
 
 Upstream:   https://github.com/FFmpeg/FFmpeg

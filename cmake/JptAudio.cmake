@@ -59,12 +59,15 @@ if(JPT_SMACKER_FFMPEG)
       set(JPT_FFMPEG_FOUND ON)
       set(JPT_FFMPEG_INCLUDE_DIRS ${JPT_FFMPEG_INCLUDE})
       set(JPT_FFMPEG_LIBRARIES ${JPT_FFMPEG_AVFORMAT} ${JPT_FFMPEG_AVCODEC} ${JPT_FFMPEG_AVUTIL})
+      if(WIN32)
+        list(APPEND JPT_FFMPEG_LIBRARIES bcrypt) # libavutil's random seed
+      endif()
     endif()
   endif()
 endif()
 
 set(JPT_HAS_FFMPEG ${JPT_FFMPEG_FOUND})
-if(UNIX AND NOT APPLE)
+if((UNIX AND NOT APPLE) OR CMAKE_SIZEOF_VOID_P EQUAL 8)
   if(JPT_FFMPEG_FOUND)
     message(STATUS "FFmpeg for Smacker video: found (JPT_HAS_FFMPEG=1; libavformat, libavcodec, libavutil)")
     if(JPT_FFMPEG_REQUIRE_LGPL)
@@ -81,8 +84,13 @@ int main(void) { const char* c = avcodec_configuration(); return strstr(c, \"--e
       endif()
     endif()
   else()
-    message(STATUS "FFmpeg for Smacker video: NOT found (JPT_HAS_FFMPEG=0): the build works and the game skips its videos. "
-                   "Ubuntu/Debian: sudo apt install libavformat-dev libavcodec-dev libavutil-dev (or pass -DFFMPEG_ROOT=<prefix with include/ and lib/>)")
+    if(WIN32)
+      message(STATUS "FFmpeg for Smacker video: NOT found (JPT_HAS_FFMPEG=0): the build works and the game skips its videos. "
+                     "tools\\build.ps1 -Arch x64 builds the pinned FFmpeg with MSYS2 and passes -DFFMPEG_ROOT")
+    else()
+      message(STATUS "FFmpeg for Smacker video: NOT found (JPT_HAS_FFMPEG=0): the build works and the game skips its videos. "
+                     "Ubuntu/Debian: sudo apt install libavformat-dev libavcodec-dev libavutil-dev (or pass -DFFMPEG_ROOT=<prefix with include/ and lib/>)")
+    endif()
   endif()
 endif()
 

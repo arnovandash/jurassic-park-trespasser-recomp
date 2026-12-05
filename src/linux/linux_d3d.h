@@ -7,6 +7,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#include "gpu_polygon.h"
 #include "guest_thunks.h"
 #include "host_policy.h"
 #include "jpt_config.h"
@@ -42,6 +43,10 @@ typedef struct {
                    int opaque);
     /* Changes when the renderer, its textures and its target were lost. */
     unsigned (*generation)(void);
+    /* A software polygon drawn in place of its spans (gpu_polygons.c), in legacy pixels with origin_bytes 0: prepare
+     * uploads its texels and tables before the spans would run, draw draws it once its planes are known. */
+    gpu_polygon_status_t (*texture_polygon_prepare)(const gpu_texture_polygon_t* p);
+    int (*texture_polygon)(const gpu_texture_polygon_t* p);
 } lx_gpu_ops_t;
 
 void lx_d3d_set_gpu(const lx_gpu_ops_t* ops);
@@ -63,7 +68,8 @@ uint32_t lx_d3d_vtable(lx_d3d_interface_t which);
 typedef struct {
     unsigned devices, viewports;
     unsigned long long draws, skipped_draws, clears, refused_states, unsupported_calls, water_draws, wave_uploads, sky_draws,
-        texture_uploads, partial_uploads, dynamic_textures, readbacks, composites, uploads, gpu_frames, cpu_frames, cpu_polygons;
+        texture_uploads, partial_uploads, dynamic_textures, readbacks, composites, uploads, gpu_frames, cpu_frames, cpu_polygons,
+        gpu_polygons;
 } lx_d3d_stats_t;
 void lx_d3d_stats(lx_d3d_stats_t* out);
 void lx_d3d_log_summary(void);
@@ -97,16 +103,26 @@ void lx_d3d_water_row(void);
 void lx_d3d_set_fog_sync(int (*sync)(uint32_t* color));
 /* Whether the scene may be shown without the CPU picture (no menu or loading layer over it), and the camera's tan(half height). */
 void lx_d3d_set_view(int (*scene_shown)(void), float (*tan_half_height)(void));
+/* x, y, w, h of the frame's 3D view as fractions of the target; 0 before one was drawn. */
+int lx_d3d_scene_view(float out[4]);
 /* The guest function that locks the screen, for target_access_reads. */
 void lx_d3d_set_lock_caller(uint32_t (*caller)(void));
+/* Whether the screen blit in progress only overwrites the screen (NULL: unknown, so it reads). */
+void lx_d3d_set_blt_writes_only(int (*writes_only)(void));
 
 /* A polygon the game rasterises itself: box in its raster's pixels, the raster's offset in the surface in bytes, and whether it reads
  * what is under it. The Lock that follows is limited to the box. */
 void lx_d3d_cpu_polygon(uint32_t surface_iface, const long box[4], uint32_t origin_bytes, int reads);
 void lx_d3d_cpu_polygon_done(void);
+/* A software polygon the GPU draws instead (gpu_polygons.c), as d3dr_texture_polygon_prepare and d3dr_texture_polygon:
+ * prepare orders it against the CPU polygons of the surface before its spans would run. */
+gpu_polygon_status_t lx_d3d_texture_polygon_prepare(uint32_t surface_iface, const gpu_texture_polygon_t* p);
+int lx_d3d_texture_polygon(uint32_t surface_iface, const gpu_texture_polygon_t* p);
 
 /* linux_d3d_guest.c: the guest hooks behind the effects and the software polygons (sky, water rows, DrawPolygon). */
 void lx_d3d_guest_install(const jpt_config_t* cfg);
+/* GetTickCount's answer: inside a texture upload window, the window's clock. */
+uint32_t lx_d3d_upload_tick(uint32_t now);
 void lx_d3d_guest_remove(void);
 
 #endif

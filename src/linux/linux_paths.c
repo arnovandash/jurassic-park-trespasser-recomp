@@ -96,6 +96,10 @@ int lx_relaunch(int argc, char** argv, const char* extra_arg) {
     self[n > 0 ? n : 0] = 0;
     count = jpt_port_relaunch(getenv("APPIMAGE"), self, argc, (const char* const*)argv, extra_arg, command, 256);
     if (count < 0) return 0;
+#ifdef _WIN32
+    _execv(command[0], command);
+#else
     execv(command[0], (char* const*)command);
+#endif
     return 0;
 }

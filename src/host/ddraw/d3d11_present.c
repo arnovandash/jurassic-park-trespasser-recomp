@@ -12,7 +12,7 @@
 #include "d3d11_render_thread.h"
 #include "frame_metrics.h"
 #include "frame_pacing.h"
-#include "host.h"
+#include "render_host.h"
 #include "jpt_display.h"
 #include "jpt_gpu.h"
 #include "jpt_video_subtitles.h"

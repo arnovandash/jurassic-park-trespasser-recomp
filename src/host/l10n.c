@@ -20,13 +20,13 @@
 #include "jpt_user_data.h"
 #include "l10n_assets.h"
 #include "level_actions.h"
-#ifdef _WIN32
+#ifdef JPT_NATIVE32
 #include "stream_audio.h"
 #else
 #include "stream_vfile.h"
 #endif
 
-#ifdef _WIN32
+#ifdef JPT_NATIVE32
 #define SEP "\\"
 #define ATOMIC_SET(p, v) InterlockedExchange((volatile LONG*)(p), (v))
 #define ATOMIC_GET(p) InterlockedCompareExchange((volatile LONG*)(p), 0, 0)
@@ -228,7 +228,7 @@ static void on_english_caption(void* ctx, uint32_t sample, const uint8_t* block,
     s->matched++;
 }
 
-#ifdef _WIN32
+#ifdef JPT_NATIVE32
 static int read_handle(void* ctx, uint64_t offset, void* buf, size_t n) {
     LARGE_INTEGER at;
     DWORD got = 0;
@@ -243,7 +243,7 @@ static int read_pack(void* ctx, uint64_t offset, void* buf, size_t n) {
     return stream_pack_read((const stream_pack_t*)ctx, offset, buf, n) == (long)n;
 }
 
-#ifdef _WIN32
+#ifdef JPT_NATIVE32
 /* The game looks for <game>\X before <game>\data\X. */
 static HANDLE open_game_file(const char* name, char* path, size_t cap) {
     static const char* const dirs[] = { "", "data\\" };
@@ -408,7 +408,7 @@ static int load_release_strings(const char* game_dir, const char* relative, int 
     return load.count;
 }
 
-#ifdef _WIN32
+#ifdef JPT_NATIVE32
 static void use_unicode_fallback_font(void) {
     char font[MAX_PATH];
     UINT n = GetWindowsDirectoryA(font, MAX_PATH);
@@ -442,7 +442,7 @@ void l10n_init(const char* cache_dir, const char* game_dir, const char* game_hos
     L.codepage = chosen ? chosen->codepage : 1252;
     own_language = version && !strcmp(L.text_code, version->language_code);
     L.release_language = own_language;
-#ifdef _WIN32
+#ifdef JPT_NATIVE32
     use_unicode_fallback_font();
 #endif
     jpt_tr_reset();
@@ -452,7 +452,7 @@ void l10n_init(const char* cache_dir, const char* game_dir, const char* game_hos
             release_text = L.release_strings > 0;
             host_log("l10n", "game text from the %s release's %s: %d strings in code page %d", version->language,
                      version->text_strings, L.release_strings, version->text_codepage);
-#ifdef _WIN32
+#ifdef JPT_NATIVE32
             use_release_font(game_dir, version);
 #endif
         }
@@ -472,7 +472,7 @@ void l10n_init(const char* cache_dir, const char* game_dir, const char* game_hos
              L.string_count - L.port_strings, L.port_strings, L.caption_count, L.release_samples, L.port_samples,
              L.interface_count, L.codepage);
     if (L.caption_count) {
-#ifdef _WIN32
+#ifdef JPT_NATIVE32
         HANDLE thread = CreateThread(NULL, 0, scan_english_captions, NULL, 0, NULL);
         if (thread) CloseHandle(thread);
         else host_log("l10n", "cannot read the English captions: subtitles stay English");
@@ -499,7 +499,7 @@ const char* l10n_text_utf8(unsigned id) {
 }
 
 /* A translation is used only when its printf conversions match the English string's. */
-#ifdef _WIN32
+#ifdef JPT_NATIVE32
 static const char* checked_text(HINSTANCE instance, unsigned id) {
     entry_t* e = find_entry(id);
     if (!e || !l10n_text(id)) return NULL;
@@ -541,7 +541,7 @@ int l10n_load_string(unsigned id, char* buffer, int cap) {
 }
 #endif
 
-#ifdef _WIN32
+#ifdef JPT_NATIVE32
 void shim_LoadStringA(void) {
     HINSTANCE instance = (HINSTANCE)GUEST_PTR(0);
     UINT id = GUEST_ARG(1);
@@ -736,7 +736,7 @@ int l10n_menu_file(const char* path, char* out, size_t cap) {
                                 (int)cap;
 }
 
-#ifdef _WIN32
+#ifdef JPT_NATIVE32
 int l10n_message_box(HWND owner, const char* text, const char* caption, UINT type) {
     WCHAR wide_text[4096], wide_caption[512];
     UINT cp = (UINT)L.codepage;

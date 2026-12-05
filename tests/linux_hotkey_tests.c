@@ -4,6 +4,7 @@
  * keys whose panel has no Linux renderer yet are consumed, and the game's own keys reach it. trespasser.ini sets the frame counter, the
  * Quick keys and the mouse sensitivity. Headless: the virtual window backend, no guest, no sound. */
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
 
@@ -297,7 +298,8 @@ static void test_settings(void) {
     jpt_config_t cfg;
     char path[256];
     FILE* f;
-    snprintf(path, sizeof path, "/tmp/jpt_linux_hotkey_tests_%d.ini", (int)getpid());
+    snprintf(path, sizeof path, "%s/jpt_linux_hotkey_tests_%d.ini", getenv("TMPDIR") && *getenv("TMPDIR") ? getenv("TMPDIR") : "/tmp",
+             (int)getpid());
     f = fopen(path, "w");
     if (!f) {
         CHECK(0, "cannot write %s", path);

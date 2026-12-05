@@ -18,7 +18,7 @@ LZMA SDK 26.06              Public domain. Igor Pavlov. The 7z decoder of the cu
 stb_image / stb_truetype    Public domain (or MIT where marked). No copyright claimed. Used through SDL's image decoder and Dear ImGui's imstb_truetype.h.
 Droid Sans                  Apache-2.0. Copyright 2008 The Android Open Source Project. external/imgui/misc/fonts/DroidSans.ttf, the embedded text face.
 OpenSSL 3.5.9 (Linux)       Apache-2.0. The OpenSSL Project.           this folder's OpenSSL-LICENSE.txt
-FFmpeg n7.1.1 (Linux)       LGPL-2.1-or-later. The FFmpeg developers.  this folder's FFmpeg-LGPL-2.1.txt and FFMPEG-SOURCE.txt
+FFmpeg n7.1.1               LGPL-2.1-or-later. The FFmpeg developers.  this folder's FFmpeg-LGPL-2.1.txt and FFMPEG-SOURCE.txt
 Squirrel 3.2                MIT. Copyright (c) 2003-2022 Alberto Demichelis. https://github.com/albertodemichelis/squirrel (the notice is below; runs the scripts of custom levels)
 
 Squirrel 3.2 (https://github.com/albertodemichelis/squirrel, f9267f2f2a9afa1face89d8ea078c686331e30d1, after the v3.2 tag)
@@ -214,6 +214,15 @@ AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
 LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 THE SOFTWARE.
+
+
+========================================================================
+Windows x64 program
+========================================================================
+
+The Windows executable links SDL3 and FFmpeg statically. FFmpeg is the pinned LGPL-only build of
+tools/ffmpeg-bootstrap.sh (n7.1.1, commit db69d06eeeab4f46da15030a80d539efb4503ca8); its licence text and source offer
+are FFmpeg-LGPL-2.1.txt and FFMPEG-SOURCE.txt.
 
 
 ========================================================================

@@ -6,27 +6,34 @@
 #include <stdint.h>
 
 #ifdef _WIN32
+#ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
+#endif
 #include <windows.h>
 
-static int faults_on_read(const volatile uint8_t* p) {
-    __try {
+/* clang-cl's SEH catches a fault only inside a call made from the __try block, so the access is its own function. */
+static __declspec(noinline) void fault_touch(volatile uint8_t* p, int write) {
+    if (write) *p = 1;
+    else {
         volatile uint8_t v = *p;
         (void)v;
+    }
+}
+
+static int faults_on_access(volatile uint8_t* p, int write) {
+    __try {
+        fault_touch(p, write);
     } __except (GetExceptionCode() == EXCEPTION_ACCESS_VIOLATION ? EXCEPTION_EXECUTE_HANDLER : EXCEPTION_CONTINUE_SEARCH) {
         return 1;
     }
     return 0;
 }
 
-static int faults_on_write(volatile uint8_t* p) {
-    __try {
-        *p = 1;
-    } __except (GetExceptionCode() == EXCEPTION_ACCESS_VIOLATION ? EXCEPTION_EXECUTE_HANDLER : EXCEPTION_CONTINUE_SEARCH) {
-        return 1;
-    }
-    return 0;
-}
+static int faults_on_read(const volatile uint8_t* p) { return faults_on_access((volatile uint8_t*)p, 0); }
+#ifdef __clang__
+static int faults_on_write(volatile uint8_t* p) __attribute__((unused));
+#endif
+static int faults_on_write(volatile uint8_t* p) { return faults_on_access(p, 1); }
 #else
 #include <setjmp.h>
 #include <signal.h>

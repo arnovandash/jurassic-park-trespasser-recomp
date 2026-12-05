@@ -12,7 +12,9 @@
 #include <string.h>
 #include <unistd.h>
 
+#include "engine_mode.h"
 #include "guest_memory.h"
+#include "host_os.h"
 #include "guest_ptr.h"
 #include "guest_thunks.h"
 #include "jpt_app_identity.h"
@@ -27,8 +29,13 @@
 #include "jpt_renderer.h"
 #endif
 #include "linux_abi.h"
+#include "linux_args.h"
 #ifdef JPT_LINUX_GUEST
+#include "frame_metrics.h"
+#include "jpt_sync.h"
+#include "linux_advapi32.h"
 #include "linux_boot.h"
+#include "linux_host.h"
 #endif
 #include "linux_hle.h"
 #include "linux_crash.h"
@@ -42,8 +49,8 @@
 #define EXIT_SETUP 1
 #define EXIT_UNIMPLEMENTED 3
 #define EXIT_NO_RUN 4
+#define EXIT_WATCHDOG 4 /* HOST_EXIT_WATCHDOG of the 32-bit host */
 #define MAX_DLLS 32
-#define MAX_OVERRIDES 32
 /* jpt::UserDataOutcome, which the launcher reports on its About page. */
 #define USER_DATA_PORTABLE 0
 #define USER_DATA_EXPLICIT 6
@@ -58,139 +65,6 @@ typedef struct {
     int ndll;
     int missing_total;
 } bind_report_t;
-
-typedef struct {
-    const char* game;
-    const char* user_root;
-    const char* log_dir;
-    const char* log_file;
-    const char* version;
-    const char* renderer;
-    const char* graphics_card;
-    int dry_run;
-    int bootstrap;
-    int build_info, self_check, analyze_json;
-    const char* analyze;
-    const char *analyze_all, *analyze_report;
-    int dry_run_asked, run_direct, force_launcher, skip_launcher, version_given;
-    const char* launcher_renderer;
-    const char* override_key[MAX_OVERRIDES];
-    const char* override_value[MAX_OVERRIDES];
-    int override_count;
-    jpt_custom_level_request_t custom_level;
-} options_t;
-
-/* The command-line spellings of the settings the launcher saves; each one overrides the settings file for this run. */
-static const struct {
-    const char* option;
-    const char* key;
-} k_setting_options[] = {
-    { "--aspect-ratio", JPT_KEY_ASPECT_RATIO },       { "--msaa", JPT_KEY_MSAA },
-    { "--vsync", JPT_KEY_VSYNC },                     { "--display-mode", JPT_KEY_DISPLAY_MODE },
-    { "--monitor", JPT_KEY_MONITOR },                 { "--window-size", JPT_KEY_WINDOW_SIZE },
-    { "--presentation", JPT_KEY_PRESENTATION },       { "--show-fps", JPT_KEY_SHOW_FPS },
-    { "--skip-intro", JPT_KEY_SKIP_INTRO },           { "--video-subtitles", JPT_KEY_VIDEO_SUBTITLES },
-    { "--ambient-occlusion", JPT_KEY_AMBIENT_OCCLUSION },
-    { "--threaded-rendering", JPT_KEY_THREADED_RENDERING },
-    { "--frame-queue", JPT_KEY_FRAME_QUEUE },
-    { "--low-latency", JPT_KEY_LOW_LATENCY },
-    { "--fps-limit", JPT_KEY_FPS_LIMIT },
-    { "--performance-optimizations", JPT_KEY_PERFORMANCE_OPTIMIZATIONS },
-    { "--world-detail", JPT_KEY_WORLD_DETAIL },
-    { "--shader-cache", JPT_KEY_SHADER_CACHE },
-    { "--bindless-textures", JPT_KEY_BINDLESS_TEXTURES },
-};
-
-static void usage(void) {
-    printf("usage: trespasser_recomp [options]\n"
-           "  With no mode option the launcher opens, then the game starts in an SDL3 window.\n"
-           "  --game DIR             the installed game (default: game/ next to the program, or TRESPASSER_GAME_DIR)\n"
-           "  --version ID           the game version folder under DIR/versions (default: the launcher's choice)\n"
-           "  --user_data_root DIR   saves, settings and caches (default: user_data/ next to the program,\n"
-           "                         or TRESPASSER_USER_DATA_ROOT)\n"
-           "  --log-dir DIR          the log folder (default: logs/ next to the program, or TRESPASSER_LOG_DIR)\n"
-           "  --log-file FILE        append to FILE instead of the next numbered log\n"
-           "  --launcher             show the launcher even when it is turned off\n"
-           "  --skip-launcher        skip the launcher once (unless the game files are not ready)\n"
-           "  --launcher-renderer NAME  what draws the launcher's own window, for this run only: auto, software (needs no\n"
-           "                         graphics driver). The game's renderer does not change\n"
-           "  --dry-run              lay out the guest, bind the imports, report, stop\n"
-           "  --bootstrap-headless   run the lifted entry point with no window and no audio until the first import with no\n"
-           "                         implementation, and report it\n"
-           "  --run                  start the game at once, without the launcher\n"
-           "  --renderer NAME        select renderer: auto, vulkan, software (default: auto)\n"
-           "  --graphics-card ID     select Vulkan GPU by label, stable vendor:device:uuid ID, or auto\n"
-           "  --aspect-ratio, --msaa, --vsync, --display-mode, --monitor, --window-size, --presentation, --show-fps,\n"
-           "  --performance-optimizations, --world-detail, --fps-limit,\n"
-           "  --threaded-rendering, --frame-queue, --low-latency, --shader-cache, --bindless-textures (debugging),\n"
-           "  --skip-intro, --video-subtitles, --ambient-occlusion VALUE   override that setting for this run\n"
-           "  --build-info           print what this binary was built from (JSON), nothing else\n"
-           "  --self-check           prove which features this binary holds (JSON); no window, no audio, no log, no guest code\n"
-           "  --analyze-custom-level PACKAGE [--json]  print what the Custom Levels import makes of a ZIP, 7z, RAR or folder; nothing\n"
-           "                         is installed\n"
-           "  --analyze-custom-levels FOLDER [--report FOLDER] [--json]  the same for every package below a folder, with totals\n"
-           "  --help\n");
-}
-
-static const char* argument_of(int* i, int argc, char** argv, const char* name) {
-    size_t n = strlen(name);
-    if (!strncmp(argv[*i], name, n) && argv[*i][n] == '=') return argv[*i] + n + 1;
-    if (!strcmp(argv[*i], name) && *i + 1 < argc) return argv[++*i];
-    return NULL;
-}
-
-static int add_override(options_t* o, const char* key, const char* value) {
-    if (o->override_count == MAX_OVERRIDES) return 0;
-    o->override_key[o->override_count] = key;
-    o->override_value[o->override_count++] = value;
-    return 1;
-}
-
-static int parse(int argc, char** argv, options_t* o, int* run) {
-    memset(o, 0, sizeof *o);
-    o->version = "en-116";
-    o->dry_run = 1;
-    *run = 0;
-    for (int i = 1; i < argc; i++) {
-        const char* v;
-        size_t k;
-        if (!strcmp(argv[i], "--help") || !strcmp(argv[i], "-h")) return usage(), 2;
-        for (k = 0; k < sizeof k_setting_options / sizeof k_setting_options[0]; k++)
-            if ((v = argument_of(&i, argc, argv, k_setting_options[k].option)) != NULL) break;
-        if (k < sizeof k_setting_options / sizeof k_setting_options[0]) {
-            if (!add_override(o, k_setting_options[k].key, v)) return fprintf(stderr, "trespasser_recomp: too many setting options\n"), EXIT_SETUP;
-            continue;
-        }
-        if (!strcmp(argv[i], "--dry-run")) o->dry_run = o->dry_run_asked = 1;
-        else if (!strcmp(argv[i], "--run")) *run = o->run_direct = 1;
-        else if (!strcmp(argv[i], "--launcher")) o->force_launcher = 1;
-        else if (!strcmp(argv[i], "--skip-launcher")) o->skip_launcher = 1;
-        else if (!strcmp(argv[i], "--bootstrap-headless")) o->bootstrap = 1;
-        else if (!strcmp(argv[i], "--build-info")) o->build_info = 1;
-        else if (!strcmp(argv[i], "--self-check")) o->self_check = 1;
-        else if (!strcmp(argv[i], "--json")) o->analyze_json = 1;
-        else if ((v = argument_of(&i, argc, argv, "--analyze-custom-level")) != NULL) o->analyze = v;
-        else if ((v = argument_of(&i, argc, argv, "--analyze-custom-levels")) != NULL) o->analyze_all = v;
-        else if ((v = argument_of(&i, argc, argv, "--report")) != NULL) o->analyze_report = v;
-        else if ((v = argument_of(&i, argc, argv, "--game")) != NULL) o->game = v;
-        else if ((v = argument_of(&i, argc, argv, "--version")) != NULL) o->version = v, o->version_given = 1;
-        else if ((v = argument_of(&i, argc, argv, "--user_data_root")) != NULL) o->user_root = v;
-        else if ((v = argument_of(&i, argc, argv, "--log-dir")) != NULL) o->log_dir = v;
-        else if ((v = argument_of(&i, argc, argv, "--log-file")) != NULL) o->log_file = v;
-        else if ((v = argument_of(&i, argc, argv, "--renderer")) != NULL) o->renderer = v;
-        else if ((v = argument_of(&i, argc, argv, "--launcher-renderer")) != NULL) {
-            if (!jpt_launcher_renderer_valid(v, 0))
-                return fprintf(stderr, "trespasser_recomp: --launcher-renderer needs auto or software\n"), EXIT_SETUP;
-            o->launcher_renderer = v;
-        }
-        else if ((v = argument_of(&i, argc, argv, "--graphics-card")) != NULL) o->graphics_card = v;
-        else {
-            fprintf(stderr, "trespasser_recomp: unknown option %s\n", argv[i]);
-            return usage(), EXIT_SETUP;
-        }
-    }
-    return 0;
-}
 
 static dll_stat_t* stat_for(bind_report_t* r, const char* dll) {
     char lower[64];
@@ -236,7 +110,7 @@ static int find_guest_image(const lx_paths_t* paths, const char* version, jpt_vp
 
 static void report(const bind_report_t* r, uint32_t bound) {
     int implemented = 0, total = 0;
-    lx_log("bind", "%u imports bound to thunks, %d without a Linux HLE", bound, r->missing_total);
+    lx_log("bind", "%u imports bound to thunks, %d without an HLE implementation", bound, r->missing_total);
     for (int i = 0; i < r->ndll; i++) {
         lx_log("bind", "  %-14s %3d imports: %3d implemented, %3d missing", r->dll[i].name, r->dll[i].imports,
                r->dll[i].implemented, r->dll[i].missing);
@@ -247,6 +121,13 @@ static void report(const bind_report_t* r, uint32_t bound) {
 }
 
 #ifdef JPT_LINUX_GUEST
+static void watchdog_fired(void* user) {
+    (void)user;
+    lx_log("watchdog", "the --watchdog time elapsed: ending the run");
+    lx_log_close();
+    _exit(EXIT_WATCHDOG);
+}
+
 static int boot_guest(const options_t* o, const lx_paths_t* paths, int window) {
     lx_boot_options_t options;
     lx_boot_result_t r;
@@ -260,6 +141,16 @@ static int boot_guest(const options_t* o, const lx_paths_t* paths, int window) {
     options.play_videos = 1;
     options.use_gamepad = 1;
     options.use_features = 1;
+    options.lifted_kernels = o->lifted_water;
+    if (o->original_limits) engine_limits_keep_original();
+    hle_advapi32_options(o->software_water, o->ddraw_cert_dialog, o->legacy_safemode);
+    hle_set_guest_arguments(o->guest_args);
+    if (o->perf_log) {
+        host_perf_logging_enable();
+        fm_set_detail(1);
+    }
+    if (o->watchdog_seconds && !jpt_timer_start(o->watchdog_seconds * 1000u, 0, watchdog_fired, NULL))
+        lx_log("watchdog", "the watchdog timer could not start");
     lx_vk_set_cli_overrides(o->renderer, o->graphics_card);
     lx_vk_set_env_renderer(getenv("TRESPASSER_RENDERER"));
     snprintf(settings_file, sizeof settings_file, "%s/trespasser.ini", paths->launcher_dir);
@@ -343,7 +234,7 @@ static int play(options_t* o, lx_paths_t* paths) {
     if (jpt_config_migrate_language(settings_file))
         lx_log("Linux settings", "%s: the earlier game text and subtitle language settings became language", settings_file);
 #ifdef JPT_LINUX_LAUNCHER
-    const jpt_launcher_result_t launched = o->run_direct ? JPT_LAUNCHER_PLAY : run_launcher(o, paths, settings_file);
+    const jpt_launcher_result_t launched = run_launcher(o, paths, settings_file);
     if (launched != JPT_LAUNCHER_PLAY) {
         lx_log("boot", launched == JPT_LAUNCHER_FAILED ? "the launcher could not open: the game was not started"
                                                        : "the launcher was closed without starting the game");
@@ -368,6 +259,25 @@ static int analyze_custom_levels(const options_t* o, const lx_paths_t* paths) {
 }
 #endif
 
+#if defined(_WIN32) && defined(JPT_LINUX_LAUNCHER)
+static void user_data_line(const char* line) { lx_log("user-data", "%s", line); }
+
+/* An older "user" folder moves into user_data before anything else touches it, as the 32-bit releases did. */
+static int select_user_data(const options_t* o, lx_paths_t* paths, jpt_user_data_t* user) {
+    if (!jpt_user_data_select(o->user_root, NULL, user) || !user->writable) return 0;
+    snprintf(paths->user_root, sizeof paths->user_root, "%s", user->root);
+    snprintf(paths->launcher_dir, sizeof paths->launcher_dir, "%s", user->launcher_dir);
+    snprintf(paths->saves_dir, sizeof paths->saves_dir, "%s", user->saves_dir);
+    snprintf(paths->cache_dir, sizeof paths->cache_dir, "%s", user->cache_dir);
+    return 1;
+}
+#endif
+
+static int startup_failed(const char* message) {
+    if (lx_log_fd() < 0) hos_show_startup_error(message);
+    return EXIT_SETUP;
+}
+
 int main(int argc, char** argv) {
     options_t o;
     lx_paths_t paths;
@@ -377,10 +287,22 @@ int main(int argc, char** argv) {
     gm_image_t img;
     bind_report_t rep;
     uint32_t bound = 0;
+    char reason[JPT_PATH_MAX + 64];
+    const char* requested_log;
     int run, parsed, unresolved;
+#if defined(_WIN32) && defined(JPT_LINUX_LAUNCHER)
+    jpt_user_data_t user;
+#endif
 
-    parsed = parse(argc, argv, &o, &run);
-    if (parsed) return parsed == 2 ? 0 : parsed;
+    hos_harden_dll_search();
+    requested_log = lx_args_log_file(argc, argv);
+    if (requested_log && !lx_log_open(NULL, requested_log)) {
+        snprintf(reason, sizeof reason, "cannot write the log file %s", requested_log);
+        lx_log("startup", "%s", reason);
+        return startup_failed(reason);
+    }
+    parsed = lx_args_parse(argc, argv, &o, &run);
+    if (parsed) return parsed == LX_ARGS_HELP ? 0 : startup_failed(lx_args_error());
     if (o.build_info) return lx_build_info_print();
     if (o.self_check) return lx_selfcheck_run();
 #ifndef JPT_LINUX_LAUNCHER
@@ -389,23 +311,41 @@ int main(int argc, char** argv) {
     jpt_app_identity_apply(JPT_BUILD_VERSION);
     n = readlink("/proc/self/exe", exe, sizeof exe - 1);
     exe[n > 0 ? n : 0] = 0;
-    if (!lx_paths_resolve(&paths, exe, o.game, o.user_root, o.log_dir, err, sizeof err) || !lx_paths_prepare(&paths, err, sizeof err)) {
-        fprintf(stderr, "trespasser_recomp: %s\n", err);
-        return EXIT_SETUP;
+    if (!lx_paths_resolve(&paths, exe, o.game, o.user_root, o.log_dir, err, sizeof err)) {
+        lx_log("startup", "%s", err);
+        return startup_failed(err);
+    }
+#if defined(_WIN32) && defined(JPT_LINUX_LAUNCHER)
+    memset(&user, 0, sizeof user);
+    if (!select_user_data(&o, &paths, &user)) {
+        const char* message = user.message[0] ? user.message : "the user data folder's path is too long for the game";
+        lx_log("startup", "%s", message);
+        return startup_failed(message);
+    }
+#endif
+    if (!lx_paths_prepare(&paths, err, sizeof err)) {
+        lx_log("startup", "%s", err);
+        return startup_failed(err);
     }
 #ifdef JPT_LINUX_LAUNCHER
     if (o.analyze || o.analyze_all) return analyze_custom_levels(&o, &paths);
 #endif
     if (!lx_log_open(paths.logs_dir, o.log_file)) {
-        fprintf(stderr, "trespasser_recomp: cannot create a log in %s\n", paths.logs_dir);
-        return EXIT_SETUP;
+        snprintf(reason, sizeof reason, "cannot create a log in %s", paths.logs_dir);
+        lx_log("startup", "%s", reason);
+        return startup_failed(reason);
     }
     lx_crash_set_build(JPT_BUILD_VERSION, JPT_BUILD_GIT_COMMIT, JPT_BUILD_GIT_DIRTY);
     lx_crash_install();
     setenv("SDL_NO_SIGNAL_HANDLERS", "1", 1);
     lx_shutdown_install_signals();
-    lx_log("boot", "Linux x86_64 host, %d-bit process", (int)(sizeof(void*) * 8));
+    lx_log("boot", "%s host, %d-bit process", HOS_PLATFORM, (int)(sizeof(void*) * 8));
+    lx_log("boot", "mode %s, program folder %s", lx_args_mode(&o), paths.port_dir);
     lx_log("boot", "game %s, user data %s, log %s", paths.game_dir, paths.user_root, lx_log_path());
+#if defined(_WIN32) && defined(JPT_LINUX_LAUNCHER)
+    lx_log("boot", "%s%s", user.warning ? "WARNING: " : "", user.message);
+    jpt_carry_user_files(paths.game_dir, paths.saves_dir, user_data_line);
+#endif
 
 #ifdef JPT_LINUX_GUEST
     if (o.bootstrap) return boot_guest(&o, &paths, 0);
@@ -456,7 +396,7 @@ int main(int argc, char** argv) {
                        "JPT_LINUX_SDL_VIDEO=ON (docs/LINUX.md)");
         return EXIT_NO_RUN;
     }
-    lx_log("boot", "dry run complete: %d imports have no Linux HLE yet, so the guest cannot run", rep.missing_total);
+    lx_log("boot", "dry run complete: %d imports have no HLE implementation; a call to one stops the game with a report naming it", rep.missing_total);
     hle_shutdown();
     jpt_vpath_free(vp);
     gm_shutdown();
