@@ -65,6 +65,7 @@ static float s_sky[5];
 static int (*s_scene_shown)(void);
 static float (*s_tan_half_height)(void);
 static uint32_t (*s_lock_caller)(void);
+static int (*s_text_drawing)(void);
 static int (*s_blt_writes_only)(void);
 
 static struct {
@@ -164,6 +165,7 @@ void lx_d3d_set_view(int (*scene_shown)(void), float (*tan_half_height)(void)) {
 }
 
 void lx_d3d_set_lock_caller(uint32_t (*caller)(void)) { s_lock_caller = caller; }
+void lx_d3d_set_text_drawing(int (*drawing)(void)) { s_text_drawing = drawing; }
 void lx_d3d_set_blt_writes_only(int (*writes_only)(void)) { s_blt_writes_only = writes_only; }
 
 void lx_d3d_sky_begin(const float sky[5]) {
@@ -236,17 +238,23 @@ static jpt_render_rect_t as_rect(const d3dt_rect_t* r) {
     return out;
 }
 
+/* The renderer times its own GPU copies and waits; these time only what the target does with the pixels on the CPU. */
+static double ms_since(int64_t start) { return (double)(jpt_rq_now_ns() - start) / 1e6; }
+
 static void sync_readback(target_t* t) {
     const lx_gpu_ops_t* gpu = begin(t);
     lx_surface_view_t v;
     d3dt_rect_t all = whole(t);
     jpt_render_rect_t rect = as_rect(&all);
     uint16_t* pixels;
+    int64_t start;
     if (!gpu || !copy_of(t, &v)) return;
     pixels = (uint16_t*)grow(&s_read_buf, (size_t)t->w * t->h * 2u);
     if (!pixels || !gpu->read_scene(&rect, t->w, t->h, pixels, t->w)) return;
+    start = jpt_rq_now_ns();
     for (uint32_t y = 0; y < t->h; y++) memcpy(v.bits + (size_t)y * (size_t)v.pitch, pixels + (size_t)y * t->w, (size_t)t->w * 2u);
     memcpy(t->reference, pixels, (size_t)t->w * t->h * 2u);
+    fm_time(FM_T_READBACK, ms_since(start));
     s_stats.readbacks++;
 }
 
@@ -256,11 +264,14 @@ static void sync_readback_box(target_t* t, const d3dt_rect_t* r) {
     lx_surface_view_t v;
     jpt_render_rect_t rect;
     uint16_t* pixels;
+    int64_t start;
     if (!gpu || d3dt_rect_empty(r) || !copy_of(t, &v)) return;
     rect = as_rect(r);
     pixels = (uint16_t*)grow(&s_read_buf, (size_t)rect.w * rect.h * 2u);
     if (!pixels || !gpu->read_scene(&rect, t->w, t->h, pixels, rect.w)) return;
+    start = jpt_rq_now_ns();
     tsync_fill_unwritten(v.bits, v.pitch, t->reference, t->w, r, pixels, rect.w);
+    fm_time(FM_T_READBACK, ms_since(start));
     s_stats.readbacks++;
 }
 
@@ -268,10 +279,16 @@ static void composite_region(target_t* t, const lx_gpu_ops_t* gpu, const lx_surf
     d3dt_rect_t region = d3dt_rect_empty(written) ? whole(t) : clipped(t, written), box, apron;
     tsync_counts_t counts = { 0, 0 };
     jpt_render_rect_t rect;
-    if (!tsync_changed_box(v->bits, v->pitch, t->reference, t->w, &region, &box)) return;
+    const int64_t start = jpt_rq_now_ns();
+    const int changed = tsync_changed_box(v->bits, v->pitch, t->reference, t->w, &region, &box);
+    if (!changed) {
+        fm_time(FM_T_COMPOSITE, ms_since(start));
+        return;
+    }
     apron = d3dt_overlay_upload_rect(&box, t->w, t->h);
     rect = as_rect(&apron);
     tsync_overlay_box(v->bits, v->pitch, t->reference, t->w, &apron, t->scratch, &counts);
+    fm_time(FM_T_COMPOSITE, ms_since(start));
     gpu->overlay(t->scratch, rect.w, &rect, t->w, t->h, 0);
     s_stats.composites++;
 }
@@ -292,13 +309,16 @@ static void sync_upload(target_t* t) {
     lx_surface_view_t v;
     d3dt_rect_t all = whole(t);
     jpt_render_rect_t rect = as_rect(&all);
+    int64_t start;
     if (!gpu || !copy_of(t, &v)) return;
+    start = jpt_rq_now_ns();
     for (uint32_t y = 0; y < t->h; y++) {
         const uint16_t* row = (const uint16_t*)(const void*)(v.bits + (size_t)y * (size_t)v.pitch);
         uint32_t* out = t->scratch + (size_t)y * t->w;
         for (uint32_t x = 0; x < t->w; x++) out[x] = d3dt_rgb565_to_bgra(row[x]);
         memcpy(t->reference + (size_t)y * t->w, row, (size_t)t->w * 2u);
     }
+    fm_time(FM_T_COMPOSITE, ms_since(start));
     gpu->overlay(t->scratch, t->w, &rect, t->w, t->h, 1);
     s_stats.uploads++;
 }
@@ -492,7 +512,9 @@ int lx_d3d_texture_polygon(uint32_t surface_iface, const gpu_texture_polygon_t* 
 /* ---- what the DirectDraw surfaces say ---- */
 
 static void target_access(target_t* t, cpu_access_t access, int water_lock) {
-    const uint32_t caller = s_lock_caller ? s_lock_caller() : 0;
+    const uint32_t caller = access == CPU_ACCESS_GETDC && s_text_drawing && s_text_drawing() ? GETDC_CALLER_TEXT_OVERLAY
+                            : s_lock_caller                                                    ? s_lock_caller()
+                                                                                               : 0;
     d3dt_rect_t region = whole(t);
     lx_surface_view_t v;
     int reads;
@@ -508,9 +530,11 @@ static void target_access(target_t* t, cpu_access_t access, int water_lock) {
     if (access == CPU_ACCESS_LOCK) {
         region.left = v.lock_rect[0], region.top = v.lock_rect[1], region.right = v.lock_rect[2], region.bottom = v.lock_rect[3];
     }
-    /* The Linux text rasteriser blends its edges, so a DC always needs what is under the text. */
-    reads = access == CPU_ACCESS_GETDC || !caller ? access != CPU_ACCESS_BLT_DEST
-                                                   : target_access_reads(access, v.lock_flags, caller, s_blt_writes_only && s_blt_writes_only());
+    /* Only the game's text overlay writes a DC without reading it: its fonts are aliased (game_text.c) and its glyph prompts
+     * opaque. Any other DC may blend with what is under it. */
+    reads = (access == CPU_ACCESS_GETDC && caller != GETDC_CALLER_TEXT_OVERLAY) || !caller
+                ? access != CPU_ACCESS_BLT_DEST
+                : target_access_reads(access, v.lock_flags, caller, s_blt_writes_only && s_blt_writes_only());
     check_front(t);
     apply(t, tsync_cpu_access(&t->sync, reads ? TSYNC_ACCESS_READ : TSYNC_ACCESS_NO_READ), &region);
 }

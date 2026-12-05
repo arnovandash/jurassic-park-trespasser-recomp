@@ -74,8 +74,8 @@ constexpr char kShowLauncherHelp[] =
     "Off starts the game directly. Start the program with --launcher to bring it back.";
 #endif
 constexpr char kWindowSizeHelp[] =
-    "The game window's size in pixels in Windowed mode. Auto shows the picture at the monitor's scale. The picture "
-    "keeps its shape: other window shapes get black bars.";
+    "The game window's size in pixels in Windowed mode. A size larger than the screen is made smaller to fit it. The "
+    "picture keeps its shape: other window shapes get black bars.";
 constexpr char kMonitorHelp[] = "The display the game opens on. Native render resolution follows it.";
 constexpr char kAspectRatioHelp[] =
     "The shape of the game's 3D view. Wider shapes show more of the world to the sides (Hor+): the vertical view stays "
@@ -1075,30 +1075,27 @@ private:
         for (const jpt_aspect_t& aspect : jpt_aspects) {
             aspects.push_back({aspect.key, Tr(aspect.label)});
         }
+        const std::string aspect = settings_.Get(JPT_KEY_ASPECT_RATIO);
         ui.Combo("Aspect ratio", kAspectRatioHelp, JPT_KEY_ASPECT_RATIO, "16:9", aspects);
+        if (const std::string chosen = settings_.Get(JPT_KEY_ASPECT_RATIO); chosen != aspect) {
+            settings_.Set(JPT_KEY_WINDOW_SIZE,
+                          WindowSizeForAspect(settings_.Get(JPT_KEY_WINDOW_SIZE), jpt_aspect_index(chosen.c_str())));
+        }
         ui.Choice("Presentation", kPresentationHelp, JPT_KEY_PRESENTATION, "letterbox",
                   {{"letterbox", "Letterbox"}, {"stretch", "Stretch"}}, 2);
         ui.EndRows();
     }
 
     void WindowSizeCombo() {
-        const std::string current = settings_.Get(JPT_KEY_WINDOW_SIZE);
-        const jpt_window_size_t* selected = &jpt_window_sizes[0];
-        for (const jpt_window_size_t& size : jpt_window_sizes) {
-            if (current == size.key) {
-                selected = &size;
-            }
-        }
-        const jpt_monitor_t* monitor = SelectedMonitor();
+        const jpt_size_t current = SavedWindowSize(settings_.Get(JPT_KEY_WINDOW_SIZE));
         ImGui::SetNextItemWidth(-FLT_MIN);
-        if (ImGui::BeginCombo("##window_size", WindowSizeLabel(*selected).c_str())) {
-            for (const jpt_window_size_t& size : jpt_window_sizes) {
-                const bool is_selected = &size == selected;
-                if (!is_selected && monitor && !WindowSizeFits(size, *monitor)) {
-                    continue;
-                }
-                if (ImGui::Selectable(WindowSizeLabel(size).c_str(), is_selected) && !is_selected) {
-                    settings_.Set(JPT_KEY_WINDOW_SIZE, size.key);
+        if (ImGui::BeginCombo("##window_size", WindowSizeLabel(current).c_str())) {
+            jpt_size_t sizes[JPT_WINDOW_HEIGHT_COUNT];
+            jpt_window_sizes_for(jpt_aspect_index(settings_.Get(JPT_KEY_ASPECT_RATIO).c_str()), sizes);
+            for (const jpt_size_t& size : sizes) {
+                const bool selected = size.width == current.width && size.height == current.height;
+                if (ImGui::Selectable(WindowSizeLabel(size).c_str(), selected) && !selected) {
+                    settings_.Set(JPT_KEY_WINDOW_SIZE, WindowSizeValue(size));
                 }
             }
             ImGui::EndCombo();

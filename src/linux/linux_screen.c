@@ -40,6 +40,10 @@ static int s_ui_canvas;
 static lx_view_t s_layer_view; /* where the host's overlay layer of the last frame was shown, in client pixels */
 static int s_layer_guest_w, s_layer_guest_h;
 static int (*s_present_hold)(void);
+static int (*s_load_hold)(void);
+static unsigned s_guest_window_logs;
+
+#define GUEST_WINDOW_LOGS 32u
 
 static void ensure_presentation(void) {
     if (s_pres_ready) return;
@@ -56,6 +60,7 @@ void lx_screen_reset(void) {
     s_frames = s_frame_limit = s_generation = 0;
     s_hook = NULL, s_hook_user = NULL;
     s_ui_canvas = 0;
+    s_guest_window_logs = 0;
     memset(&s_layer_view, 0, sizeof s_layer_view);
     s_layer_guest_w = s_layer_guest_h = 0;
 }
@@ -63,6 +68,16 @@ void lx_screen_reset(void) {
 void lx_screen_set_ui_canvas(int on) { s_ui_canvas = on != 0; }
 void lx_screen_set_present_hold(int (*held)(void)) { s_present_hold = held; }
 int lx_screen_present_held(void) { return s_present_hold && s_present_hold(); }
+void lx_screen_set_load_hold(int (*held)(void)) { s_load_hold = held; }
+
+/* Guest requests never reach the host window: its size, place and mode belong to the player. */
+static void log_guest_window(const char* request, int w, int h) {
+    int window_w = 0, window_h = 0;
+    if (!s_open || s_guest_window_logs >= GUEST_WINDOW_LOGS) return;
+    s_guest_window_logs++;
+    lx_screen_window_client(&window_w, &window_h);
+    lx_log("window", "DEBUG_SAULO guest %s %dx%d: host window unchanged at %dx%d", request, w, h, window_w, window_h);
+}
 
 lx_display_mode_t lx_screen_mode(void) { return s_mode; }
 
@@ -75,6 +90,7 @@ void lx_screen_set_mode(int width, int height, int bpp) {
     s_generation++;
     jpt_presentation_request_guest(&s_pres, width, height, s_generation);
     lx_log("Linux DDRAW", "display mode %dx%dx%d (generation %u)", width, height, bpp, s_generation);
+    log_guest_window("display mode", width, height);
 }
 
 /* The x86 host's title: product, architecture and renderer, then the render size and frame rate the settings ask for. */
@@ -102,34 +118,35 @@ static void refresh_title(void) {
     lx_window_backend()->set_title(lx_window_backend(), s_title);
 }
 
+void lx_screen_window_request(const jpt_config_t* settings, lx_window_desc_t* d) {
+    memset(d, 0, sizeof *d);
+    d->title = "";
+    d->client_w = settings->window_w > 0 ? settings->window_w : JPT_DEFAULT_WINDOW_W;
+    d->client_h = settings->window_h > 0 ? settings->window_h : JPT_DEFAULT_WINDOW_H;
+    d->resizable = 1;
+    d->fullscreen = settings->borderless;
+    d->monitor = settings->monitor;
+}
+
 int lx_screen_window_open(const char* title, int client_w, int client_h) {
     lx_window_desc_t d;
     if (s_open) return 1;
-    d.title = title ? title : "";
+    memset(&d, 0, sizeof d);
     d.client_w = client_w;
     d.client_h = client_h;
     d.resizable = 1;
-    d.fullscreen = 0;
-    d.monitor = 0;
-    d.auto_size = 1;
-    if (lx_window_backend()->name && !strcmp(lx_window_backend()->name, "SDL3")) {
-        const jpt_config_t* settings = lx_settings_current();
-        if (settings->window_w > 0 && settings->window_h > 0) {
-            d.client_w = client_w = settings->window_w, d.client_h = client_h = settings->window_h;
-            d.auto_size = 0;
-        }
-        d.fullscreen = settings->borderless;
-        d.monitor = settings->monitor;
-    }
+    if (lx_window_backend()->name && !strcmp(lx_window_backend()->name, "SDL3")) lx_screen_window_request(lx_settings_current(), &d);
+    d.title = title ? title : "";
     if (!lx_window_backend()->open(lx_window_backend(), &d)) return 0;
+    client_w = d.client_w, client_h = d.client_h;
     ensure_presentation();
     jpt_presentation_set_host(&s_pres, client_w, client_h);
     jpt_presentation_set_guest(&s_pres, s_mode.width, s_mode.height);
     s_open = 1;
     s_title[0] = 0;
     refresh_title();
-    lx_log("Linux presentation", "%s window %dx%d for a %dx%d screen", lx_window_backend()->name, client_w, client_h, s_mode.width,
-           s_mode.height);
+    lx_log("Linux presentation", "%s window requested %dx%d for a %dx%d screen", lx_window_backend()->name, client_w, client_h,
+           s_mode.width, s_mode.height);
     return 1;
 }
 
@@ -150,21 +167,8 @@ void lx_screen_window_client(int* w, int* h) {
     else *w = s_mode.width, *h = s_mode.height;
 }
 
-/* A Window size the player chose is a size the guest's own resizing never changes (Window size Auto follows the guest). */
-static int fixed_window_size(void) {
-    const jpt_config_t* settings = lx_settings_current();
-    return lx_window_backend()->name && !strcmp(lx_window_backend()->name, "SDL3") && settings->window_w > 0 && settings->window_h > 0;
-}
-
-static int stretched_window(void) {
-    return lx_window_backend()->name && !strcmp(lx_window_backend()->name, "SDL3") && lx_settings_current()->stretch;
-}
-
-void lx_screen_set_client_size(int w, int h) {
-    if (!s_open || w <= 0 || h <= 0 || fixed_window_size() || stretched_window()) return;
-    lx_window_backend()->set_client_size(lx_window_backend(), w, h);
-    ensure_presentation();
-    jpt_presentation_set_host(&s_pres, w, h);
+void lx_screen_guest_resized(int w, int h) {
+    if (w > 0 && h > 0) log_guest_window("window resize", w, h);
 }
 
 static int gameplay_frame(void) {
@@ -190,10 +194,25 @@ static const uint8_t* host_layer(int width, int height, int scene, int* layer_w,
                             lx_d3d_scene_view(scene_view) ? scene_view : NULL, jpt_time_ms());
 }
 
+/* The presenting guest thread's own split of the frame, read where the frame ends. */
+static void sample_guest_split(void) {
+    lx_time_split_t s;
+    lx_spine_take_time_split(&s);
+    fm_time(FM_T_GUEST_LIFTED, s.ms[LX_TIME_LIFTED]);
+    fm_time(FM_T_GUEST_IMPORTS, s.ms[LX_TIME_IMPORTS]);
+    fm_time(FM_T_GUEST_RELEASED, s.ms[LX_TIME_RELEASED]);
+    fm_time(FM_T_GUEST_MACHINE, s.ms[LX_TIME_MACHINE_WAIT]);
+    fm_count(FM_GUEST_IMPORTS, s.imports);
+    fm_count(FM_GUEST_CLOCK_READS, s.clock_reads);
+}
+
 static void frame_presented(int width, int height, const char* kind) {
     tl_frame_end();
     refresh_title();
-    fm_set_detail(lx_overlay_performance_on() || host_perf_logging());
+    /* GPU timestamps go through a ring read without waiting (d3d11_renderer.c, vk_renderer.c): the log always has them. */
+    fm_set_detail(1);
+    if (!s_frames) fm_set_clock_cost(lx_spine_clock_cost_ns());
+    sample_guest_split();
     fm_frame_presented(perf_section_ms(0, perf_section_begin()), gameplay_frame());
     if (++s_frames == 1) lx_log("Linux presentation", "first frame %dx%d %s presented", width, height, kind);
     if (lx_quick_pending()) lx_quick_pump(lx_quick_guest_ops());
@@ -205,20 +224,45 @@ static void frame_presented(int width, int height, const char* kind) {
     if (s_frame_limit && s_frames >= s_frame_limit) lx_abort(LX_STOP, s_frames, "frame presented");
 }
 
+/* While an HD video owns the screen, a present of the game's own picture still counts as its frame. */
+static int hd_video_covers(int width, int height) {
+    if (!video_hd_hold_present()) return 0;
+    if (width == s_mode.width && height == s_mode.height) jpt_presentation_commit(&s_pres, s_generation);
+    lx_overlay_frame_presented(jpt_time_ms());
+    frame_presented(width, height, "HD video");
+    return 1;
+}
+
+/* As d3d11_renderer.c present_view_frame: the game's presents around a level load keep the last picture up. */
+static int load_held(void) { return s_load_hold && s_load_hold(); }
+
 void lx_screen_present_scene(int width, int height) {
-    lx_scene_frame_t f = { width, height, NULL, 0, 0 };
+    lx_scene_frame_t f;
     int window_w = 0, window_h = 0;
-    if (!s_open || !lx_window_backend()->present_scene) return;
+    int64_t mark, now;
+    if (!s_open || !lx_window_backend()->present_scene || hd_video_covers(width, height) || load_held()) return;
+    memset(&f, 0, sizeof f);
+    f.width = width;
+    f.height = height;
     ensure_presentation();
     lx_screen_window_client(&window_w, &window_h);
+    mark = perf_section_begin();
     lx_frontend_frame(width, height, window_w, window_h);
+    f.frontend = lx_frontend_scene_layer(&f.frontend_w, &f.frontend_h, f.frontend_dirty);
     lx_frontend_frame_done();
+    now = perf_section_begin();
+    fm_time(FM_T_FLIP_FRONTEND, perf_section_ms(mark, now));
     lx_overlay_frame_presented(jpt_time_ms());
     video_hd_main_presented();
+    mark = now;
     f.overlay = host_layer(width, height, 1, &f.overlay_w, &f.overlay_h);
+    now = perf_section_begin();
+    fm_time(FM_T_FLIP_HOST_LAYER, perf_section_ms(mark, now));
     if (width == s_mode.width && height == s_mode.height) jpt_presentation_commit(&s_pres, s_generation);
     lx_crash_present_stage(LX_PRESENT_BEGIN);
+    mark = now;
     lx_window_backend()->present_scene(lx_window_backend(), &f);
+    fm_time(FM_T_FLIP_PRESENT, perf_section_ms(mark, perf_section_begin()));
     frame_presented(width, height, "Direct3D scene");
 }
 
@@ -232,6 +276,7 @@ void lx_screen_present(const lx_frame_t* frame) {
         frame_presented(frame->width, frame->height, "HD video");
         return;
     }
+    if (hd_video_covers(frame->width, frame->height) || load_held()) return;
     {
         int window_w = 0, window_h = 0;
         lx_screen_window_client(&window_w, &window_h);

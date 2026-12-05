@@ -107,6 +107,8 @@ void lx_d3d_set_view(int (*scene_shown)(void), float (*tan_half_height)(void));
 int lx_d3d_scene_view(float out[4]);
 /* The guest function that locks the screen, for target_access_reads. */
 void lx_d3d_set_lock_caller(uint32_t (*caller)(void));
+/* Whether the game is drawing its text overlay (aliased glyphs, opaque prompts): a GetDC then only writes. */
+void lx_d3d_set_text_drawing(int (*drawing)(void));
 /* Whether the screen blit in progress only overwrites the screen (NULL: unknown, so it reads). */
 void lx_d3d_set_blt_writes_only(int (*writes_only)(void));
 

@@ -8,6 +8,12 @@
 #include "debug_menu_panel.h"
 #include "text_layer.h"
 
+#ifdef _WIN32
+#include <windows.h>
+
+#include "d3d_legacy.h"
+#endif
+
 extern const unsigned char lx_font_data[];
 extern const unsigned long lx_font_data_size;
 
@@ -74,27 +80,49 @@ static int take_text_layer(dmp_text_layer_t* out) {
     return 1;
 }
 
+static void layer_frame(dmp_frame_t* f, int width, int height, float dpi_scale, const float* scene) {
+    memset(f, 0, sizeof *f);
+    f->view_w = (float)width;
+    f->view_h = (float)height;
+    f->dpi_scale = dpi_scale < 1.0f ? 1.0f : dpi_scale;
+    /* The compass sits in the 3D picture the game draws, which its view-size setting can leave smaller than the frame. */
+    if (scene && scene[0] >= 0.0f && scene[1] >= 0.0f && scene[0] + scene[2] <= 1.001f && scene[1] + scene[3] <= 1.001f) {
+        f->scene_x = scene[0] * f->view_w;
+        f->scene_y = scene[1] * f->view_h;
+        f->scene_w = scene[2] * f->view_w;
+        f->scene_h = scene[3] * f->view_h;
+    }
+    debug_menu_fill_frame(f);
+    if (!s_font_set) dmp_set_fallback_font_memory(lx_font_data, (size_t)lx_font_data_size), s_font_set = 1;
+}
+
 int lx_panel_draw_layer(uint8_t* rgba, int width, int height, float dpi_scale, const float* scene, const char* counter) {
     dmp_frame_t f;
     dmp_text_layer_t text;
-    memset(&f, 0, sizeof f);
     memset(&text, 0, sizeof text);
-    f.view_w = (float)width;
-    f.view_h = (float)height;
-    f.dpi_scale = dpi_scale < 1.0f ? 1.0f : dpi_scale;
-    /* The compass sits in the 3D picture the game draws, which its view-size setting can leave smaller than the frame. */
-    if (scene && scene[0] >= 0.0f && scene[1] >= 0.0f && scene[0] + scene[2] <= 1.001f && scene[1] + scene[3] <= 1.001f) {
-        f.scene_x = scene[0] * f.view_w;
-        f.scene_y = scene[1] * f.view_h;
-        f.scene_w = scene[2] * f.view_w;
-        f.scene_h = scene[3] * f.view_h;
-    }
-    debug_menu_fill_frame(&f);
+    layer_frame(&f, width, height, dpi_scale, scene);
     if (f.hud && take_text_layer(&text)) f.text_layer = &text;
     if (counter && counter[0]) f.counter = counter;
-    if (!s_font_set) dmp_set_fallback_font_memory(lx_font_data, (size_t)lx_font_data_size), s_font_set = 1;
     return dmp_draw_rgba(rgba, width, height, &f, NULL, 0, 0);
 }
+
+#ifdef _WIN32
+/* As debug_menu_win.c debug_menu_overlay: the game's text goes up as its dirty rectangle, the rest is drawn by the GPU. */
+int lx_panel_draw_d3d11(void* device, void* context, void* target, int width, int height, float dpi_scale, const float* scene,
+                        const char* counter) {
+    dmp_frame_t f;
+    dmp_text_layer_t text;
+    memset(&text, 0, sizeof text);
+    layer_frame(&f, width, height, dpi_scale, scene);
+    if (f.hud && present_take_text_layer(&text.texture, &text.legacy_w, &text.legacy_h, &text.left, &text.top, &text.right,
+                                         &text.bottom))
+        f.text_layer = &text;
+    if (counter && counter[0]) f.counter = counter;
+    dmp_draw((struct ID3D11Device*)device, (struct ID3D11DeviceContext*)context, (struct ID3D11RenderTargetView*)target, width,
+             height, &f);
+    return 1;
+}
+#endif
 
 const dml_hits_t* lx_panel_hits(void) { return dmp_hits(); }
 

@@ -4,6 +4,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "frame_metrics.h"
 #include "guest_memory.h"
 #include "guest_ptr.h"
 #include "linux_d3d.h"
@@ -15,6 +16,7 @@
 #include "linux_user32.h"
 #include "linux_vulkan.h"
 #include "linux_window.h"
+#include "perf_sections.h"
 
 #define MAX_OBJECTS LX_DDRAW_OBJECTS
 #define MAX_SURFACE_SIDE 8192u
@@ -1159,7 +1161,11 @@ static uint64_t s_Flip(const uint32_t* a, void* u) {
         if (count < MAX_CHAIN) chain[count++] = m;
         m = surf(m)->next;
     } while (m != front);
-    if (is_front(front)) scene = lx_d3d_flip(chain, count);
+    if (is_front(front)) {
+        const int64_t begin = perf_section_begin();
+        scene = lx_d3d_flip(chain, count);
+        fm_time(FM_T_FLIP_TARGET, perf_section_ms(begin, perf_section_begin()));
+    }
     if (target >= 0) exchange_pixels(surf(front), surf(target));
     else
         for (m = front; surf(m)->next != front; m = surf(m)->next) exchange_pixels(surf(m), surf(surf(m)->next));

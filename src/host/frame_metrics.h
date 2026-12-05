@@ -51,6 +51,8 @@ typedef enum {
     FM_SHADER_BUILDS,       /* shaders compiled or pipelines created */
     FM_SHADER_CACHE_HITS,   /* of them, answered from a persistent cache */
     FM_FIRST_USE_BUILDS,    /* pipelines created at their first draw in a frame (a stall the prewarm missed) */
+    FM_GUEST_IMPORTS,       /* 64-bit host: imports the presenting guest thread called */
+    FM_GUEST_CLOCK_READS,   /* 64-bit host: clock reads its time split took */
     FM_COUNTERS
 } fm_counter_t;
 
@@ -72,6 +74,15 @@ typedef enum {
     FM_T_TEX_PREP_GUEST, /* texture conversion, alpha class, mipmaps and change hash at upload */
     FM_T_TEX_CONVERT,    /* of it, the conversion to BGRA */
     FM_T_TEX_MIPS,       /* of it, the mipmap build */
+    FM_T_GUEST_LIFTED,     /* 64-bit host, presenting guest thread: lifted code and the host code it calls directly */
+    FM_T_GUEST_IMPORTS,    /* host work inside its imports, the guest callbacks they make excluded */
+    FM_T_GUEST_RELEASED,   /* the machine let go: sleeps, waits, yields */
+    FM_T_GUEST_MACHINE,    /* waiting to take the machine back */
+    FM_T_FLIP_TARGET,      /* 64-bit host Flip: the target's CPU and GPU pixels reconciled */
+    FM_T_FLIP_FRONTEND,    /* the HD frontend and loading screen layers */
+    FM_T_FLIP_HOST_LAYER,  /* the host overlay layer drawn on the CPU */
+    FM_T_FLIP_PANEL,       /* the HUD and menus recorded for the GPU */
+    FM_T_FLIP_PRESENT,     /* the renderer's frame: composition, effects, recording, submission, pacing */
     FM_T_FIRST_USE_BUILD,/* time in first-use pipeline creation inside frames */
     FM_TIMERS
 } fm_timer_t;
@@ -154,6 +165,12 @@ void fm_format_overlay(const fm_summary_t* s, char* out, size_t cap);
 int fm_format_threading(const fm_summary_t* s, char* out, size_t cap);
 /* Texture preparation, copies by kind, recorded upload bytes and shader builds; 0 when the scope had none. */
 int fm_format_resources(const fm_summary_t* s, unsigned workers, char* out, size_t cap);
+/* The presenting guest thread's time by what held it (64-bit host); 0 when nobody measured it. clock_ns: one clock read. */
+int fm_format_guest(const fm_summary_t* s, double clock_ns, char* out, size_t cap);
+/* The 64-bit host's Flip split into its stages; 0 where nothing timed them. */
+int fm_format_flip(const fm_summary_t* s, char* out, size_t cap);
+/* The cost of one clock read the guest line charges to profiling. */
+void fm_set_clock_cost(double ns);
 /* The worker count fm_log_summary prints with the resources line. */
 void fm_set_resource_workers(unsigned threads);
 

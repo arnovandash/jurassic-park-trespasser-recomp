@@ -26,5 +26,14 @@ int lx_overlay_compose(const lx_frame_t* in, lx_frame_t* out, uint64_t now_ms);
 /* The overlay alone at the presentation's own size, premultiplied RGBA of w x h (an internal buffer valid until the next call);
  * NULL when nothing shows. dpi_scale and scene as lx_panel_draw_layer's. */
 const uint8_t* lx_overlay_layer(int w, int h, float dpi_scale, const float* scene, uint64_t now_ms);
+/* The renderer draws the HUD, the menus and the counter itself (lx_overlay_draw_panel): lx_overlay_layer then holds the
+ * notices only. */
+void lx_overlay_set_gpu_panel(int on);
+/* The last lx_overlay_layer left the panel to the renderer. */
+int lx_overlay_panel_due(void);
+#ifdef _WIN32
+/* Draws it on the Direct3D 11 device into target (width x height, the layer's size), as lx_panel_draw_d3d11. */
+int lx_overlay_draw_panel_d3d11(void* device, void* context, void* target, int width, int height);
+#endif
 
 #endif

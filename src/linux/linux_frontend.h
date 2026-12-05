@@ -27,6 +27,9 @@ int lx_frontend_frame(int guest_w, int guest_h, int window_w, int window_h);
 int lx_frontend_compose(const lx_frame_t* in, lx_frame_t* out, int window_w, int window_h, int stretch);
 /* The frame is shown: the layer and pointer are cleared until the next frame sets them. */
 void lx_frontend_frame_done(void);
+/* The HD layer a Direct3D scene shows over itself (the loading screen; the 32-bit renderers' set_frontend), with what changed
+ * in it since the last call; NULL when there is none. */
+const uint32_t* lx_frontend_scene_layer(int* w, int* h, int dirty[4]);
 /* A level load ended or the game's UI loop began a frame. */
 void lx_frontend_ui_frame(void);
 

@@ -360,7 +360,6 @@ static int last_move_at(const seen_t* seen, int n, uint32_t lparam) {
  * in-game options closed by themselves (Resume) when Esc was released. */
 static void test_y2chnm(void) {
     const lx_virtual_state_t* v = lx_virtual_state();
-    lx_window_backend_t* b = lx_window_backend();
     seen_t seen[64], first;
     int x, y, n, last, keyups = 0, buttons = 0, stayed = 0;
     unsigned changes;
@@ -480,7 +479,7 @@ static void test_y2chnm(void) {
 
     show_at(GUEST_UI_DIALOG, GUEST_WND_INGAME_OPTIONS, 2);
     pump(NULL, 0);
-    b->set_client_size(b, 1600, 960);
+    lx_virtual_resize(1600, 960);
     send_absolute(800, 480);
     pump(NULL, 0);
     cursor(&x, &y);
@@ -490,7 +489,7 @@ static void test_y2chnm(void) {
     pump(NULL, 0);
     cursor(&x, &y);
     CHECK(x == 0 && y == 0, "Y2CHNM J: the picture's corner is the screen's corner, a black bar is not on the picture (%d, %d)", x, y);
-    b->set_client_size(b, 640, 480);
+    lx_virtual_resize(640, 480);
     send_absolute(320, 240);
     pump(NULL, 0);
     cursor(&x, &y);

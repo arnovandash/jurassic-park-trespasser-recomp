@@ -74,10 +74,13 @@ std::string CanonicalCheatValue(const jpt_cheat_info_t& cheat, const std::string
 // "1440p — 2560 × 1440", or "Original (compatibility size)".
 std::string ResolutionLabel(int preset, jpt_size_t box);
 
-// "1920 × 1080", or "Auto (the picture at the monitor's scale)".
-std::string WindowSizeLabel(const jpt_window_size_t& size);
-// Whether the window fits the monitor's work area as it is.
-bool WindowSizeFits(const jpt_window_size_t& size, const jpt_monitor_t& monitor);
+// "1920 × 1080".
+std::string WindowSizeLabel(jpt_size_t size);
+// The window size a window_size value means: the default for "auto" (earlier launchers) and unreadable text.
+jpt_size_t SavedWindowSize(const std::string& value);
+std::string WindowSizeValue(jpt_size_t size);
+// The same height at another Aspect ratio, as dragons-crown-pro-pc rewrites the window width.
+std::string WindowSizeForAspect(const std::string& value, int aspect);
 
 // Water refraction and Enhanced sky: the Software renderer draws water and sky as the original, so they are greyed out
 // there and keep their stored values for Direct3D 11.

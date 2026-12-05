@@ -92,6 +92,7 @@ typedef struct {
     int started;    /* the first HD frame was shown */
     int stray_line; /* the picture's last row carries a stray line */
     unsigned frames, dropped;
+    unsigned held; /* the game's own presents kept off the screen while the HD picture covers it */
     int32_t last_frame;
     double max_ms;
 } vl_session_t;
@@ -105,6 +106,9 @@ void vl_session_failed(vl_session_t* s);
 void vl_session_end(vl_session_t* s);
 /* After the game's own picture reached the screen: 1 when the overlay must go now. */
 int vl_session_main_presented(vl_session_t* s);
+/* A present of the game's own picture while the HD picture covers it: 1 when it stays off the screen. The 32-bit host shows the
+ * HD picture on its own surface over the game's; a host that presents both through one swap chain keeps it there this way. */
+int vl_session_holds(vl_session_t* s);
 
 /* Pixels of a decoded picture's last row (RGB565 or XRGB1555 codes) that are lit while the three rows above them, the
  * rest of their 4x4 codec block, are black. */

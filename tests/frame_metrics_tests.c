@@ -129,6 +129,53 @@ static void test_counters_and_timers(void) {
     }
 }
 
+/* The guest thread's exclusive split (linux_spine.c) only prints where a spine fed it, with what its own clock reads cost. */
+static void test_guest_split(void) {
+    fm_summary_t s;
+    char line[600];
+    start();
+    frame(10.0, 0);
+    fm_summary(FM_SCOPE_SESSION, &s);
+    CHECK(!fm_format_guest(&s, 25.0, line, sizeof line) && !line[0], "no guest line where no spine counted imports");
+    start();
+    for (int i = 0; i < 4; i++) {
+        fm_count(FM_GUEST_IMPORTS, 100);
+        fm_count(FM_GUEST_CLOCK_READS, 400);
+        fm_time(FM_T_GUEST_LIFTED, 6.0);
+        fm_time(FM_T_GUEST_IMPORTS, 2.0);
+        fm_time(FM_T_GUEST_RELEASED, 1.0);
+        fm_time(FM_T_GUEST_MACHINE, 0.5);
+        frame(10.0, 0);
+    }
+    fm_summary(FM_SCOPE_SESSION, &s);
+    CHECK(fm_format_guest(&s, 25.0, line, sizeof line), "a guest line once imports were counted");
+    CHECK(strstr(line, "lifted code 6.00 ms, host imports 2.00 ms (100 calls, 20.00 us each)") != NULL, "lifted and import time per frame (%s)", line);
+    CHECK(strstr(line, "machine released 1.00 ms") != NULL && strstr(line, "machine lock wait 0.50 ms") != NULL, "released and lock wait (%s)", line);
+    CHECK(strstr(line, "profiling about 0.010 ms (400 clock reads of 25 ns)") != NULL, "the profiler's own cost (%s)", line);
+}
+
+static void test_flip_split(void) {
+    fm_summary_t s;
+    char line[400];
+    start();
+    frame(10.0, 0);
+    fm_summary(FM_SCOPE_SESSION, &s);
+    CHECK(!fm_format_flip(&s, line, sizeof line) && !line[0], "no Flip line where no renderer frame was timed");
+    start();
+    for (int i = 0; i < 4; i++) {
+        fm_time(FM_T_FLIP_TARGET, 1.0);
+        fm_time(FM_T_FLIP_FRONTEND, 0.5);
+        fm_time(FM_T_FLIP_HOST_LAYER, 0.25);
+        fm_time(FM_T_FLIP_PRESENT, 4.0);
+        fm_time(FM_T_FLIP_PANEL, 2.0);
+        frame(10.0, 0);
+    }
+    fm_summary(FM_SCOPE_SESSION, &s);
+    CHECK(fm_format_flip(&s, line, sizeof line), "a Flip line once its parts were timed");
+    CHECK(strstr(line, "target sync 1.00 ms, frontend 0.50 ms, host layer 0.25 ms, renderer frame 4.00 ms (of it the HUD and menus recorded for the GPU 2.00 ms)") != NULL,
+          "each part of the Flip per frame (%s)", line);
+}
+
 static void test_unknown_readback_share(void) {
     fm_summary_t s;
     char line[1400];
@@ -375,6 +422,8 @@ int main(void) {
     test_percentiles_and_lows();
     test_cpu_present_and_rendered();
     test_counters_and_timers();
+    test_guest_split();
+    test_flip_split();
     test_unknown_readback_share();
     test_windows();
     test_gameplay();

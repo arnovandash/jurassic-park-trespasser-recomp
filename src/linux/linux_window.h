@@ -24,6 +24,9 @@ typedef struct {
     int width, height; /* of the guest screen */
     const uint8_t* overlay;
     int overlay_w, overlay_h;
+    const uint32_t* frontend; /* the HD loading screen over the scene: premultiplied BGRA of the view's size, NULL for none */
+    int frontend_w, frontend_h;
+    int frontend_dirty[4]; /* left, top, right, bottom changed since the last scene took it; empty when nothing did */
 } lx_scene_frame_t;
 
 typedef enum {
@@ -53,8 +56,7 @@ typedef struct {
     const char* title;
     int client_w, client_h;
     int resizable, fullscreen;
-    int monitor; /* 1-based, primary first (the Monitor setting); 0: the monitor under the pointer */
-    int auto_size; /* Window size Auto: the client is content, shown at the monitor's scale */
+    int monitor; /* 1-based, primary first (the Monitor setting); 0: the primary one */
 } lx_window_desc_t;
 
 typedef struct {
@@ -68,7 +70,6 @@ struct lx_window_backend {
     int (*open)(lx_window_backend_t* b, const lx_window_desc_t* desc);
     void (*close)(lx_window_backend_t* b);
     void (*set_title)(lx_window_backend_t* b, const char* title);
-    void (*set_client_size)(lx_window_backend_t* b, int w, int h);
     void (*client_size)(lx_window_backend_t* b, int* w, int* h);
     void (*set_visible)(lx_window_backend_t* b, int visible);
     /* Waits up to timeout_ms (0 = poll) for one event; LX_EV_NONE when none came. */
@@ -120,6 +121,8 @@ const lx_virtual_state_t* lx_virtual_state(void);
 void lx_virtual_reset(void);
 void lx_virtual_set_refuse_relative(int refuse);
 void lx_virtual_set_display_scale(float scale);
+/* The window system resizes the virtual window, as a user dragging its frame would. */
+void lx_virtual_resize(int w, int h);
 /* The overlay of the last frame presented, premultiplied RGBA; NULL when it had none. */
 const uint8_t* lx_virtual_overlay(int* w, int* h);
 /* Writes the last presented frame as a binary PPM (P6); 0 when there is none or the file cannot be written. */

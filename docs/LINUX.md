@@ -116,8 +116,9 @@ report is in the log, which the launcher's **Logs folder** button opens.
 * **When Vulkan cannot start** the program does not stop silently: the renderer policy falls back to Software for this run, an SDL
   message box (no external tool) and stderr say why, name the log, and state that the saved renderer setting was not changed. The
   launcher still opens and shows the Vulkan device list (empty when there is none).
-* **Window.** `Monitor`, `Display mode` (borderless starts fullscreen on that monitor) and `Window size` reach the SDL window; F11
-  switches fullscreen and saves `display_mode`. The SDL window carries the port icon and the application ID below.
+* **Window.** The SDL window is created hidden at `Window size`, fitted into the usable area of the `Monitor` setting's display,
+  switched to `Display mode` (borderless is desktop fullscreen) and only then shown; the game's own display modes and window
+  requests never resize it. F11 switches fullscreen, returns to the windowed size the window had, and saves `display_mode`. The SDL window carries the port icon and the application ID below.
 
 ### Application identity
 

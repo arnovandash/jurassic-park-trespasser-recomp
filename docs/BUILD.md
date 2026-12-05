@@ -158,7 +158,7 @@ the game. The table is the 32-bit reference host's; the 64-bit program does not 
 | `--texture-filter original\|nearest\|bilinear\|anisotropic4\|anisotropic8\|anisotropic16` | d3d11 and Vulkan texture filtering (default anisotropic16; `point`, `trilinear` for diagnostics) |
 | `--msaa 0\|2\|4\|8` | d3d11 multisampling (default 4; reduced to what the GPU supports, and logged) |
 | `--vsync on\|off`, `--show-fps on\|off` | VSync (default on), FPS in the title (default on) |
-| `--display-mode windowed\|borderless`, `--monitor N`, `--window-size auto\|WxH`, `--presentation letterbox\|stretch` | window settings (defaults windowed, 1, auto, letterbox) |
+| `--display-mode windowed\|borderless`, `--monitor N`, `--window-size WxH`, `--presentation letterbox\|stretch` | window settings (defaults windowed, 1, 1920x1080, letterbox) |
 | `--watchdog N` | stop after N seconds and report where execution was |
 | `--perf-log` | performance lines every 5 s, renderer summaries every 60 s, the `perf-detail` exit and slow-frame breakdowns and a sampled guest CPU profile (diagnostics; off by default) |
 | `--lifted-water` | run the lifted water, occlusion and polygon-submission functions instead of their host kernels (comparison) |

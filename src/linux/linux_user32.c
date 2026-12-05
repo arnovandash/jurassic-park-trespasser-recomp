@@ -780,7 +780,7 @@ static uint64_t u_SetWindowPos(const uint32_t* a, void* u) {
     if (a[0] == s_main && !(flags & SWP_NOSIZE)) {
         int cw, ch;
         client_of(w, &cw, &ch);
-        lx_screen_set_client_size(cw, ch);
+        lx_screen_guest_resized(cw, ch);
     }
     if (flags & SWP_SHOWWINDOW) show_window(w, SW_SHOW);
     return 1;

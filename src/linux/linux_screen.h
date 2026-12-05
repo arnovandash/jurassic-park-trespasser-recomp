@@ -5,6 +5,7 @@
 
 #include <stdint.h>
 
+#include "jpt_config.h"
 #include "linux_window.h"
 
 typedef struct {
@@ -22,7 +23,10 @@ int lx_screen_window_is_open(void);
 void lx_screen_window_close(void);
 void lx_screen_set_visible(int visible);
 void lx_screen_window_client(int* w, int* h);
-void lx_screen_set_client_size(int w, int h);
+/* The guest resized its window (SetWindowPos, MoveWindow): the host window stays as the player has it. */
+void lx_screen_guest_resized(int w, int h);
+/* The window the settings ask for: size, monitor and display mode (the SDL3 backend; other backends take the guest's size). */
+void lx_screen_window_request(const jpt_config_t* settings, lx_window_desc_t* d);
 
 /* Shows a frame of the guest's screen. */
 void lx_screen_present(const lx_frame_t* frame);
@@ -40,6 +44,8 @@ void lx_screen_guest_to_overlay(int gx, int gy, int* ox, int* oy);
 /* While held() says so, the guest's DirectDraw presents are not shown (ui_canvas_present_held); NULL: never. */
 void lx_screen_set_present_hold(int (*held)(void));
 int lx_screen_present_held(void);
+/* Asked for every present of the game's picture, scene or frame (loading_hd_present_held); NULL: never. */
+void lx_screen_set_load_hold(int (*held)(void));
 unsigned lx_screen_frames(void);
 /* Headless runs: ends the run (LX_STOP) after this many frames were presented; 0 = never. */
 void lx_screen_set_frame_limit(unsigned frames);

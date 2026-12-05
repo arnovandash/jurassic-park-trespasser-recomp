@@ -313,6 +313,7 @@ static void log_finish(void) {
     else
         host_log("video", "%s finished: %u frames, %u dropped, max processing %.1f ms", V.name, s->frames, s->dropped,
                  s->max_ms);
+    if (s->held) host_log("video", "%s: %u presents of the game's own picture kept under the HD picture", V.name, s->held);
 }
 
 #ifdef JPT_NATIVE32
@@ -559,6 +560,7 @@ static int show_frame_host(const uint8_t* bits, long pitch, int screen_w, int sc
                            int black, const char** why) {
     vh_frame_t f;
     vl_layout_t layout;
+    const int was_w = V.chain_w, was_h = V.chain_h;
     int first_row;
     if (black) return vh_host_show(NULL, &layout, &V.chain_w, &V.chain_h, why);
     memset(&f, 0, sizeof f);
@@ -581,6 +583,9 @@ static int show_frame_host(const uint8_t* bits, long pitch, int screen_w, int sc
     }
     f.stray_line = V.session.stray_line;
     if (!vh_host_show(&f, &layout, &V.chain_w, &V.chain_h, why)) return 0;
+    if (V.logged_start && (was_w != V.chain_w || was_h != V.chain_h))
+        host_log("video", "%s: HD presentation now %dx%d (picture %dx%d at %d,%d)", V.name, V.chain_w, V.chain_h,
+                 layout.video.w, layout.video.h, layout.video.x, layout.video.y);
     log_start(p, &f.policy, &layout);
     return 1;
 }
@@ -595,7 +600,8 @@ int video_hd_present_frame(const uint8_t* bits, long pitch, int screen_w, int sc
     if (!guest_read32(V.player + PLAYER_RASTER, &raster) || !guest_readable(V.player + PLAYER_BUFFER_PATH, 2)) return 0;
     show = vl_session_route(&V.session, vh_host_hardware(), raster && raster != NULL_RASTER,
                             MEM8(V.player + PLAYER_FIRST_PENDING) != 0, MEM8(V.player + PLAYER_BUFFER_PATH) != 0);
-    if (show == VL_SHOW_CLASSIC || !read_player(&p)) return 0;
+    if (show == VL_SHOW_CLASSIC) return vl_session_holds(&V.session);
+    if (!read_player(&p)) return 0;
     start = now_ms();
     if (!show_frame_host(bits, pitch, screen_w, screen_h, rgb565, &p, show == VL_SHOW_BLACK, &why)) {
         warn_once(why);
@@ -644,6 +650,8 @@ void video_hd_release(void) {
 void video_hd_main_presented(void) {
     if (V.session.overlay && vl_session_main_presented(&V.session)) s_palette.valid = 0;
 }
+
+int video_hd_hold_present(void) { return vl_session_holds(&V.session); }
 
 void video_hd_release(void) {
     if (V.session.playing && V.session.overlay) vl_session_failed(&V.session);

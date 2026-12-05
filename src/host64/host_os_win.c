@@ -1,4 +1,6 @@
 #ifdef _WIN32
+#include <string.h>
+
 #include "host_os.h"
 
 #ifndef WIN32_LEAN_AND_MEAN
@@ -16,40 +18,79 @@ void hos_unlock_rd(hos_rwlock_t* lock) { ReleaseSRWLockShared((PSRWLOCK)lock); }
 void hos_unlock_wr(hos_rwlock_t* lock) { ReleaseSRWLockExclusive((PSRWLOCK)lock); }
 void hos_atomic_inc(volatile int32_t* value) { InterlockedIncrement((volatile LONG*)value); }
 
+#define PAGE 0x1000u
+
+/* One byte per 4 KB page of the single reservation, as on POSIX: VirtualQuery is a system call whose cost grows with the
+ * committed run around the address, and every guest pointer the host checks went through it. */
+static uint8_t* s_base;
+static size_t s_size;
+static uint8_t* s_state;
+
 static DWORD win_prot(int prot) {
     return prot == HOS_PROT_RW ? PAGE_READWRITE : prot == HOS_PROT_R ? PAGE_READONLY : PAGE_NOACCESS;
 }
 
+/* VirtualAlloc, VirtualFree and VirtualProtect act on every page the range touches. */
+static void set_state(const uint8_t* at, size_t size, uint8_t value) {
+    size_t first, end;
+    if (!s_state || at < s_base || (size_t)(at - s_base) >= s_size) return;
+    first = (size_t)(at - s_base) / PAGE;
+    end = ((size_t)(at - s_base) + (size ? size : 1) + PAGE - 1) / PAGE;
+    if (end > s_size / PAGE) end = s_size / PAGE;
+    memset(s_state + first, value, end - first);
+}
+
 uint8_t* hos_reserve(uint64_t preferred_base, size_t size, int require) {
     uint8_t* p = NULL;
+    if (s_base) return NULL;
     if (preferred_base) p = (uint8_t*)VirtualAlloc((void*)(uintptr_t)preferred_base, size, MEM_RESERVE, PAGE_NOACCESS);
     if (!p && !(preferred_base && require)) p = (uint8_t*)VirtualAlloc(NULL, size, MEM_RESERVE, PAGE_NOACCESS);
-    return p;
+    if (!p) return NULL;
+    s_state = (uint8_t*)VirtualAlloc(NULL, size / PAGE, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
+    if (!s_state) {
+        VirtualFree(p, 0, MEM_RELEASE);
+        return NULL;
+    }
+    s_base = p;
+    s_size = size;
+    return s_base;
 }
 
 void hos_release(uint8_t* base, size_t size) {
     (void)size;
     VirtualFree(base, 0, MEM_RELEASE);
+    if (s_state) VirtualFree(s_state, 0, MEM_RELEASE);
+    s_state = NULL;
+    s_base = NULL;
+    s_size = 0;
 }
 
-int hos_commit(uint8_t* at, size_t size, int prot) { return VirtualAlloc(at, size, MEM_COMMIT, win_prot(prot)) != NULL; }
-int hos_decommit(uint8_t* at, size_t size) { return VirtualFree(at, size, MEM_DECOMMIT) != 0; }
+int hos_commit(uint8_t* at, size_t size, int prot) {
+    if (!VirtualAlloc(at, size, MEM_COMMIT, win_prot(prot))) return 0;
+    set_state(at, size, (uint8_t)prot);
+    return 1;
+}
+
+int hos_decommit(uint8_t* at, size_t size) {
+    if (!VirtualFree(at, size, MEM_DECOMMIT)) return 0;
+    set_state(at, size, HOS_PROT_NONE);
+    return 1;
+}
 
 int hos_protect(uint8_t* at, size_t size, int prot) {
     DWORD old;
-    return VirtualProtect(at, size, win_prot(prot), &old) != 0;
+    if (!VirtualProtect(at, size, win_prot(prot), &old)) return 0;
+    set_state(at, size, (uint8_t)prot);
+    return 1;
 }
 
 int hos_accessible(const uint8_t* at, size_t len, int writable) {
-    uint64_t a = (uint64_t)(uintptr_t)at, end = a + (len ? len : 1);
-    DWORD ok = writable ? (PAGE_READWRITE | PAGE_WRITECOPY) : (PAGE_READONLY | PAGE_READWRITE | PAGE_WRITECOPY);
-    while (a < end) {
-        MEMORY_BASIC_INFORMATION mbi;
-        if (!VirtualQuery((void*)(uintptr_t)a, &mbi, sizeof mbi) || mbi.State != MEM_COMMIT || !(mbi.Protect & ok) ||
-            (mbi.Protect & PAGE_GUARD))
-            return 0;
-        a = (uint64_t)(uintptr_t)mbi.BaseAddress + mbi.RegionSize;
-    }
+    size_t first, last;
+    if (!s_base || at < s_base || (size_t)(at - s_base) + (len ? len : 1) > s_size) return 0;
+    first = (size_t)(at - s_base) / PAGE;
+    last = ((size_t)(at - s_base) + (len ? len : 1) - 1) / PAGE;
+    for (; first <= last; first++)
+        if (s_state[first] < (writable ? HOS_PROT_RW : HOS_PROT_R)) return 0;
     return 1;
 }
 

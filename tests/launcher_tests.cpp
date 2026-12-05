@@ -318,14 +318,20 @@ static void TestWindowAndMonitor() {
     CHECK(!jpt_parse_size("100x100", &w, &h) && !jpt_parse_size("1920x1080x", &w, &h));
     CHECK(jpt_monitor_index(1, 2) == 0 && jpt_monitor_index(2, 3) == 1);
     CHECK(jpt_monitor_index(5, 2) == 0 && jpt_monitor_index(0, 2) == 0 && jpt_monitor_index(1, 0) == 0);
-    bool sizes_ok = std::string(jpt_window_sizes[0].key) == "auto";
-    for (int i = 1; i < JPT_WINDOW_SIZE_COUNT; ++i) {
-        jpt_config_t c;
-        jpt_config_defaults(&c);
-        sizes_ok = sizes_ok && jpt_config_apply(&c, JPT_KEY_WINDOW_SIZE, jpt_window_sizes[i].key) &&
-                   c.window_w == jpt_window_sizes[i].width;
-    }
-    CHECK(sizes_ok);
+    jpt_size_t sizes[JPT_WINDOW_HEIGHT_COUNT];
+    jpt_window_sizes_for(jpt_aspect_index("16:9"), sizes);
+    CheckSize(sizes[0], 1280, 720);
+    CheckSize(sizes[2], 1920, 1080);
+    CheckSize(sizes[4], 3840, 2160);
+    jpt_window_sizes_for(jpt_aspect_index("4:3"), sizes);
+    CheckSize(sizes[2], 1440, 1080);
+    jpt_window_sizes_for(jpt_aspect_index("32:9"), sizes);
+    CheckSize(sizes[3], 5120, 1440);
+    jpt_config_t c;
+    jpt_config_defaults(&c);
+    CHECK(c.window_w == JPT_DEFAULT_WINDOW_W && c.window_h == JPT_DEFAULT_WINDOW_H);
+    CHECK(jpt_config_apply(&c, JPT_KEY_WINDOW_SIZE, "3440x1440") && c.window_w == 3440 && c.window_h == 1440);
+    CHECK(jpt_config_apply(&c, JPT_KEY_WINDOW_SIZE, "auto") && c.window_w == 1920 && c.window_h == 1080);
 }
 
 static void TestMsaa() {
@@ -343,7 +349,7 @@ static void TestMsaa() {
 static void TestSettings(const fs::path& dir) {
     jpt_config_t c;
     jpt_config_defaults(&c);
-    CHECK(c.show_launcher && !c.borderless && c.monitor == 1 && c.window_w == 0 && !c.stretch && c.hardware);
+    CHECK(c.show_launcher && !c.borderless && c.monitor == 1 && c.window_w == 1920 && !c.stretch && c.hardware);
     CHECK(c.render_preset == JPT_RENDER_NATIVE && c.aspect == JPT_ASPECT_16_9 && c.texture_filter == JPT_FILTER_ANISO16);
     CHECK(c.msaa == 4 && c.hardware && !c.stretch && !c.borderless);
     CHECK(c.vsync && c.show_fps && !c.skip_intro);

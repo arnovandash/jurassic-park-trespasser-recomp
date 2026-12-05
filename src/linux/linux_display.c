@@ -59,10 +59,6 @@ int lx_display_registry_value(const char* name, uint32_t* value) {
     return 1;
 }
 
-jpt_size_t lx_display_initial_client(jpt_size_t content, unsigned dpi, int frame_w, int frame_h, int work_w, int work_h) {
-    return jpt_fit_window(jpt_client_size_for_dpi(content, dpi), frame_w, frame_h, work_w, work_h);
-}
-
 static void screen_limit(int* width, int* height) {
     *width = *height = 0;
     if (S.configured) lx_display_monitor_size(S.monitor, width, height);

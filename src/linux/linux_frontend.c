@@ -48,12 +48,27 @@ static struct {
     uint32_t* canvas_pixels;
     int subtitled;
     lx_frontend_stats_t stats;
+    const uint32_t* taken; /* the layer a scene last took, and its size */
+    int taken_w, taken_h;
+    fe_rect_t dirty;
 } S = { .enabled = 1 };
 
 /* ---- what the shared front end asks of the host ---- */
 
+static void add_dirty(fe_rect_t r) {
+    if (fe_rect_empty(r)) return;
+    if (fe_rect_empty(S.dirty)) {
+        S.dirty = r;
+        return;
+    }
+    if (r.left < S.dirty.left) S.dirty.left = r.left;
+    if (r.top < S.dirty.top) S.dirty.top = r.top;
+    if (r.right > S.dirty.right) S.dirty.right = r.right;
+    if (r.bottom > S.dirty.bottom) S.dirty.bottom = r.bottom;
+}
+
 void fe_host_layer(const uint32_t* pixels, int w, int h, const fe_rect_t* dirty) {
-    (void)dirty;
+    if (pixels && dirty) add_dirty(*dirty);
     S.layer = pixels;
     S.layer_w = pixels ? w : 0;
     S.layer_h = pixels ? h : 0;
@@ -85,7 +100,17 @@ int fe_host_frame_size(int guest_w, int guest_h, int* w, int* h) {
     return 1;
 }
 
-int fe_host_loading_size(int guest_w, int guest_h, int* w, int* h) { return fe_host_frame_size(guest_w, guest_h, w, h); }
+/* A window no larger than the game's 640x480 art would leave that art tiny in a larger game screen: the HD picture is then
+ * painted at a whole multiple of the view and scaled into it. */
+int fe_host_loading_size(int guest_w, int guest_h, int* w, int* h) {
+    if (!fe_host_frame_size(guest_w, guest_h, w, h)) return 0;
+    if (guest_w > FE_CANVAS_W && guest_h > FE_CANVAS_H) {
+        int k = 1;
+        while (k < 8 && (*w * k <= FE_CANVAS_W || *h * k <= FE_CANVAS_H)) k++;
+        *w *= k, *h *= k;
+    }
+    return 1;
+}
 
 int fe_host_layer_available(void) { return S.enabled; }
 
@@ -175,9 +200,13 @@ int fe_host_level_file(const char* path, char* out, size_t cap) {
 void fe_host_notice(const char* text) { lx_overlay_notice(text, jpt_time_ms()); }
 
 /* Window centring is ui_canvas.c's, which tells the front end. */
-void lx_frontend_install(void) { loading_hd_install(); }
+void lx_frontend_install(void) {
+    loading_hd_install();
+    lx_screen_set_load_hold(loading_hd_present_held);
+}
 
 void lx_frontend_reset(void) {
+    lx_screen_set_load_hold(NULL);
     const int enabled = S.enabled;
     frontend_hd_release();
     free(S.out);
@@ -228,6 +257,20 @@ int lx_frontend_frame(int guest_w, int guest_h, int window_w, int window_h) {
         else frontend_hd_idle();
     }
     return S.layer != NULL || S.subtitled;
+}
+
+const uint32_t* lx_frontend_scene_layer(int* w, int* h, int dirty[4]) {
+    dirty[0] = dirty[1] = dirty[2] = dirty[3] = 0;
+    if (!S.layer || S.layer_w <= 0 || S.layer_h <= 0) return NULL;
+    if (S.layer != S.taken || S.layer_w != S.taken_w || S.layer_h != S.taken_h) S.dirty = fe_rect(0, 0, S.layer_w, S.layer_h);
+    S.taken = S.layer, S.taken_w = S.layer_w, S.taken_h = S.layer_h;
+    if (!fe_rect_empty(S.dirty)) {
+        dirty[0] = S.dirty.left, dirty[1] = S.dirty.top, dirty[2] = S.dirty.right, dirty[3] = S.dirty.bottom;
+        memset(&S.dirty, 0, sizeof S.dirty);
+    }
+    *w = S.layer_w;
+    *h = S.layer_h;
+    return S.layer;
 }
 
 void lx_frontend_frame_done(void) {

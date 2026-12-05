@@ -261,7 +261,7 @@ they are never read from or written to the file.
 | `show_launcher` | 1, 0 | 1 |
 | `display_mode` | `windowed`, `borderless` | `windowed` (F11 saves it) |
 | `monitor` | 1-based, primary first | 1 |
-| `window_size` | `auto`, `WxH` | `auto` |
+| `window_size` | `WxH`; the launcher offers 720, 900, 1080, 1440 and 2160 lines at the aspect ratio | `1920x1080` (an earlier launcher's `auto` reads as it) |
 | `presentation` | `letterbox`, `stretch` | `letterbox` |
 | `renderer` | Windows: `d3d11`, `vulkan`, `software`; Linux: `auto`, `vulkan`, `software` | Windows `d3d11`; Linux `auto` (Vulkan) |
 | `graphics_card` | the card's name as the launcher lists it | empty: the first usable card |
@@ -370,6 +370,10 @@ the English sample). The only files written at run time are a translated copy of
 `user_data\cache\menu-text\<language>`, rebuilt at every start; deleting them changes nothing.
 
 ## Resolutions
+
+The game window is created hidden at `window_size`, fitted with its borders into the usable area of the Monitor
+setting's display, switched to the Display mode and only then shown. The game's own display modes and window requests
+never resize it: a size you give it stays through videos, loading, gameplay and menus, and F11 returns to it.
 
 Five sizes are kept apart:
 

@@ -26,6 +26,7 @@
 #include "jpt_hash.h"
 #include "jpt_port.h"
 #include "jpt_string_table.h"
+#include "jpt_window_fit.h"
 #include "options.h"
 #include "os_file.h"
 #include "pe_resources.h"
@@ -550,11 +551,15 @@ static void TestSteamDeck1280x800() {
     const int page_count = static_cast<int>(std::size(kPageOrder));
     CHECK(trg::layout::SidebarHeight(page_count) <= body);
     CHECK(trg::layout::SidebarWidth(1280.0f, 1.0f) + 600.0f <= 1280.0f);
-    jpt_monitor_t m{};
-    m.bounds = {0, 0, 1280, 800};
-    m.work = {0, 0, 1280, 800};
-    CHECK(WindowSizeFits(jpt_window_sizes[0], m) && WindowSizeFits(jpt_window_sizes[1], m));
-    CHECK(!WindowSizeFits(jpt_window_sizes[3], m));
+    CHECK(SavedWindowSize("auto").width == 1920 && SavedWindowSize("").height == 1080);
+    CHECK(SavedWindowSize("2560x1440").width == 2560 && WindowSizeValue({2560, 1440}) == "2560x1440");
+    CHECK(WindowSizeForAspect("2560x1440", jpt_aspect_index("21:9")) == "3413x1440");
+    CHECK(WindowSizeForAspect("auto", jpt_aspect_index("4:3")) == "1440x1080");
+    jpt_size_t sizes[JPT_WINDOW_HEIGHT_COUNT];
+    jpt_window_sizes_for(jpt_aspect_index("16:10"), sizes);
+    CHECK(sizes[0].width == 1152 && sizes[2].width == 1728 && sizes[4].height == 2160);
+    const jpt_window_fit_t fit = jpt_fit_window_to_area(1920, 1080, jpt_estimated_borders(1.0f), 0, 0, 1280, 800);
+    CHECK(fit.width == 1280 && fit.height == 720 && fit.x == 0 && fit.y == 60);
     CHECK(FormatLinuxOperatingSystem("SteamOS", "Valve", "Jupiter") == "Steam Deck: SteamOS");
     CHECK(FormatLinuxOperatingSystem("SteamOS", "Valve", "Galileo") == "Steam Deck: SteamOS");
     CHECK(FormatLinuxOperatingSystem("Ubuntu 24.04", "LENOVO", "ThinkPad") == "Linux: Ubuntu 24.04");

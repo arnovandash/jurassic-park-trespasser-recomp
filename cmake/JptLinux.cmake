@@ -207,6 +207,11 @@ add_library(jpt_imgui_linux STATIC ${JPT_IMGUI_DIR}/imgui.cpp ${JPT_IMGUI_DIR}/i
 target_include_directories(jpt_imgui_linux SYSTEM PUBLIC ${JPT_IMGUI_DIR})
 set_target_properties(jpt_imgui_linux PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON)
 target_compile_options(jpt_imgui_linux PRIVATE ${JPT_NO_WARNINGS} ${JPT_CXX_NO_RTTI})
+if(WIN32)
+  # The HUD and menus draw on the renderer's own device, as the 32-bit Direct3D 11 host draws them (debug_menu_panel.cpp dmp_draw).
+  target_sources(jpt_imgui_linux PRIVATE ${JPT_IMGUI_DIR}/backends/imgui_impl_dx11.cpp)
+  target_link_libraries(jpt_imgui_linux PUBLIC d3d11 d3dcompiler)
+endif()
 add_library(jpt_panel_model_linux STATIC src/host/minimap.c src/host/minimap_terrain.c src/host/compass_policy.c src/host/debug_menu_layout.c)
 target_include_directories(jpt_panel_model_linux PUBLIC src/host)
 target_compile_options(jpt_panel_model_linux PRIVATE ${JPT_LINUX_WARNINGS} ${JPT_LINUX_COMPAT})

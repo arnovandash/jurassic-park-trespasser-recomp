@@ -10,6 +10,7 @@
 #include "guest_memory.h"
 #include "guest_ptr.h"
 #include "guest_thunks.h"
+#include "jpt_render_queue.h"
 
 static int g_checks, g_failures;
 
@@ -78,6 +79,36 @@ static void test_conversions_refuse_mistakes(void) {
     gm_heap_free(slot);
 }
 
+/* Every import checks its guest pointers, so the check follows the pages' state without asking the kernel. */
+static void test_checks_follow_the_page_state(void) {
+    const uint32_t lo = gm_reserve(0, 0x40000u, "page state");
+    const uint32_t heap = gm_heap_alloc(0x10000u, 1);
+    volatile uintptr_t sink = 0;
+    int64_t begin;
+    const int calls = 200000;
+    CHECK(lo != 0 && heap != 0, "a reservation and a heap block for the checks");
+    if (!lo || !heap) return;
+    CHECK(!gm_ptr_checked(lo, 4, 0), "a reserved page is not readable before its commit");
+    CHECK(gm_commit(lo, 0x20000u, GM_PROT_RW), "commit 128 KB");
+    CHECK(gm_ptr_checked(lo, 4, 1) && gm_ptr_checked(lo + 0x1FFFCu, 4, 1), "both ends of the commit are writable");
+    CHECK(!gm_ptr_checked(lo + 0x1FFFEu, 4, 0), "a range running past the commit is refused");
+    CHECK(gm_protect(lo + 0x10000u, GM_PAGE, GM_PROT_R), "one page read-only");
+    CHECK(gm_ptr_checked(lo + 0x10000u, 4, 0) && !gm_ptr_checked(lo + 0x10000u, 4, 1), "the read-only page reads but does not write");
+    CHECK(gm_ptr_checked(lo, 0x20000u, 0) && !gm_ptr_checked(lo, 0x20000u, 1), "a range over it reads, and does not write");
+    CHECK(gm_protect(lo + 0x10000u, GM_PAGE, GM_PROT_NONE) && !gm_ptr_checked(lo + 0x10FFCu, 4, 0), "an inaccessible page refuses reads");
+    CHECK(gm_decommit(lo, 0x10000u) && !gm_ptr_checked(lo, 4, 0) && gm_ptr_checked(lo + 0x11000u, 4, 1),
+          "a decommit takes only its own pages");
+    CHECK(gm_release(lo) && !gm_ptr_checked(lo + 0x11000u, 4, 0), "a release takes the rest");
+    begin = jpt_rq_now_ns();
+    for (int i = 0; i < calls; i++) sink += (uintptr_t)gm_ptr_checked(heap + (uint32_t)(i & 0xFF) * 4u, 4, 1);
+    printf("  %.1f ns per 4-byte guest pointer check in the heap\n", (double)(jpt_rq_now_ns() - begin) / calls);
+    begin = jpt_rq_now_ns();
+    for (int i = 0; i < calls; i++) sink += (uintptr_t)gm_ptr_checked(heap, 0x10000u, 0);
+    printf("  %.1f ns per 64 KB guest pointer check in the heap\n", (double)(jpt_rq_now_ns() - begin) / calls);
+    CHECK(sink != 0, "the heap block passed every check");
+    gm_heap_free(heap);
+}
+
 int main(void) {
     if (!gm_init(0, 0) || !ht_init()) {
         printf("cannot reserve the guest window\n");
@@ -86,6 +117,7 @@ int main(void) {
     test_window_is_far_from_low_addresses();
     test_raw_guest_addresses_fault();
     test_conversions_refuse_mistakes();
+    test_checks_follow_the_page_state();
     gm_shutdown();
     printf("linux_guest_ptr_tests: %d checks, %d failures\n", g_checks, g_failures);
     return g_failures ? 1 : 0;

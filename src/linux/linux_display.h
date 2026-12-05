@@ -23,7 +23,5 @@ int lx_display_mode_listed(int width, int height);
 int lx_display_monitor_size(int setting, int* width, int* height);
 /* The render box of the settings in a window of window_w x window_h pixels (Native takes the monitor's size). */
 jpt_size_t lx_display_box(const jpt_config_t* cfg, int window_w, int window_h);
-/* The first window, placed as the x86 host places it: content at the monitor's scale, reduced in its shape to fit the work area. */
-jpt_size_t lx_display_initial_client(jpt_size_t content, unsigned dpi, int frame_w, int frame_h, int work_w, int work_h);
 
 #endif

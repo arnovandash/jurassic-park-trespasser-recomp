@@ -7,6 +7,7 @@
 #include <SDL3/SDL.h>
 
 #include "host_policy.h"
+#include "jpt_window_fit.h"
 #include "linux_window.h"
 
 static int g_checks, g_failures;
@@ -93,6 +94,48 @@ static lx_window_backend_t* open_window(void) {
     return b;
 }
 
+/* The client size a request gets on the dummy driver's primary display, whose window borders are not known. */
+static void expected_size(int width, int height, int* w, int* h) {
+    const SDL_DisplayID display = SDL_GetPrimaryDisplay();
+    SDL_Rect usable = { 0, 0, 0, 0 };
+    jpt_window_fit_t f;
+    SDL_GetDisplayUsableBounds(display, &usable);
+    f = jpt_fit_window_to_area(width, height, jpt_estimated_borders(SDL_GetDisplayContentScale(display)), usable.x, usable.y,
+                               usable.w, usable.h);
+    *w = f.width, *h = f.height;
+}
+
+static SDL_Window* only_window(void) {
+    int count = 0;
+    SDL_Window** windows = SDL_GetWindows(&count);
+    SDL_Window* window = windows && count > 0 ? windows[0] : NULL;
+    SDL_free(windows);
+    return window;
+}
+
+/* As dragons-crown-pro-pc: fitted while hidden, fullscreen returns to that size, and a size the user gives survives it. */
+static void test_window_policy(void) {
+    lx_window_backend_t* b = lx_sdl_backend();
+    lx_window_desc_t d;
+    int w = 0, h = 0, ew = 0, eh = 0;
+    memset(&d, 0, sizeof d);
+    d.title = "policy", d.client_w = 1920, d.client_h = 1080, d.resizable = 1, d.fullscreen = 1, d.monitor = 1;
+    CHECK(b->open(b, &d), "a borderless window opens (%s)", SDL_GetError());
+    b->set_visible(b, 1);
+    CHECK(lx_sdl_fullscreen(), "and is fullscreen once shown");
+    expected_size(1920, 1080, &ew, &eh);
+    b->toggle_fullscreen(b);
+    SDL_GetWindowSize(only_window(), &w, &h);
+    CHECK(!lx_sdl_fullscreen() && w == ew && h == eh && !(w == 640 && h == 480), "F11 gives the requested size fitted to the screen (%dx%d, expected %dx%d)", w, h, ew, eh);
+    SDL_SetWindowSize(only_window(), 700, 500);
+    SDL_SyncWindow(only_window());
+    b->toggle_fullscreen(b);
+    b->toggle_fullscreen(b);
+    SDL_GetWindowSize(only_window(), &w, &h);
+    CHECK(w == 700 && h == 500, "a size the user gave the window survives fullscreen (%dx%d)", w, h);
+    b->destroy(b);
+}
+
 /* The Monitor setting names a display (primary first); one that does not exist leaves the choice to the window system. */
 static void test_monitor_and_size(void) {
     lx_window_backend_t* b = lx_sdl_backend();
@@ -113,7 +156,7 @@ static void test_window_lifecycle_1280x800(void) {
     lx_window_backend_t* b = lx_sdl_backend();
     lx_window_desc_t d;
     lx_event_t ev;
-    int w = 0, h = 0;
+    int w = 0, h = 0, ew = 0, eh = 0;
     memset(&d, 0, sizeof d);
     d.title = "deck", d.client_w = 1280, d.client_h = 800, d.resizable = 1;
     CHECK(b->open(b, &d), "a 1280x800 window opens (%s)", SDL_GetError());
@@ -124,7 +167,8 @@ static void test_window_lifecycle_1280x800(void) {
     ev = next(b);
     CHECK(ev.kind == LX_EV_NONE, "hidden/minimized/restored/shown cycle does not fail or emit spurious input");
     b->client_size(b, &w, &h);
-    CHECK(w == 1280 && h == 800, "client size remains 1280x800 after lifecycle events (%dx%d)", w, h);
+    expected_size(1280, 800, &ew, &eh);
+    CHECK(w == ew && h == eh, "client size remains the fitted 1280x800 after lifecycle events (%dx%d, expected %dx%d)", w, h, ew, eh);
     b->destroy(b);
 }
 
@@ -255,6 +299,7 @@ int main(void) {
         b->destroy(b);
     }
     test_monitor_and_size();
+    test_window_policy();
     test_window_lifecycle_1280x800();
     CHECK(!relative_motion_accepted(1, 5, 10) && relative_motion_accepted(1, 10, 10) && !relative_motion_accepted(0, 99, 1),
           "motion stamped before relative mode began is not accepted (SDL stamps pushed events itself: the shared rule is checked directly)");

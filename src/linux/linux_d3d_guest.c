@@ -4,6 +4,8 @@
 
 #include "ce_effects.h"
 #include "engine_mode.h"
+#include "frame_metrics.h"
+#include "game_text_platform.h"
 #include "gpu_polygons.h"
 #include "guest_abi.h"
 #include "guest_features.h"
@@ -130,6 +132,7 @@ static void raster_lock(void) {
         return;
     }
     origin = g_cur_func == RASTER_WIN_LOCK_VA && MEM32(raster) == RASTER_WIN_VTABLE ? MEM32(raster + RASTER_WIN_ORIGIN) : 0;
+    fm_count(FM_CPU_POLYGONS, 1);
     lx_d3d_cpu_polygon(MEM32(raster + RASTER_SURFACE), box, origin, !s_store_only);
     s_lock_lifted();
     lx_d3d_cpu_polygon_done();
@@ -173,10 +176,16 @@ static void store_only_4(void) { store_only(4); }
 void gpu_polygons_host_intercept(gpu_polygons_span_fn interceptor) { lx_spine_intercept_selfmod(interceptor); }
 
 gpu_polygon_status_t gpu_polygons_host_prepare(uint32_t surface, const gpu_texture_polygon_t* p) {
-    return lx_d3d_texture_polygon_prepare(surface, p);
+    const gpu_polygon_status_t status = lx_d3d_texture_polygon_prepare(surface, p);
+    if (status != GPU_POLYGON_READY) fm_count(FM_CPU_FALLBACKS, 1);
+    return status;
 }
 
-int gpu_polygons_host_draw(uint32_t surface, const gpu_texture_polygon_t* p) { return lx_d3d_texture_polygon(surface, p); }
+int gpu_polygons_host_draw(uint32_t surface, const gpu_texture_polygon_t* p) {
+    const int drawn = lx_d3d_texture_polygon(surface, p);
+    fm_count(drawn ? FM_GPU_POLYGONS : FM_CPU_FALLBACKS, 1);
+    return drawn;
+}
 
 static int scene_shown(void) {
     guest_ui_view_t v;
@@ -251,6 +260,7 @@ void lx_d3d_guest_install(const jpt_config_t* cfg) {
     lx_d3d_set_fog_sync(scene_fog_color);
     lx_d3d_set_view(scene_shown, widescreen_view_tan_half_height);
     lx_d3d_set_lock_caller(lock_caller);
+    lx_d3d_set_text_drawing(game_text_drawing);
     water_rows_observer = water_texel;
     sky_layers_install(lx_d3d_sky_free);
     if (!water_rows_lifted) host_log("host", "warning: the water's rows are not hooked: water refraction is not available");
@@ -270,4 +280,5 @@ void lx_d3d_guest_remove(void) {
     lx_d3d_set_fog_sync(NULL);
     lx_d3d_set_view(NULL, NULL);
     lx_d3d_set_lock_caller(NULL);
+    lx_d3d_set_text_drawing(NULL);
 }

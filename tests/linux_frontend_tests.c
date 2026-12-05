@@ -29,6 +29,7 @@
 #include "linux_user32.h"
 #include "linux_window.h"
 #include "loading_hd.h"
+#include "loading_layout.h"
 #include "recomp_types.h"
 
 static int g_checks, g_failures;
@@ -429,7 +430,7 @@ static void test_pointer_and_mapping(void) {
         int cw = 0, ch = 0;
         lx_view_t small;
         put32(s_manager + 0x20, 1);
-        lx_screen_set_client_size(1280, 720);
+        lx_virtual_resize(1280, 720);
         lx_screen_window_client(&cw, &ch);
         small = lx_present_view(cw, ch, 640, 480, 0);
         CHECK(cw == 1280 && ch == 720, "the window is resized to 1280x720 (%dx%d)", cw, ch);
@@ -545,6 +546,31 @@ static void test_performance(void) {
 
 /* ---- loading ---- */
 
+/* A 2560x1440 game screen: the HD loading picture is composed at the window's pixels and its 4:3 art fills the height. */
+static void test_loading_size(void) {
+    static const struct {
+        int window_w, window_h, w, h, left, right;
+    } k[] = {
+        { 1920, 1080, 1920, 1080, 240, 1680 },
+        { 2560, 1440, 2560, 1440, 320, 2240 },
+        { 3840, 2160, 3840, 2160, 480, 3360 },
+        { 640, 480, 1280, 720, 160, 1120 },
+    };
+    for (size_t i = 0; i < sizeof k / sizeof k[0]; i++) {
+        ld_layout_t l;
+        fe_rect_t art;
+        int w = 0, h = 0;
+        lx_frontend_frame(2560, 1440, k[i].window_w, k[i].window_h);
+        lx_frontend_frame_done();
+        CHECK(fe_host_loading_size(2560, 1440, &w, &h) && w == k[i].w && h == k[i].h, "%dx%d: the loading layer is %dx%d", k[i].window_w,
+              k[i].window_h, w, h);
+        ld_layout_make(&l, w, h);
+        art = fe_view_rect(&l.view, l.art);
+        CHECK(art.left == k[i].left && art.right == k[i].right && art.top == 0 && art.bottom == h, "%dx%d: the art covers %d..%d x %d..%d",
+              k[i].window_w, k[i].window_h, art.left, art.right, art.top, art.bottom);
+    }
+}
+
 static void test_loading(void) {
     uint32_t c[4], loader, art_raster;
     ld_scene_t s, refused;
@@ -601,9 +627,25 @@ static void test_loading(void) {
         CHECK(!lx_frontend_compose(&in, &out, 1280, 960, 0), "and goes away when the loader is done");
         free(guest);
     }
+    {
+        ld_scene_t wide;
+        uint32_t* layer = new_layer(1920, 1080);
+        int wrong = 0;
+        CHECK(loading_hd_read(loader, 1920, 1080, &wide, slot, sizeof slot) &&
+                  fe_paint_loading(painter, &wide, layer, 1920, fe_rect(0, 0, 1920, 1080), threads),
+              "the loading screen is painted at 1920x1080");
+        for (int y = 40; y <= 1040; y += 1000)
+            for (int x = 0; x < 1920; x++) {
+                const uint32_t got = layer[(size_t)y * 1920 + (size_t)x];
+                wrong += x >= 240 && x < 1680 ? (got & 0xFFFFFFu) == 0 : got != 0xFF000000u;
+            }
+        CHECK(wrong == 0, "the 1920x1080 loading pixels are the 4:3 art in columns 240..1679 between black bars (%d wrong)", wrong);
+        free(layer);
+    }
     free(px);
     frontend_hd_release();
     reset_game();
+    test_loading_size();
 }
 
 /* ---- a session: menus, dialogs, back, loading, gameplay ---- */

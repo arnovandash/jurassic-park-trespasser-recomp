@@ -468,10 +468,10 @@ static struct {
     struct d3dr_texture* normal;
     seam_texture_t** textures;
     unsigned texture_count, texture_cap, free_hint;
-    ID3D11Texture2D *frame, *overlay, *picture;
-    ID3D11RenderTargetView* frame_rtv;
-    ID3D11ShaderResourceView *frame_srv, *overlay_srv, *picture_srv;
-    UINT frame_w, frame_h, overlay_w, overlay_h, picture_w, picture_h;
+    ID3D11Texture2D *frame, *overlay, *picture, *panel;
+    ID3D11RenderTargetView *frame_rtv, *panel_rtv;
+    ID3D11ShaderResourceView *frame_srv, *overlay_srv, *picture_srv, *panel_srv;
+    UINT frame_w, frame_h, overlay_w, overlay_h, picture_w, picture_h, panel_w, panel_h;
     uint32_t* rows;
     size_t rows_cap;
     DDGAMMARAMP gamma;
@@ -4798,7 +4798,7 @@ void d3dr_draw_video_subtitle(ID3D11RenderTargetView* target, int width, int hei
 }
 
 /* The HD menu layer (frontend_hd.c): the game's screen size, premultiplied, only its changed rectangle uploaded. */
-static int draw_frontend(UINT width, UINT height) {
+static int draw_frontend_at(UINT width, UINT height, const float rect[4], int exact, int pointer) {
     if (!R.fe.pixels || R.fe.w <= 0 || R.fe.h <= 0 || R.fe.failed || !R.blend_premultiplied) return 0;
     if (!R.fe.tex || R.fe.tex_w != R.fe.w || R.fe.tex_h != R.fe.h) {
         SAFE_RELEASE(R.fe.srv);
@@ -4835,12 +4835,15 @@ static int draw_frontend(UINT width, UINT height) {
         }
         R.fe.pending = 0;
     }
-    set_pass(k_full_rect, k_full_uv, NULL, 0.0f);
-    draw_pass(R.ps[D3D11_SHADER_PS_PRESENT], R.fe.srv,
-              width == (UINT)R.fe.w && height == (UINT)R.fe.h ? R.point_clamp : R.linear_clamp, R.blend_premultiplied, NULL,
-              width, height, NULL);
-    draw_pointer(width, height);
+    set_pass(rect, k_full_uv, NULL, 0.0f);
+    draw_pass(R.ps[D3D11_SHADER_PS_PRESENT], R.fe.srv, exact ? R.point_clamp : R.linear_clamp, R.blend_premultiplied, NULL, width,
+              height, NULL);
+    if (pointer) draw_pointer(width, height);
     return 1;
+}
+
+static int draw_frontend(UINT width, UINT height) {
+    return draw_frontend_at(width, height, k_full_rect, width == (UINT)R.fe.w && height == (UINT)R.fe.h, 1);
 }
 
 /* GPU time of the work between begin and end, read some frames later without ever waiting for it. */
@@ -6161,7 +6164,10 @@ static void seam_release_present(void) {
     SAFE_RELEASE(S.overlay);
     SAFE_RELEASE(S.picture_srv);
     SAFE_RELEASE(S.picture);
-    S.frame_w = S.frame_h = S.overlay_w = S.overlay_h = S.picture_w = S.picture_h = 0;
+    SAFE_RELEASE(S.panel_srv);
+    SAFE_RELEASE(S.panel_rtv);
+    SAFE_RELEASE(S.panel);
+    S.frame_w = S.frame_h = S.overlay_w = S.overlay_h = S.picture_w = S.picture_h = S.panel_w = S.panel_h = 0;
     video_gpu_destroy(S.video);
     S.video = NULL;
     S.video_ctx = NULL;
@@ -6182,6 +6188,7 @@ static void seam_follow_device(void) {
     for (unsigned i = 0; i < S.texture_count; i++) seam_drop_texture(i);
     S.texture_count = S.free_hint = 0;
     seam_release_present();
+    d3d11_be_frontend_release();
     if (S.t) S.t->frame_started = S.t->ao_scene = S.t->water_active = 0;
     S.frame_open = 0;
     S.device_generation = R.generation;
@@ -6456,6 +6463,7 @@ void d3d11_seam_stop(void) {
     for (unsigned i = 0; i < S.texture_count; i++) seam_drop_texture(i);
     free(S.textures);
     seam_release_present();
+    d3d11_be_frontend_release();
     if (S.t) {
         release_target_resources(S.t);
         free(S.t);
@@ -6782,6 +6790,38 @@ static int seam_frame_target(UINT w, UINT h) {
     return 1;
 }
 
+static int seam_panel_target(UINT w, UINT h) {
+    if (S.panel && S.panel_w == w && S.panel_h == h) return 1;
+    SAFE_RELEASE(S.panel_srv);
+    SAFE_RELEASE(S.panel_rtv);
+    SAFE_RELEASE(S.panel);
+    S.panel_w = S.panel_h = 0;
+    S.panel = make_texture(w, h, DXGI_FORMAT_R8G8B8A8_UNORM, 1, D3D11_USAGE_DEFAULT,
+                           D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE, 0, 1, 0);
+    if (!S.panel || FAILED(ID3D11Device_CreateRenderTargetView(R.dev, (ID3D11Resource*)S.panel, NULL, &S.panel_rtv)) ||
+        FAILED(ID3D11Device_CreateShaderResourceView(R.dev, (ID3D11Resource*)S.panel, NULL, &S.panel_srv))) {
+        SAFE_RELEASE(S.panel_rtv);
+        SAFE_RELEASE(S.panel);
+        return 0;
+    }
+    S.panel_w = w;
+    S.panel_h = h;
+    return 1;
+}
+
+/* Dear ImGui's blend (colour by source alpha, alpha by one) over transparent leaves premultiplied pixels, which the window
+ * pass blends as the CPU overlay. */
+static int seam_draw_panel(const d3d11_seam_present_t* p, UINT w, UINT h) {
+    static const float clear[4] = { 0.0f, 0.0f, 0.0f, 0.0f };
+    int drawn;
+    if (!p->draw_panel || !w || !h || !seam_panel_target(w, h)) return 0;
+    ID3D11DeviceContext_ClearRenderTargetView(RCTX, S.panel_rtv, clear);
+    drawn = p->draw_panel(R.dev, RCTX, S.panel_rtv, (int)w, (int)h);
+    ID3D11DeviceContext_OMSetRenderTargets(RCTX, 0, NULL, NULL);
+    R.bound.valid = 0;
+    return drawn;
+}
+
 static int seam_view_ok(const d3d11_seam_present_t* p) {
     return p && p->window && p->width && p->height && p->view[2] > p->view[0] && p->view[3] > p->view[1];
 }
@@ -6795,10 +6835,12 @@ static int seam_present_window(const d3d11_seam_present_t* p, ID3D11ShaderResour
     const float view_w = (p->view[2] - p->view[0]) * (float)p->width, view_h = (p->view[3] - p->view[1]) * (float)p->height;
     const int exact = (UINT)(view_w + 0.5f) == w && (UINT)(view_h + 0.5f) == h;
     ID3D11RenderTargetView* rtv = present_target(p->window, p->width, p->height);
+    int panel;
     if (!rtv) {
         frame_gpu_end();
         return 0;
     }
+    panel = seam_draw_panel(p, (UINT)(view_w + 0.5f), (UINT)(view_h + 0.5f));
     ID3D11DeviceContext_OMSetRenderTargets(RCTX, 1, &rtv, NULL);
     R.bound.valid = 0;
     if (p->view[0] > 0.0f || p->view[1] > 0.0f || p->view[2] < 1.0f || p->view[3] < 1.0f) {
@@ -6809,6 +6851,17 @@ static int seam_present_window(const d3d11_seam_present_t* p, ID3D11ShaderResour
     set_pass(rect, k_full_uv, NULL, 0.0f);
     draw_pass(R.ps[shader], picture, exact ? R.point_clamp : R.linear_clamp, R.blend_none, NULL, p->width,
               p->height, NULL);
+    if (p->frontend && p->frontend_w > 0 && p->frontend_h > 0) {
+        RECT dirty;
+        SetRect(&dirty, p->frontend_dirty[0], p->frontend_dirty[1], p->frontend_dirty[2], p->frontend_dirty[3]);
+        d3d11_be_set_frontend(p->frontend, p->frontend_w, p->frontend_h, &dirty);
+        draw_frontend_at(p->width, p->height, rect,
+                         (UINT)(view_w + 0.5f) == (UINT)p->frontend_w && (UINT)(view_h + 0.5f) == (UINT)p->frontend_h, 0);
+    }
+    if (panel) {
+        set_pass(rect, k_full_uv, NULL, 0.0f);
+        draw_pass(R.ps[D3D11_SHADER_PS_COPY], S.panel_srv, R.point_clamp, R.blend_premultiplied, NULL, p->width, p->height, NULL);
+    }
     if (p->overlay && p->overlay_w > 0 && p->overlay_h > 0 &&
         seam_layer(&S.overlay, &S.overlay_srv, &S.overlay_w, &S.overlay_h, DXGI_FORMAT_R8G8B8A8_UNORM, p->overlay,
                    (UINT)p->overlay_w, (UINT)p->overlay_h, (UINT)p->overlay_w * 4u)) {

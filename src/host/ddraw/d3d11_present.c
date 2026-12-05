@@ -506,6 +506,13 @@ int present_take_text_layer(void** texture, int* legacy_w, int* legacy_h, int* l
     return 1;
 }
 
+/* The 64-bit host reports the game's presents where they enter (linux_screen.c): its HD video shares this swap chain. */
+static void game_presented(void) {
+#ifdef JPT_NATIVE32
+    video_hd_main_presented();
+#endif
+}
+
 void d3d11_present_frame(HWND window, const BYTE* bits, LONG pitch, const RECT* source, const DDPIXELFORMAT* format,
                          const DDGAMMARAMP* gamma, int gamma_changed, int vsync, unsigned generation) {
     UINT width = (UINT)(source->right - source->left), height = (UINT)(source->bottom - source->top);
@@ -574,7 +581,7 @@ void d3d11_present_frame(HWND window, const BYTE* bits, LONG pitch, const RECT* 
     fm_note_present(ms_since(call));
     d3dr_frame_presented(ms_since(start));
     window_host_frame_presented();
-    video_hd_main_presented();
+    game_presented();
     if (++s_p.frames == 1)
         host_log("d3d11", "first frame presented: %ux%u RGB %lX/%lX/%lX expanded to B8G8R8A8", width, height,
                  format->dwRBitMask, format->dwGBitMask, format->dwBBitMask);
@@ -611,7 +618,7 @@ static void queued_frame_presented(const d3d11rt_presented_t* p) {
     fm_note_present(p->present_ms);
     d3dr_frame_presented(p->present_ms);
     window_host_frame_presented_at_ns(p->done_ns);
-    video_hd_main_presented();
+    game_presented();
     if (++s_p.frames == 1) host_log("d3d11", "first frame presented by the render thread: %ux%u", s_p.width, s_p.height);
 }
 
@@ -646,7 +653,7 @@ int present_submit(int vsync, unsigned generation) {
     fm_note_present(ms_since(start));
     d3dr_frame_presented(ms_since(start));
     window_host_frame_presented();
-    video_hd_main_presented();
+    game_presented();
     if (++s_p.frames == 1) host_log("d3d11", "first frame presented by the hardware path: %ux%u", s_p.width, s_p.height);
     pace_frame();
     return 1;

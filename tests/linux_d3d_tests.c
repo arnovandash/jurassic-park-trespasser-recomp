@@ -11,6 +11,7 @@
 #include "linux_user32.h"
 #include "linux_win32_harness.h"
 #include "temp_tree.h"
+#include "test_profile.h"
 #include "texhw_fixture.h"
 
 #define W 640u
@@ -697,6 +698,35 @@ static void test_sky(void) {
 
 static int s_shown = 1;
 static int scene_shown(void) { return s_shown; }
+static int s_text_on;
+static int text_drawing(void) { return s_text_on; }
+
+/* GetDC over the GPU's picture: the game's text overlay only writes, so it needs no readback; any other DC reads. */
+static void test_text_dc(void) {
+    uint32_t pitch = 0, out = scratch(4), va;
+    test_profile_activate(); /* the text overlay's caller is a guest address of the profile */
+    draw();
+    va = lock(s_back, &pitch);
+    com(s_back, S_UNLOCK, 2, 0u);
+    draw();
+    G.reads = 0;
+    CHECK(com(s_back, S_GETDC, 2, out) == OK && G.reads == 1, "a GetDC after a draw reads the scene back (%u)", G.reads);
+    com(s_back, S_RELEASEDC, 2, rd(out));
+    draw();
+    lx_d3d_set_text_drawing(text_drawing);
+    s_text_on = 1;
+    G.reads = G.overlays = 0;
+    CHECK(com(s_back, S_GETDC, 2, out) == OK && G.reads == 0, "the game's text overlay gets its DC without a readback (%u)", G.reads);
+    *pixels(va + 40 * pitch + 2 * 300, 2) = 0xFFFF;
+    com(s_back, S_RELEASEDC, 2, rd(out));
+    s_text_on = 0;
+    draw();
+    CHECK(G.reads == 0 && G.overlays == 1 && G.overlay.x <= 300 && G.overlay.x + (int32_t)G.overlay.w > 300 && G.overlay.y <= 40 &&
+              G.overlay.w <= 3 && G.overlay.h <= 3,
+          "and the next draw composites only the text's pixels (%d,%d %ux%u)", G.overlay.x, G.overlay.y, G.overlay.w, G.overlay.h);
+    lx_d3d_set_text_drawing(NULL);
+    jpt_profile_reset();
+}
 
 static void test_hybrid(void) {
     uint32_t pitch = 0, va, fx = scratch(100), r = scratch(16), box4[4] = { 0, 0, W, H };
@@ -891,6 +921,7 @@ int main(void) {
     test_water();
     test_sky();
     test_hybrid();
+    test_text_dc();
     test_gpu_polygon();
     test_cleanup();
     lx_d3d_set_gpu(NULL);

@@ -41,12 +41,6 @@ static void v_set_title(lx_window_backend_t* b, const char* title) {
     snprintf(s_state.title, sizeof s_state.title, "%s", title ? title : "");
 }
 
-static void v_set_client_size(lx_window_backend_t* b, int w, int h) {
-    (void)b;
-    s_state.width = w;
-    s_state.height = h;
-}
-
 static void v_client_size(lx_window_backend_t* b, int* w, int* h) {
     (void)b;
     *w = s_state.width;
@@ -172,7 +166,7 @@ static float v_display_scale(lx_window_backend_t* b) {
     return s_state.display_scale > 0.0f ? s_state.display_scale : 1.0f;
 }
 
-static lx_window_backend_t s_virtual = { "virtual", v_open, v_close, v_set_title, v_set_client_size, v_client_size, v_set_visible,
+static lx_window_backend_t s_virtual = { "virtual", v_open, v_close, v_set_title, v_client_size, v_set_visible,
                                          v_next_event, v_present, v_set_cursor_visible, v_set_mouse_grab, v_set_relative_mouse, v_destroy, v_toggle_fullscreen, v_present_scene,
                                          v_pointer_position, v_relative_mouse, NULL, v_view, v_display_scale };
 
@@ -208,6 +202,10 @@ void lx_virtual_reset(void) {
 
 void lx_virtual_set_refuse_relative(int refuse) { s_state.refuse_relative = refuse != 0; }
 void lx_virtual_set_display_scale(float scale) { s_state.display_scale = scale; }
+void lx_virtual_resize(int w, int h) {
+    s_state.width = w;
+    s_state.height = h;
+}
 
 const uint8_t* lx_virtual_overlay(int* w, int* h) {
     *w = s_state.overlay_w, *h = s_state.overlay_h;

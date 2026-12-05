@@ -55,6 +55,13 @@ typedef struct {
     const uint8_t* overlay; /* premultiplied RGBA over the whole window, NULL for none */
     int overlay_w, overlay_h;
     int vsync;
+    /* The HUD and menus drawn on the device (ID3D11Device, ID3D11DeviceContext, ID3D11RenderTargetView) into a target of the
+     * view's size cleared to transparent, under the overlay; NULL for none. 1 when it drew. */
+    int (*draw_panel)(void* device, void* context, void* target, int width, int height);
+    /* The HD loading screen over the picture, as the 32-bit renderers' set_frontend: premultiplied BGRA filling the view, with
+     * the rectangle changed since the last frame that had it (left, top, right, bottom; empty for none). */
+    const uint32_t* frontend;
+    int frontend_w, frontend_h, frontend_dirty[4];
 } d3d11_seam_present_t;
 
 /* The guest's gamma ramp (DDGAMMARAMP: 256 red, green and blue), applied to the scene and to CPU pictures as on x86. */

@@ -722,6 +722,101 @@ static void test_video(void) {
     CHECK(near888(shown(103, 151), 255, 255, 255, 2), "the subtitle is over the picture at its window pixels (%06X)", shown(103, 151));
     CHECK(near888(shown(160, 90), 0, 255, 0, 8), "and the picture around it is unchanged (%06X)", shown(160, 90));
     CHECK(!d3d11_seam_present_video(&p, &f, NULL, NULL), "a frame without its layout was accepted");
+    {
+        /* The step falls between texels 33 and 34; columns 166 and 168 sit 7/30 and 23/30 of the way across, where the
+         * clamped Catmull-Rom of the final pass differs from linear scaling and never leaves the two levels. */
+        int low, high, darkest = 255, brightest = 0, rise, fall;
+        for (int i = 0; i < VW * VH; i++) codes[i] = i % VW < 34 ? 0x4208 : 0xBDF7;
+        CHECK(d3d11_seam_present_video(&p, &f, &layout, NULL) && read_back_buffer(), "a frame with a vertical edge failed");
+        low = channel(shown(50, 90), 8), high = channel(shown(270, 90), 8);
+        for (unsigned x = 130; x < 210; x++) {
+            const int g = channel(shown(x, 90), 8);
+            darkest = g < darkest ? g : darkest;
+            brightest = g > brightest ? g : brightest;
+        }
+        rise = channel(shown(166, 90), 8) - low, fall = high - channel(shown(168, 90), 8);
+        CHECK(high - low > 100 && darkest + 1 >= low && brightest <= high + 1, "the upscaled edge has no halo (%d..%d in %d..%d)",
+              darkest, brightest, low, high);
+        CHECK(abs(rise * 1000 - (high - low) * 186) <= 2000 && abs(fall * 1000 - (high - low) * 186) <= 2000,
+              "the picture on screen is upscaled with Catmull-Rom (levels %d and %d, steps %d and %d)", low, high, rise, fall);
+        for (int i = 0; i < VW * VH; i++) codes[i] = 0x07E0;
+    }
+
+    p.width = 400;
+    p.height = 200;
+    layout = vl_layout(400, 200, VW, VH);
+    CHECK(d3d11_seam_present_video(&p, &f, &layout, NULL) && read_back_buffer(), "a frame after the window grew failed");
+    CHECK(g_back_w == 400 && g_back_h == 200, "the next frame is drawn at the window's new size (%ux%u)", g_back_w, g_back_h);
+    CHECK(layout.video.x == 66 && layout.video.w == 267, "laid out again: 267x200 at x=66 (%dx%d at %d)", layout.video.w,
+          layout.video.h, layout.video.x);
+    CHECK(near888(shown(69, 2), 0, 255, 0, 12) && near888(shown(331, 197), 0, 255, 0, 12) && near888(shown(200, 100), 0, 255, 0, 8),
+          "the picture fills its new rect (%06X, %06X, %06X)", shown(69, 2), shown(331, 197), shown(200, 100));
+}
+
+static float g_panel_colour[4];
+static int g_panel_w, g_panel_h, g_panel_calls;
+
+static int fill_panel(void* device, void* context, void* target, int width, int height) {
+    (void)device;
+    g_panel_w = width, g_panel_h = height;
+    g_panel_calls++;
+    ID3D11DeviceContext_ClearRenderTargetView((ID3D11DeviceContext*)context, (ID3D11RenderTargetView*)target, g_panel_colour);
+    return 1;
+}
+
+/* Over a GPU scene: the loading screen's and HD menus' layer (premultiplied BGRA at the view's pixels, only its changed rows
+ * uploaded) fills the picture's view, and the HUD and menus Dear ImGui draws on the renderer's device come over it at the
+ * view's own pixels; the bars stay black. */
+static void test_scene_layers(void) {
+    enum { FW = 160, FH = 240 };
+    static uint32_t layer[FW * FH];
+    d3d11_seam_present_t p;
+    g_panel_calls = 0;
+    for (unsigned i = 0; i < FW * FH; i++) layer[i] = i < FW * FH / 2 ? 0xFF0000FFu : 0u; /* opaque blue over the top half */
+    memset(&p, 0, sizeof p);
+    p.window = (HWND)(UINT_PTR)1;
+    p.width = 320;
+    p.height = 240;
+    p.view[0] = 0.25f;
+    p.view[2] = 0.75f;
+    p.view[3] = 1.0f;
+    p.frontend = layer;
+    p.frontend_w = FW;
+    p.frontend_h = FH;
+    p.frontend_dirty[2] = FW;
+    p.frontend_dirty[3] = FH;
+    CHECK(open_frame(LEGACY_W, LEGACY_H, 0xFFFFFFFFu), "no frame opened");
+    CHECK(d3d11_seam_present_scene(&p) && read_back_buffer(), "a scene with the HD layer failed");
+    CHECK(near888(shown(81, 1), 0, 0, 255, 2) && near888(shown(238, 118), 0, 0, 255, 2),
+          "the layer covers the view from its corner (%06X, %06X)", shown(81, 1), shown(238, 118));
+    CHECK(near888(shown(160, 200), 255, 255, 255, 2), "its clear half shows the scene (%06X)", shown(160, 200));
+    CHECK(near888(shown(78, 60), 0, 0, 0, 0) && near888(shown(242, 60), 0, 0, 0, 0), "the bars stay black (%06X, %06X)",
+          shown(78, 60), shown(242, 60));
+
+    for (unsigned i = 0; i < FW * 8; i++) layer[i] = 0xFFFF0000u;
+    for (unsigned i = FW * 60; i < FW * 70; i++) layer[i] = 0xFF00FF00u;
+    p.frontend_dirty[3] = 8;
+    CHECK(open_frame(LEGACY_W, LEGACY_H, 0xFFFFFFFFu), "no frame opened");
+    CHECK(d3d11_seam_present_scene(&p) && read_back_buffer(), "a scene with a changed band failed");
+    CHECK(near888(shown(160, 4), 255, 0, 0, 2), "the changed band is uploaded (%06X)", shown(160, 4));
+    CHECK(near888(shown(160, 65), 0, 0, 255, 2), "rows outside the changed rectangle are not uploaded again (%06X)", shown(160, 65));
+
+    g_panel_colour[0] = 0.0f, g_panel_colour[1] = 0.5f, g_panel_colour[2] = 0.0f, g_panel_colour[3] = 0.5f;
+    p.draw_panel = fill_panel;
+    p.frontend_dirty[0] = p.frontend_dirty[1] = p.frontend_dirty[2] = p.frontend_dirty[3] = 0;
+    CHECK(open_frame(LEGACY_W, LEGACY_H, 0xFFFFFFFFu), "no frame opened");
+    CHECK(d3d11_seam_present_scene(&p) && read_back_buffer(), "a scene with the GPU panel failed");
+    CHECK(g_panel_calls == 1 && g_panel_w == 160 && g_panel_h == 240, "the panel is drawn once at the view's pixels (%dx%d)",
+          g_panel_w, g_panel_h);
+    CHECK(near888(shown(160, 200), 127, 255, 127, 3), "half green over the scene (%06X)", shown(160, 200));
+    CHECK(near888(shown(160, 100), 0, 127, 127, 3), "and over the HD layer (%06X)", shown(160, 100));
+    CHECK(near888(shown(40, 100), 0, 0, 0, 0), "never in the bars (%06X)", shown(40, 100));
+
+    p.draw_panel = NULL;
+    p.frontend = NULL;
+    CHECK(open_frame(LEGACY_W, LEGACY_H, 0xFFFFFFFFu), "no frame opened");
+    CHECK(d3d11_seam_present_scene(&p) && read_back_buffer(), "a plain scene failed");
+    CHECK(near888(shown(160, 100), 255, 255, 255, 2), "without them the scene alone is shown (%06X)", shown(160, 100));
 }
 
 static void polygon_box(gpu_texture_polygon_t* p, float l, float t, float r, float b) {
@@ -793,6 +888,7 @@ static void test_render_thread(void) {
     test_texture_validation(&green);
     test_frame(green);
     test_presentation();
+    test_scene_layers();
     test_video();
     test_texture_polygon();
     d3d11_seam_stop();
@@ -811,6 +907,7 @@ int main(void) {
     test_texture_validation(&green);
     test_frame(green);
     test_presentation();
+    test_scene_layers();
     test_video();
     test_texture_polygon();
     d3d11_seam_texture_destroy(green);

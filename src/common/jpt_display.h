@@ -194,13 +194,12 @@ typedef struct {
 /* 1 when this present stays held. */
 int jpt_present_hold_step(jpt_present_hold_t* h, int rule_holds, int in_ui_frame, unsigned long long now_ms);
 
-typedef struct {
-    const char* key;
-    int width, height; /* 0x0 for auto */
-} jpt_window_size_t;
-
-#define JPT_WINDOW_SIZE_COUNT 8
-extern const jpt_window_size_t jpt_window_sizes[JPT_WINDOW_SIZE_COUNT];
+/* The window size choices of dragons-crown-pro-pc: five heights, each as wide as the aspect ratio makes it. */
+#define JPT_WINDOW_HEIGHT_COUNT 5
+#define JPT_DEFAULT_WINDOW_W 1920
+#define JPT_DEFAULT_WINDOW_H 1080
+jpt_size_t jpt_window_size_of(int height, int aspect);
+void jpt_window_sizes_for(int aspect, jpt_size_t out[JPT_WINDOW_HEIGHT_COUNT]);
 
 /* A client size that fits the work area with its frame, keeping its shape; unchanged when it already fits. */
 jpt_size_t jpt_fit_window(jpt_size_t client, int frame_w, int frame_h, int work_w, int work_h);

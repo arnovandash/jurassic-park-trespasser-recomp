@@ -420,6 +420,36 @@ int fm_format_threading(const fm_summary_t* s, char* out, size_t cap) {
     return 1;
 }
 
+static double s_clock_ns;
+
+void fm_set_clock_cost(double ns) { s_clock_ns = ns; }
+
+/* Exclusive shares of the frame: they add up to the guest thread's frame time, unlike the inclusive import timings. */
+int fm_format_guest(const fm_summary_t* s, double clock_ns, char* out, size_t cap) {
+    const double* c = s->per_frame;
+    const double* t = s->timer_ms;
+    if (!cap) return 0;
+    out[0] = 0;
+    if (!s->frames || c[FM_GUEST_IMPORTS] <= 0.0) return 0;
+    snprintf(out, cap, "guest thread per frame (exclusive): lifted code %.2f ms, host imports %.2f ms (%.0f calls, %.2f us each), "
+             "machine released %.2f ms (sleeps, waits, yields), machine lock wait %.2f ms | profiling about %.3f ms "
+             "(%.0f clock reads of %.0f ns)",
+             t[FM_T_GUEST_LIFTED], t[FM_T_GUEST_IMPORTS], c[FM_GUEST_IMPORTS], 1000.0 * t[FM_T_GUEST_IMPORTS] / c[FM_GUEST_IMPORTS],
+             t[FM_T_GUEST_RELEASED], t[FM_T_GUEST_MACHINE], c[FM_GUEST_CLOCK_READS] * clock_ns / 1e6, c[FM_GUEST_CLOCK_READS], clock_ns);
+    return 1;
+}
+
+int fm_format_flip(const fm_summary_t* s, char* out, size_t cap) {
+    const double* t = s->timer_ms;
+    if (!cap) return 0;
+    out[0] = 0;
+    if (!s->frames || t[FM_T_FLIP_PRESENT] <= 0.0) return 0;
+    snprintf(out, cap, "Flip per frame: target sync %.2f ms, frontend %.2f ms, host layer %.2f ms, renderer frame %.2f ms (of it the HUD and "
+             "menus recorded for the GPU %.2f ms)",
+             t[FM_T_FLIP_TARGET], t[FM_T_FLIP_FRONTEND], t[FM_T_FLIP_HOST_LAYER], t[FM_T_FLIP_PRESENT], t[FM_T_FLIP_PANEL]);
+    return 1;
+}
+
 static unsigned s_resource_workers;
 
 void fm_set_resource_workers(unsigned threads) { s_resource_workers = threads; }
@@ -463,6 +493,8 @@ static void log_scope(fm_log_fn log, fm_scope_t scope, const char* label) {
     fm_format_work(&s, line, sizeof line);
     log(line);
     if (fm_format_threading(&s, line, sizeof line)) log(line);
+    if (fm_format_guest(&s, s_clock_ns, line, sizeof line)) log(line);
+    if (fm_format_flip(&s, line, sizeof line)) log(line);
     if (fm_format_resources(&s, s_resource_workers, line, sizeof line)) log(line);
 }
 

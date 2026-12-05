@@ -580,6 +580,30 @@ int lx_vk_present_video(const vh_frame_t* f, const vl_layout_t* layout, const lx
     return ok;
 }
 
+/* The HD loading screen over the scene, premultiplied in the view, as vk_win_renderer.c submits its frontend layer. */
+static void submit_scene_frontend(const lx_scene_frame_t* frame) {
+    const size_t px = (size_t)frame->frontend_w * (size_t)frame->frontend_h;
+    jpt_vk_layer_opts_t opts = { 1, 2, 1, 0, NULL };
+    float rect[4];
+    if (!frame->frontend || frame->frontend_w <= 0 || frame->frontend_h <= 0) {
+        jpt_vk_renderer_clear_layer(g_vk.renderer, JPT_LAYER_FRONTEND_HD);
+        return;
+    }
+    if (px * 4u > g_vk.frame_rgba_cap) {
+        uint8_t* grown = (uint8_t*)realloc(g_vk.frame_rgba, px * 4u);
+        if (!grown) return;
+        g_vk.frame_rgba = grown;
+        g_vk.frame_rgba_cap = px * 4u;
+    }
+    jpt_bgra_to_rgba_premul(frame->frontend, g_vk.frame_rgba, px);
+    view_rect(frame->width, frame->height, rect);
+    opts.norm_rect = rect;
+    opts.point_filter = (int)((rect[2] - rect[0]) * (float)g_vk.win_w + 0.5f) == frame->frontend_w &&
+                        (int)((rect[3] - rect[1]) * (float)g_vk.win_h + 0.5f) == frame->frontend_h;
+    jpt_vk_renderer_submit_layer_ex(g_vk.renderer, JPT_LAYER_FRONTEND_HD, g_vk.frame_rgba, (uint32_t)frame->frontend_w,
+                                    (uint32_t)frame->frontend_h, &opts);
+}
+
 void lx_vk_present_scene(const lx_scene_frame_t* frame) {
     apply_gamma();
 #ifdef JPT_LX_D3D11
@@ -592,7 +616,7 @@ void lx_vk_present_scene(const lx_scene_frame_t* frame) {
     jpt_vk_renderer_set_present_options(g_vk.renderer, g_vk.cfg.vsync, g_vk.fullscreen, g_vk.cfg.stretch);
     jpt_vk_renderer_clear_layer(g_vk.renderer, JPT_LAYER_VIDEO);
     jpt_vk_renderer_clear_layer(g_vk.renderer, JPT_LAYER_VIDEO_SUBTITLES);
-    jpt_vk_renderer_clear_layer(g_vk.renderer, JPT_LAYER_FRONTEND_HD);
+    submit_scene_frontend(frame);
     submit_overlay(frame->overlay, frame->overlay_w, frame->overlay_h, frame->width, frame->height);
     close_frame(1);
 }

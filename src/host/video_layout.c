@@ -195,6 +195,12 @@ void vl_session_shown(vl_session_t* s, vl_show_t what, int32_t frame_number, dou
 
 void vl_session_failed(vl_session_t* s) { s->failed = 1; }
 
+int vl_session_holds(vl_session_t* s) {
+    if (!s->overlay || !s->playing || s->failed) return 0;
+    s->held++;
+    return 1;
+}
+
 void vl_session_end(vl_session_t* s) { s->playing = 0; }
 
 int vl_session_main_presented(vl_session_t* s) {

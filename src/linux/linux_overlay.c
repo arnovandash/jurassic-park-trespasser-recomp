@@ -1,5 +1,6 @@
 #include "linux_overlay.h"
 
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -26,12 +27,40 @@ static struct {
     size_t capacity;
     uint32_t* layer; /* the premultiplied layer */
     size_t layer_capacity;
+    int gpu_panel, panel_due, panel_scene_set;
+    float panel_dpi, panel_scene[4];
+    char panel_counter[512];
 } O;
 
 void lx_overlay_reset(void) {
+    const int gpu_panel = O.gpu_panel;
     free(O.buffer);
     free(O.layer);
     memset(&O, 0, sizeof O);
+    O.gpu_panel = gpu_panel;
+}
+
+void lx_overlay_set_gpu_panel(int on) {
+    O.gpu_panel = on != 0;
+    O.panel_due = 0;
+}
+
+int lx_overlay_panel_due(void) { return O.panel_due; }
+
+#ifdef _WIN32
+int lx_overlay_draw_panel_d3d11(void* device, void* context, void* target, int width, int height) {
+    if (!O.panel_due) return 0;
+    return lx_panel_draw_d3d11(device, context, target, width, height, O.panel_dpi, O.panel_scene_set ? O.panel_scene : NULL,
+                               O.panel_counter[0] ? O.panel_counter : NULL);
+}
+#endif
+
+static void leave_panel_to_gpu(float dpi_scale, const float* scene, const char* counter) {
+    O.panel_due = 1;
+    O.panel_dpi = dpi_scale;
+    O.panel_scene_set = scene != NULL;
+    if (scene) memcpy(O.panel_scene, scene, sizeof O.panel_scene);
+    snprintf(O.panel_counter, sizeof O.panel_counter, "%s", counter ? counter : "");
 }
 
 void lx_overlay_configure(int frame_counter_on) { O.frame_counter = frame_counter_on ? FM_OVERLAY_FPS : FM_OVERLAY_OFF; }
@@ -163,8 +192,13 @@ const uint8_t* lx_overlay_layer(int w, int h, float dpi_scale, const float* scen
     char counter[512];
     int counter_on = lx_overlay_frame_counter_text(counter, sizeof counter);
     const int notice_on = O.notice[0] && now_ms < O.notice_until;
-    const int panel_on = lx_panel_wanted(counter_on);
+    int panel_on = lx_panel_wanted(counter_on);
     int drawn = 0;
+    O.panel_due = 0;
+    if (n && panel_on && O.gpu_panel) {
+        leave_panel_to_gpu(dpi_scale, scene, counter_on ? counter : NULL);
+        panel_on = counter_on = 0;
+    }
     if (!n || (!counter_on && !notice_on && !panel_on)) return NULL;
     if (O.layer_capacity < n) {
         uint32_t* grown = (uint32_t*)realloc(O.layer, n * sizeof(uint32_t));
@@ -176,7 +210,7 @@ const uint8_t* lx_overlay_layer(int w, int h, float dpi_scale, const float* scen
     if (panel_on && lx_panel_draw_layer((uint8_t*)O.layer, w, h, dpi_scale, scene, counter_on ? counter : NULL)) {
         uint8_t* p = (uint8_t*)O.layer;
         for (size_t i = 0; i < n; i++, p += 4)
-            if (p[3] != 255) {
+            if (O.layer[i] && p[3] != 255) {
                 p[0] = (uint8_t)((p[0] * p[3] + 127) / 255);
                 p[1] = (uint8_t)((p[1] * p[3] + 127) / 255);
                 p[2] = (uint8_t)((p[2] * p[3] + 127) / 255);

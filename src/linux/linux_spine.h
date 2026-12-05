@@ -66,6 +66,7 @@ uint32_t lx_thread_tib(const lx_thread_t* t);
 /* Around a host call that blocks: lets another guest thread run, then takes the machine back with this thread's registers. */
 typedef struct {
     lx_thread_t* thread;
+    int time_mode;
 } lx_blocking_t;
 void lx_blocking_begin(lx_blocking_t* b);
 void lx_blocking_end(lx_blocking_t* b);
@@ -89,5 +90,18 @@ uint32_t lx_current_import_va(void);
 uint32_t lx_guest_eip(void);
 /* Thunks the guest has called so far (each once). */
 unsigned lx_reached_imports(const uint32_t** vas);
+
+/* The calling thread's time by what held it, each instant counted once: lifted code (and host code it calls directly), host
+ * work inside imports (their guest callbacks excluded), the machine released (sleeps, waits, yields) and the wait to take it
+ * back. */
+typedef enum { LX_TIME_LIFTED, LX_TIME_IMPORTS, LX_TIME_RELEASED, LX_TIME_MACHINE_WAIT, LX_TIME_MODES } lx_time_mode_t;
+typedef struct {
+    double ms[LX_TIME_MODES];
+    unsigned long long imports, clock_reads;
+} lx_time_split_t;
+/* Since the last call on this thread; starts the next interval. */
+void lx_spine_take_time_split(lx_time_split_t* out);
+/* Nanoseconds of one clock read, measured once. */
+double lx_spine_clock_cost_ns(void);
 
 #endif

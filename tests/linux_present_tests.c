@@ -6,13 +6,16 @@
 #include <string.h>
 
 #include "debug_menu_layout.h"
+#include "jpt_config.h"
 #include "jpt_display.h"
+#include "jpt_window_fit.h"
 #include "jpt_video_subtitles.h"
 #include "jpt_sync.h"
 #include "linux_overlay.h"
 #include "linux_screen.h"
 #include "linux_window.h"
 #include "minimap.h"
+#include "video_layout.h"
 
 static int g_checks, g_failures;
 
@@ -133,8 +136,12 @@ static void test_transition(void) {
     CHECK(lx_screen_client_to_guest(640, 360, &gx, &gy) && gx == 400 && gy == 300, "the first 800x600 frame commits it: the centre is now (400,300) (%d,%d)", gx, gy);
     CHECK(lx_virtual_state()->last.generation == 1 && lx_screen_frames() == 3, "the frame carries its generation (%u), three frames in all", lx_virtual_state()->last.generation);
 
-    lx_screen_set_client_size(1920, 1080);
+    lx_virtual_resize(1920, 1080);
     CHECK(lx_virtual_state()->width == 1920 && lx_screen_client_to_guest(960, 540, &gx, &gy) && gx == 400 && gy == 300, "the host size follows the user at once");
+    lx_screen_guest_resized(640, 480);
+    lx_screen_set_mode(1024, 768, 16);
+    lx_screen_set_mode(640, 480, 16);
+    CHECK(lx_virtual_state()->width == 1920 && lx_virtual_state()->height == 1080, "guest window and display-mode requests leave the user's window alone");
     lx_screen_window_close();
     CHECK(!lx_virtual_state()->opened, "the window closes");
 }
@@ -187,7 +194,7 @@ static void test_native_overlay(void) {
     CHECK(k.drawn < w * h / 8 && k.top > h * 3 / 4, "only the notice along the bottom is drawn, the rest is clear (rows %d..%d)", k.top, k.bottom);
     small_h = k.bottom - k.top;
 
-    lx_screen_set_client_size(2560, 1440);
+    lx_virtual_resize(2560, 1440);
     lx_screen_present(&f);
     layer = lx_virtual_overlay(&w, &h);
     CHECK(layer && w == 1920 && h == 1440, "the overlay follows the window: 1920x1440 in 2560x1440 (%dx%d)", w, h);
@@ -207,12 +214,124 @@ static void test_native_overlay(void) {
     lx_overlay_reset();
 }
 
+/* With a GPU renderer the counter and the menus are left to its own Dear ImGui pass (Direct3D 11 draws them on its device, as the
+ * 32-bit host does): the CPU layer carries only what remains, and nothing when nothing remains. */
+static void test_gpu_panel(void) {
+    double fps = 0.0;
+    lx_overlay_reset();
+    lx_overlay_configure(1);
+    lx_overlay_frame_presented(1000);
+    lx_overlay_frame_presented(2100);
+    CHECK(lx_overlay_fps(&fps) && fps > 0.0, "the counter has a rate after a second");
+    lx_overlay_set_gpu_panel(1);
+    CHECK(!lx_overlay_layer(320, 240, 1.0f, NULL, 2100) && lx_overlay_panel_due(),
+          "the counter alone leaves no CPU layer to fill and upload: the renderer draws it");
+    lx_overlay_notice("Quick Save", 2100);
+    CHECK(lx_overlay_layer(320, 240, 1.0f, NULL, 2100) && lx_overlay_panel_due(), "a notice still comes on the CPU layer beside it");
+    lx_overlay_set_gpu_panel(0);
+    CHECK(!lx_overlay_panel_due(), "a renderer that goes away takes the pending panel with it");
+    CHECK(lx_overlay_layer(320, 240, 1.0f, NULL, 9000) && !lx_overlay_panel_due(), "without one the counter is drawn on the CPU layer");
+    lx_overlay_configure(0);
+    lx_overlay_reset();
+}
+
+/* The HD video on a 64-bit host: one swap chain carries both pictures, so a present of the game's own picture under a covering
+ * HD picture stays off the screen (the 32-bit host's video surface hides it), and the layout follows the window each frame. */
+static void test_video_session(void) {
+    vl_session_t s;
+    vl_layout_t small, large;
+    memset(&s, 0, sizeof s);
+    vl_session_begin(&s);
+    CHECK(!vl_session_holds(&s), "before the first HD frame the game's own presents reach the screen");
+    vl_session_shown(&s, VL_SHOW_FRAME, 0, 1.0);
+    CHECK(vl_session_holds(&s) && vl_session_holds(&s) && s.held == 2, "while the HD picture covers it they are held (%u)", s.held);
+    vl_session_failed(&s);
+    CHECK(!vl_session_holds(&s), "a failed HD picture gives the screen back to the game's own playback");
+    vl_session_begin(&s);
+    CHECK(s.held == 0, "a new video starts its counts again");
+    vl_session_shown(&s, VL_SHOW_FRAME, 0, 1.0);
+    vl_session_end(&s);
+    CHECK(!vl_session_holds(&s) && vl_session_main_presented(&s), "after the player returns the game's next picture takes over");
+
+    small = vl_layout(800, 600, 640, 348);
+    large = vl_layout(1920, 1001, 640, 348);
+    CHECK(small.video.w == 800 && small.video.h == 435 && small.video.y == 82, "the intro in 800x600 is 800x435 at y=82 (%dx%d at %d)",
+          small.video.w, small.video.h, small.video.y);
+    CHECK(large.video.h == 1001 && large.video.w == 1841 && large.video.x == 39 && large.side == 39,
+          "maximised to 1920x1001 it is laid out again: 1841x1001 at x=39, the sides extended (%dx%d at %d)", large.video.w,
+          large.video.h, large.video.x);
+}
+
+/* The window the settings ask for, fitted to the usable area of the monitor as dragons-crown-pro-pc fits it. */
+static void test_window_request(void) {
+    static const struct {
+        int width, height, usable_w, usable_h;
+        float scale;
+        int w, h, x, y;
+    } k[] = {
+        { 1920, 1080, 1920, 1040, 1.0f, 1778, 1000, 71, 40 },
+        { 1920, 1080, 2560, 1400, 1.0f, 1920, 1080, 320, 180 },
+        { 1920, 1080, 3840, 2088, 1.5f, 1920, 1080, 960, 534 },
+        { 3840, 2160, 3840, 2088, 1.5f, 3605, 2028, 117, 60 },
+    };
+    jpt_config_t cfg;
+    lx_window_desc_t d;
+    jpt_config_defaults(&cfg);
+    lx_screen_window_request(&cfg, &d);
+    CHECK(d.client_w == 1920 && d.client_h == 1080 && !d.fullscreen && d.resizable && d.monitor == 1,
+          "the default request is a resizable 1920x1080 window on monitor 1 (%dx%d)", d.client_w, d.client_h);
+    cfg.borderless = 1, cfg.monitor = 2;
+    jpt_config_apply(&cfg, JPT_KEY_WINDOW_SIZE, "2560x1440");
+    lx_screen_window_request(&cfg, &d);
+    CHECK(d.client_w == 2560 && d.client_h == 1440 && d.fullscreen && d.monitor == 2,
+          "borderless keeps the windowed size it returns to (%dx%d)", d.client_w, d.client_h);
+    for (size_t i = 0; i < sizeof k / sizeof k[0]; i++) {
+        const jpt_window_fit_t f = jpt_fit_window_to_area(k[i].width, k[i].height, jpt_estimated_borders(k[i].scale), 0, 0,
+                                                          k[i].usable_w, k[i].usable_h);
+        CHECK(f.width == k[i].w && f.height == k[i].h && f.x == k[i].x && f.y == k[i].y, "fit %zu: %dx%d at %d,%d", i, f.width,
+              f.height, f.x, f.y);
+    }
+}
+
+static int s_load_holding;
+static int load_holding(void) { return s_load_holding; }
+
+/* Presents around a level load keep the last picture on screen, 2D frames and scenes alike. */
+static void test_load_hold(void) {
+    static uint8_t px[640 * 480 * 2];
+    lx_frame_t f;
+    unsigned presents, scenes;
+    lx_virtual_reset();
+    lx_screen_reset();
+    lx_window_set_backend(NULL);
+    CHECK(lx_screen_window_open("t", 1280, 720), "the host window is opened");
+    memset(&f, 0, sizeof f);
+    f.pixels = px, f.width = 640, f.height = 480, f.pitch = 1280, f.format = LX_PF_RGB565;
+    lx_screen_present(&f);
+    presents = lx_virtual_state()->presents, scenes = lx_virtual_state()->scene_presents;
+    s_load_holding = 1;
+    lx_screen_set_load_hold(load_holding);
+    lx_screen_present(&f);
+    lx_screen_present_scene(640, 480);
+    CHECK(lx_virtual_state()->presents == presents && lx_virtual_state()->scene_presents == scenes, "held presents reach no window");
+    s_load_holding = 0;
+    lx_screen_present(&f);
+    lx_screen_present_scene(640, 480);
+    CHECK(lx_virtual_state()->presents == presents + 1 && lx_virtual_state()->scene_presents == scenes + 1, "released presents are shown");
+    lx_screen_set_load_hold(NULL);
+    lx_screen_window_close();
+}
+
 int main(void) {
     test_views();
     test_handheld_1280x800();
     test_mapping();
     test_transition();
     test_native_overlay();
+    test_gpu_panel();
+    test_video_session();
+    test_window_request();
+    test_load_hold();
     printf("linux_present_tests: %d checks, %d failures\n", g_checks, g_failures);
     return g_failures ? 1 : 0;
 }

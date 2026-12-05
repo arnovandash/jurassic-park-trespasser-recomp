@@ -154,7 +154,7 @@ typedef struct {
     int show_launcher;
     int borderless;
     int monitor;              /* 1-based, primary first */
-    int window_w, window_h;   /* 0 x 0: auto */
+    int window_w, window_h;   /* the windowed window's client size */
     int stretch;
     int renderer;             /* jpt_renderer_t */
     int renderer_from_ini;

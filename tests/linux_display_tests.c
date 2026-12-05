@@ -157,27 +157,7 @@ static void test_fullscreen_choice_is_saved(void) {
     }
 }
 
-static void test_initial_window(void) {
-    static const struct {
-        jpt_size_t content;
-        unsigned dpi;
-        int work_w, work_h, w, h;
-    } k[] = {
-        { { 640, 480 }, 96, 1920, 1040, 640, 480 },
-        { { 640, 480 }, 144, 1920, 1040, 960, 720 },
-        { { 640, 480 }, 240, 1920, 1040, 1335, 1001 },
-        { { 3840, 2160 }, 96, 1920, 1040, 1780, 1001 },
-        { { 640, 480 }, 144, 0, 0, 960, 720 },
-    };
-    for (size_t i = 0; i < sizeof k / sizeof k[0]; i++) {
-        const jpt_size_t got = lx_display_initial_client(k[i].content, k[i].dpi, 16, 39, k[i].work_w, k[i].work_h);
-        CHECK(got.width == k[i].w && got.height == k[i].h, "initial window %zu: %dx%d, expected %dx%d", i, got.width, got.height, k[i].w,
-              k[i].h);
-    }
-}
-
 int main(void) {
-    test_initial_window();
     if (!harness_start()) return 2;
     setup();
     test_registry_width_height();

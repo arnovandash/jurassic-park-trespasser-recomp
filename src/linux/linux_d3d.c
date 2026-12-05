@@ -4,6 +4,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "frame_metrics.h"
 #include "guest_memory.h"
 #include "guest_ptr.h"
 #include "linux_d3d_internal.h"
@@ -697,6 +698,7 @@ static uint64_t dv_SetRenderState(const uint32_t* a, void* u) {
         }
         return LX_DDERR_INVALIDPARAMS;
     }
+    fm_count(dev->render[state] != value ? FM_STATE_CHANGES : FM_STATE_REDUNDANT, 1);
     dev->render[state] = value;
     switch (state) {
     case LX_RS_TEXTUREADDRESS: dev->stage[0][LX_TSS_ADDRESSU] = dev->stage[0][LX_TSS_ADDRESSV] = value; break;
@@ -808,6 +810,7 @@ static uint64_t dv_SetTextureStageState(const uint32_t* a, void* u) {
         }
         return LX_DDERR_INVALIDPARAMS;
     }
+    fm_count(dev->stage[stage][type] != value ? FM_STATE_CHANGES : FM_STATE_REDUNDANT, 1);
     dev->stage[stage][type] = value;
     if (type == LX_TSS_ADDRESS) dev->stage[stage][LX_TSS_ADDRESSU] = dev->stage[stage][LX_TSS_ADDRESSV] = value;
     return LX_D3D_OK;

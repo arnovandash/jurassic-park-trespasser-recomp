@@ -9,10 +9,10 @@
 #include "jpt_app_identity.h"
 #include "jpt_monitors.h"
 #include "jpt_port.h"
+#include "jpt_window_fit.h"
 #include "linux_log.h"
 #include "linux_mouse.h"
 #include "linux_crash.h"
-#include "linux_display.h"
 #include "host_policy.h"
 #include "linux_vulkan.h"
 #include "linux_window.h"
@@ -27,6 +27,7 @@ typedef struct {
     int tex_w, tex_h;
     lx_pixel_format_t tex_format;
     int fullscreen, out_w, out_h, guest_w, guest_h;
+    int logged_w, logged_h, logged_pw, logged_ph;
     int mouse_grab, relative;
     uint64_t relative_since_ns;
     motion_counts_t counts;
@@ -102,17 +103,16 @@ static void show_graphics_notice(void) {
         SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_WARNING, "Graphics", text, NULL);
 }
 
-/* The display the Monitor setting names (primary first, as in the launcher), 0 for the window system's choice. */
+/* The display the Monitor setting names (primary first, as in the launcher), the primary one when it names none. */
 static SDL_DisplayID display_of(int monitor) {
     jpt_monitor_t m;
-    if (monitor < 1 || !jpt_find_monitor(monitor, &m)) return 0;
+    if (monitor < 1 || !jpt_find_monitor(monitor, &m)) return SDL_GetPrimaryDisplay();
     return (SDL_DisplayID)(size_t)m.handle;
 }
 
 static SDL_Window* create_window(const lx_window_desc_t* d, SDL_WindowFlags flags, SDL_DisplayID display) {
     SDL_PropertiesID props;
     SDL_Window* window;
-    if (!display) return SDL_CreateWindow(d->title, d->client_w, d->client_h, flags);
     props = SDL_CreateProperties();
     SDL_SetStringProperty(props, SDL_PROP_WINDOW_CREATE_TITLE_STRING, d->title);
     SDL_SetNumberProperty(props, SDL_PROP_WINDOW_CREATE_WIDTH_NUMBER, d->client_w);
@@ -125,46 +125,38 @@ static SDL_Window* create_window(const lx_window_desc_t* d, SDL_WindowFlags flag
     return window;
 }
 
-static unsigned dpi_of(SDL_DisplayID display) {
-#ifdef _WIN32
-    const float scale = SDL_GetDisplayContentScale(display);
-    return scale > 0.0f ? (unsigned)(scale * 96.0f + 0.5f) : 96u;
-#else
-    (void)display; /* window sizes are logical there: the compositor applies the scale */
-    return 96u;
-#endif
+/* Concise record of every host window size and what changed it. */
+static void log_host_size(const char* source) {
+    int w = 0, h = 0, pw = 0, ph = 0;
+    SDL_GetWindowSize(s.window, &w, &h);
+    SDL_GetWindowSizeInPixels(s.window, &pw, &ph);
+    if (w == s.logged_w && h == s.logged_h && pw == s.logged_pw && ph == s.logged_ph) return;
+    s.logged_w = w, s.logged_h = h, s.logged_pw = pw, s.logged_ph = ph;
+    lx_log("window", "DEBUG_SAULO host window %dx%d (drawable %dx%d%s): %s", w, h, pw, ph,
+           SDL_GetWindowFlags(s.window) & SDL_WINDOW_FULLSCREEN ? ", fullscreen" : "", source);
 }
 
-static SDL_DisplayID pointer_display(void) {
-    float x = 0, y = 0;
-    SDL_Point at;
-    SDL_GetGlobalMouseState(&x, &y);
-    at.x = (int)x, at.y = (int)y;
-    return SDL_GetDisplayForPoint(&at);
-}
-
-static int work_area(SDL_DisplayID display, SDL_Rect* work, int* frame_w, int* frame_h, int* left, int* top) {
-    int t = 0, l = 0, bottom = 0, right = 0;
-    if (!display || !SDL_GetDisplayUsableBounds(display, work)) return 0;
-    if (!SDL_GetWindowBordersSize(s.window, &t, &l, &bottom, &right)) t = l = bottom = right = 0;
-    *frame_w = l + right, *frame_h = t + bottom;
-    *left = l, *top = t;
-    return 1;
-}
-
-/* Before the window is first shown, so no frame ever appears at another size or place. */
+/* As dragons-crown-pro-pc WindowSDL: sized and placed while hidden, so no frame ever appears at another size or place. */
 static void place_window(const lx_window_desc_t* d, SDL_DisplayID display) {
-    const jpt_size_t content = { d->client_w, d->client_h };
-    jpt_size_t client;
-    SDL_Rect work;
-    int frame_w, frame_h, left, top;
-    if (!display) display = pointer_display();
-    if (!work_area(display, &work, &frame_w, &frame_h, &left, &top)) return;
-    client = lx_display_initial_client(content, d->auto_size ? dpi_of(display) : 96u, frame_w, frame_h, work.w, work.h);
-    SDL_SetWindowSize(s.window, client.width, client.height);
-    SDL_SetWindowPosition(s.window, work.x + (work.w - client.width - frame_w) / 2 + left,
-                          work.y + (work.h - client.height - frame_h) / 2 + top);
-    lx_log("Linux presentation", "window placed: client %dx%d in the %dx%d work area", client.width, client.height, work.w, work.h);
+    jpt_window_borders_t borders;
+    jpt_window_fit_t fit;
+    SDL_Rect usable;
+    if (!display || !SDL_GetDisplayUsableBounds(display, &usable)) return;
+    if (!SDL_GetWindowBordersSize(s.window, &borders.top, &borders.left, &borders.bottom, &borders.right))
+        borders = jpt_estimated_borders(SDL_GetDisplayContentScale(display));
+    fit = jpt_fit_window_to_area(d->client_w, d->client_h, borders, usable.x, usable.y, usable.w, usable.h);
+    SDL_SetWindowSize(s.window, fit.width, fit.height);
+    SDL_SetWindowPosition(s.window, fit.x, fit.y);
+    lx_log("window", "requested %dx%d: client %dx%d at %d,%d, usable area %dx%d, title bar %d, display scale %.2f",
+           d->client_w, d->client_h, fit.width, fit.height, fit.x, fit.y, usable.w, usable.h, borders.top,
+           (double)SDL_GetDisplayContentScale(display));
+}
+
+/* Desktop fullscreen; leaving it, SDL restores the windowed size the window had before. */
+static void apply_display_mode(int borderless) {
+    if (borderless && !SDL_SetWindowFullscreenMode(s.window, NULL)) lx_log("window", "desktop fullscreen mode: %s", SDL_GetError());
+    if (!SDL_SetWindowFullscreen(s.window, borderless != 0)) lx_log("window", "display mode: %s", SDL_GetError());
+    SDL_SyncWindow(s.window);
 }
 
 static int video_start(void) {
@@ -195,7 +187,6 @@ static int sdl_open(lx_window_backend_t* b, const lx_window_desc_t* d) {
     (void)b;
     if (!video_start()) return 0;
     if (d->resizable) flags |= SDL_WINDOW_RESIZABLE;
-    if (d->fullscreen) flags |= SDL_WINDOW_FULLSCREEN;
     if (want_vk) flags |= SDL_WINDOW_VULKAN;
     display = display_of(d->monitor);
     if (d->monitor > 0) lx_log("Linux presentation", "Monitor %d: %s", d->monitor, display ? "found" : "not found, the window system chooses");
@@ -211,7 +202,10 @@ static int sdl_open(lx_window_backend_t* b, const lx_window_desc_t* d) {
         lx_log("Linux presentation", "SDL3 window: %s", SDL_GetError());
         return 0;
     }
-    if (!d->fullscreen) place_window(d, display);
+    place_window(d, display);
+    apply_display_mode(d->fullscreen);
+    s.logged_w = s.logged_h = s.logged_pw = s.logged_ph = 0;
+    log_host_size(d->fullscreen ? "created, borderless fullscreen" : "created, windowed");
     s.using_gpu = 0;
     if (want_gpu) {
         int pw = d->client_w, ph = d->client_h;
@@ -263,20 +257,6 @@ static void sdl_set_title(lx_window_backend_t* b, const char* title) {
     if (s.window) SDL_SetWindowTitle(s.window, title);
 }
 
-/* The game's resize requests follow its screen as the x86 Auto window does: the width stays, the height takes the new shape. */
-static void sdl_set_client_size(lx_window_backend_t* b, int w, int h) {
-    const jpt_size_t guest = { w, h };
-    jpt_size_t host = { 0, 0 };
-    SDL_Rect work;
-    int frame_w, frame_h, left, top;
-    (void)b;
-    if (!s.window || s.fullscreen || (SDL_GetWindowFlags(s.window) & (SDL_WINDOW_MAXIMIZED | SDL_WINDOW_MINIMIZED))) return;
-    SDL_GetWindowSize(s.window, &host.width, &host.height);
-    if (!work_area(SDL_GetDisplayForWindow(s.window), &work, &frame_w, &frame_h, &left, &top)) work.w = work.h = frame_w = frame_h = 0;
-    host = jpt_auto_client(host, guest, frame_w, frame_h, work.w, work.h);
-    SDL_SetWindowSize(s.window, host.width, host.height);
-}
-
 static void sdl_client_size(lx_window_backend_t* b, int* w, int* h) {
     (void)b;
     if (s.window) SDL_GetWindowSizeInPixels(s.window, w, h);
@@ -286,8 +266,15 @@ static void sdl_client_size(lx_window_backend_t* b, int* w, int* h) {
 static void sdl_set_visible(lx_window_backend_t* b, int visible) {
     (void)b;
     if (!s.window) return;
-    if (visible) SDL_ShowWindow(s.window);
-    else SDL_HideWindow(s.window);
+    if (!visible) {
+        SDL_HideWindow(s.window);
+        return;
+    }
+    SDL_ShowWindow(s.window);
+    SDL_SyncWindow(s.window);
+    log_host_size("shown");
+    refresh_output();
+    if (s.using_gpu && s.out_w > 0 && s.out_h > 0) lx_vk_on_resize((uint32_t)s.out_w, (uint32_t)s.out_h);
 }
 
 static void to_client(float x, float y, int* cx, int* cy) {
@@ -306,8 +293,9 @@ static int sdl_toggle_fullscreen(lx_window_backend_t* b) {
     (void)b;
     if (!s.window) return 0;
     s.fullscreen = !s.fullscreen;
-    SDL_SetWindowFullscreen(s.window, s.fullscreen != 0);
+    apply_display_mode(s.fullscreen);
     if (s.using_gpu) lx_vk_set_fullscreen(s.fullscreen);
+    log_host_size(s.fullscreen ? "F11 (host hotkey) to borderless fullscreen" : "F11 (host hotkey) to windowed");
     return s.fullscreen != 0;
 }
 
@@ -385,6 +373,7 @@ static int sdl_next_event(lx_window_backend_t* b, int timeout_ms, lx_event_t* ev
             break;
         case SDL_EVENT_WINDOW_RESIZED:
         case SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED:
+            log_host_size("window system event (user or desktop)");
             refresh_output();
             ev->kind = LX_EV_RESIZE, ev->x = s.out_w > 0 ? s.out_w : e.window.data1, ev->y = s.out_h > 0 ? s.out_h : e.window.data2;
             if (s.using_gpu) lx_vk_on_resize((uint32_t)(s.out_w > 0 ? s.out_w : 0), (uint32_t)(s.out_h > 0 ? s.out_h : 0));
@@ -532,7 +521,7 @@ static void sdl_destroy(lx_window_backend_t* b) {
     s.video_up = 0;
 }
 
-static lx_window_backend_t s_backend = { "SDL3", sdl_open, sdl_close, sdl_set_title, sdl_set_client_size, sdl_client_size, sdl_set_visible,
+static lx_window_backend_t s_backend = { "SDL3", sdl_open, sdl_close, sdl_set_title, sdl_client_size, sdl_set_visible,
                                          sdl_next_event, sdl_present, sdl_set_cursor_visible, sdl_set_mouse_grab, sdl_set_relative_mouse, sdl_destroy, sdl_toggle_fullscreen, sdl_present_scene,
                                          sdl_pointer_position, sdl_relative_mouse, sdl_monitor_size, sdl_view, sdl_display_scale };
 

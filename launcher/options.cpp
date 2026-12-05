@@ -55,17 +55,18 @@ std::string ResolutionLabel(int preset, jpt_size_t box) {
     return label;
 }
 
-std::string WindowSizeLabel(const jpt_window_size_t& size) {
-    if (size.width <= 0) return Tr("Auto (the picture at the monitor's scale)");
-    return Dimensions(size.width, size.height);
+std::string WindowSizeLabel(jpt_size_t size) { return Dimensions(size.width, size.height); }
+
+jpt_size_t SavedWindowSize(const std::string& value) {
+    int width = 0, height = 0;
+    if (!jpt_parse_size(value.c_str(), &width, &height)) return {JPT_DEFAULT_WINDOW_W, JPT_DEFAULT_WINDOW_H};
+    return {width, height};
 }
 
-bool WindowSizeFits(const jpt_window_size_t& size, const jpt_monitor_t& monitor) {
-    if (size.width <= 0) return true;
-    const jpt_size_t requested{size.width, size.height};
-    const jpt_size_t fitted = jpt_fit_window(requested, 0, 0, monitor.work.right - monitor.work.left,
-                                             monitor.work.bottom - monitor.work.top);
-    return fitted.width == requested.width && fitted.height == requested.height;
+std::string WindowSizeValue(jpt_size_t size) { return std::to_string(size.width) + "x" + std::to_string(size.height); }
+
+std::string WindowSizeForAspect(const std::string& value, int aspect) {
+    return WindowSizeValue(jpt_window_size_of(SavedWindowSize(value).height, aspect));
 }
 
 std::string MonitorLabel(int monitor, const std::vector<jpt_monitor_t>& monitors) {

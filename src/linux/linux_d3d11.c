@@ -9,10 +9,13 @@
 
 #include "d3d11_seam.h"
 #include "d3d_legacy.h"
+#include "frame_metrics.h"
 #include "jpt_frame_pacer.h"
 #include "linux_display.h"
 #include "linux_log.h"
+#include "linux_overlay.h"
 #include "linux_video_subtitles.h"
+#include "perf_sections.h"
 #include "video_hd_platform.h"
 
 static struct {
@@ -45,7 +48,10 @@ void lx_d3d11_configure(const jpt_config_t* cfg, const jpt_perf_policy_t* perf, 
     D.chosen = 1;
 }
 
-void lx_d3d11_window_failed(void) { D.chosen = 0; }
+void lx_d3d11_window_failed(void) {
+    D.chosen = 0;
+    lx_overlay_set_gpu_panel(0);
+}
 
 int lx_d3d11_attach(struct SDL_Window* window, uint32_t width, uint32_t height, char* why, size_t why_cap) {
     jpt_win_renderer_cfg_t rc;
@@ -83,6 +89,7 @@ int lx_d3d11_attach(struct SDL_Window* window, uint32_t width, uint32_t height, 
     D.window = hwnd;
     D.win_w = width;
     D.win_h = height;
+    lx_overlay_set_gpu_panel(1);
     lx_log("d3d11", "Direct3D 11 presents into the %ux%u window; render box %dx%d", width, height, box.width, box.height);
     return 1;
 }
@@ -97,6 +104,13 @@ void lx_d3d11_on_resize(uint32_t width, uint32_t height) {
 void lx_d3d11_window_size(int* width, int* height) {
     if (width) *width = (int)D.win_w;
     if (height) *height = (int)D.win_h;
+}
+
+static int draw_panel(void* device, void* context, void* target, int width, int height) {
+    const int64_t begin = perf_section_begin();
+    const int drawn = lx_overlay_draw_panel_d3d11(device, context, target, width, height);
+    fm_time(FM_T_FLIP_PANEL, perf_section_ms(begin, perf_section_begin()));
+    return drawn;
 }
 
 static int present_of(d3d11_seam_present_t* p, int picture_w, int picture_h) {
@@ -136,6 +150,7 @@ void lx_d3d11_present_frame(const lx_frame_t* frame) {
     p.overlay = frame->overlay;
     p.overlay_w = frame->overlay_w;
     p.overlay_h = frame->overlay_h;
+    if (lx_overlay_panel_due()) p.draw_panel = draw_panel;
     d3d11_seam_present_picture(&p, frame->pixels, frame->width, frame->height, frame->pitch, frame->format == LX_PF_RGB565);
 }
 
@@ -149,6 +164,11 @@ void lx_d3d11_present_scene(const lx_scene_frame_t* frame) {
     p.overlay = frame->overlay;
     p.overlay_w = frame->overlay_w;
     p.overlay_h = frame->overlay_h;
+    if (lx_overlay_panel_due()) p.draw_panel = draw_panel;
+    p.frontend = frame->frontend;
+    p.frontend_w = frame->frontend_w;
+    p.frontend_h = frame->frontend_h;
+    memcpy(p.frontend_dirty, frame->frontend_dirty, sizeof p.frontend_dirty);
     d3d11_seam_present_scene(&p);
 }
 
@@ -182,6 +202,7 @@ int lx_d3d11_present_video(const vh_frame_t* f, const vl_layout_t* layout, const
 void lx_d3d11_set_gamma(const uint16_t* ramp) { d3d11_seam_set_gamma(ramp); }
 
 void lx_d3d11_shutdown(void) {
+    lx_overlay_set_gpu_panel(0);
     d3d11_seam_stop();
     D.window = NULL;
 }
@@ -204,6 +225,12 @@ static void gpu_ao_params(int level, float tan_half_height, int gameplay) {
     d3d11_seam_ao_params(level, gameplay);
 }
 
+static int gpu_draw(const jpt_render_state_t* st, int prim, const jpt_render_vertex_t* vertices, uint32_t count,
+                    const uint16_t* indices, uint32_t index_count) {
+    fm_count(FM_DRAW_CALLS, 1);
+    return d3d11_seam_draw(st, prim, vertices, count, indices, index_count);
+}
+
 static const lx_gpu_ops_t k_gpu_ops = {
     "Direct3D 11",
     gpu_available,
@@ -215,7 +242,7 @@ static const lx_gpu_ops_t k_gpu_ops = {
     d3d11_seam_texture_alive,
     d3d11_seam_texture_destroy,
     d3d11_seam_scissor,
-    d3d11_seam_draw,
+    gpu_draw,
     d3d11_seam_clear,
     d3d11_seam_select_waves,
     gpu_water_params,

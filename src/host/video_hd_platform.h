@@ -41,6 +41,8 @@ int video_hd_playing(void);
 int video_hd_present_frame(const uint8_t* bits, long pitch, int screen_w, int screen_h, int rgb565);
 /* After the game's own picture was presented. */
 void video_hd_main_presented(void);
+/* 64-bit host: 1 when a present of the game's own picture must stay off the screen the HD picture owns. */
+int video_hd_hold_present(void);
 void video_hd_release(void);
 int video_hd_picture(int32_t* frame, int* x, int* y, int* w, int* h);
 

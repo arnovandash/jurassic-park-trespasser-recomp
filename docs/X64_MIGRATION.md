@@ -71,10 +71,10 @@ screen has the shape of the Aspect Ratio setting (4:3 800x600, 16:9 1024x576, 16
 2048x576), with the widescreen mode hook, the Hor+ camera, the registry `Width`/`Height` answer and a DirectDraw mode
 list within the game's 20-entry options table. F11 swaps windowed and borderless and saves `display_mode`; Alt+Enter
 does not toggle, as on x86. The 3D render target follows the Resolution setting at that shape
-(`Native` takes the chosen monitor), and the AMD64 manifest declares per-monitor v2 DPI awareness. The window is placed
-before it is first shown, as the x86 window is: Window size Auto at the monitor's scale (Windows), a chosen size in
-pixels, either fitted to the work area and centred on the Monitor setting's display (else the pointer's); the game's own
-resizes keep the window's width and take the new shape. The title is the x86 host's (product, `x64`, renderer, and the
+(`Native` takes the chosen monitor), and the AMD64 manifest declares per-monitor v2 DPI awareness. The window follows
+dragons-crown-pro-pc: created hidden at Window size (default 1920x1080), fitted with its borders into the usable area of
+the Monitor setting's display, switched to the Display mode and only then shown. The guest's display modes and window
+requests never resize it. The title is the x86 host's (product, `x64`, renderer, and the
 resolution and frame rate when those settings ask for them). Texture uploads use the x86 host's performance-counter
 window instead of 15.6 ms tick steps.
 

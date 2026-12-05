@@ -24,15 +24,23 @@ const jpt_render_preset_t jpt_render_presets[JPT_RENDER_PRESET_COUNT] = {
     { "native", "Native", 0, 0, 0 },
 };
 
-const jpt_window_size_t jpt_window_sizes[JPT_WINDOW_SIZE_COUNT] = {
-    { "auto", 0, 0 },          { "1280x720", 1280, 720 },   { "1600x900", 1600, 900 },   { "1920x1080", 1920, 1080 },
-    { "2560x1440", 2560, 1440 }, { "3440x1440", 3440, 1440 }, { "3840x2160", 3840, 2160 }, { "5120x1440", 5120, 1440 },
-};
-
 int jpt_aspect_index(const char* key) {
     for (int i = 0; key && i < JPT_ASPECT_COUNT; i++)
         if (!strcmp(key, jpt_aspects[i].key)) return i;
     return 0;
+}
+
+jpt_size_t jpt_window_size_of(int height, int aspect) {
+    const jpt_aspect_t* a = &jpt_aspects[aspect >= 0 && aspect < JPT_ASPECT_COUNT ? aspect : 0];
+    jpt_size_t s;
+    s.width = (int)(((long long)height * a->num * 2 + a->den) / (2LL * a->den));
+    s.height = height;
+    return s;
+}
+
+void jpt_window_sizes_for(int aspect, jpt_size_t out[JPT_WINDOW_HEIGHT_COUNT]) {
+    static const int heights[JPT_WINDOW_HEIGHT_COUNT] = { 720, 900, 1080, 1440, 2160 };
+    for (int i = 0; i < JPT_WINDOW_HEIGHT_COUNT; i++) out[i] = jpt_window_size_of(heights[i], aspect);
 }
 
 int jpt_render_preset_index(const char* key) {

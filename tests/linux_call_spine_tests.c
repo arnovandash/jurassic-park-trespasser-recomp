@@ -235,6 +235,27 @@ static void test_faults_are_results(void) {
     }
 }
 
+/* The frame report splits the guest thread's time exclusively: an import that releases the machine to sleep is neither
+ * lifted code nor import work. */
+static void test_time_split(void) {
+    call_t c;
+    lx_time_split_t split;
+    lx_spine_take_time_split(&split);
+    memset(&c, 0, sizeof c);
+    c.va = FAKE_BLOCKING;
+    c.argc = 1;
+    c.args[0] = 0x51u;
+    CHECK(run_call(&c) == LX_OK && c.result == 0x51u, "the blocking import returns");
+    lx_spine_take_time_split(&split);
+    CHECK(split.imports == 1, "one import counted (%llu)", split.imports);
+    CHECK(split.ms[LX_TIME_RELEASED] >= 15.0, "the sleep is released time (%.2f ms)", split.ms[LX_TIME_RELEASED]);
+    CHECK(split.ms[LX_TIME_IMPORTS] < split.ms[LX_TIME_RELEASED] && split.ms[LX_TIME_LIFTED] < split.ms[LX_TIME_RELEASED],
+          "and not import or lifted time (%.2f, %.2f ms)", split.ms[LX_TIME_IMPORTS], split.ms[LX_TIME_LIFTED]);
+    CHECK(split.clock_reads >= 4 && lx_spine_clock_cost_ns() > 0.0, "the profiler counts its own clock reads (%llu)", split.clock_reads);
+    lx_spine_take_time_split(&split);
+    CHECK(split.imports == 0 && split.ms[LX_TIME_RELEASED] < 15.0, "taking the split starts a new one");
+}
+
 typedef struct {
     uint32_t tag, result, stack_top, tib;
 } worker_t;
@@ -303,6 +324,7 @@ int main(void) {
     test_register_preservation();
     test_nested_calls();
     test_faults_are_results();
+    test_time_split();
     test_guest_threads();
     lx_thread_detach();
     lx_thread_free(s_thread);

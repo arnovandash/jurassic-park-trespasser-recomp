@@ -57,7 +57,7 @@ const jpt_setting_t jpt_settings[JPT_SETTING_COUNT] = {
     { JPT_KEY_SHOW_LAUNCHER, "1" },
     { JPT_KEY_DISPLAY_MODE, "windowed" },
     { JPT_KEY_MONITOR, "1" },
-    { JPT_KEY_WINDOW_SIZE, "auto" },
+    { JPT_KEY_WINDOW_SIZE, "1920x1080" },
     { JPT_KEY_PRESENTATION, "letterbox" },
     { JPT_KEY_RENDERER, JPT_RENDERER_DEFAULT },
     { JPT_KEY_GRAPHICS_CARD, "" },
@@ -283,7 +283,10 @@ static int apply(jpt_config_t* c, const char* key, const char* value) {
         return 1;
     }
     if (!strcmp(key, JPT_KEY_WINDOW_SIZE)) {
-        if (!_stricmp(value, "auto")) return c->window_w = c->window_h = 0, 1;
+        if (!_stricmp(value, "auto")) {
+            c->window_w = JPT_DEFAULT_WINDOW_W, c->window_h = JPT_DEFAULT_WINDOW_H;
+            return 1;
+        }
         if (!jpt_parse_size(value, &w, &h)) return 0;
         c->window_w = w;
         c->window_h = h;

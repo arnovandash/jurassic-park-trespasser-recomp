@@ -150,12 +150,17 @@ void lx_abort(lx_status_t status, uint32_t va, const char* what) {
 void recomp_not_lifted(uint32_t va) { lx_abort(LX_NOT_LIFTED, va, "function not lifted"); }
 
 #define MAX_REACHED 512
+#define THUNK_SLOTS ((GM_THUNK_HI - GM_THUNK_LO) / HT_STRIDE)
 static uint32_t s_reached[MAX_REACHED];
 static unsigned s_nreached;
+static uint8_t s_reached_bit[(THUNK_SLOTS + 7u) / 8u];
 
+/* Every import passes here: a bit per thunk slot, not a search of the list. */
 static void note_reached(uint32_t va) {
-    for (unsigned i = 0; i < s_nreached; i++)
-        if (s_reached[i] == va) return;
+    const uint32_t slot = (va - GM_THUNK_LO) / HT_STRIDE;
+    if (va < GM_THUNK_LO || slot >= THUNK_SLOTS) return;
+    if (s_reached_bit[slot >> 3] & (1u << (slot & 7u))) return;
+    s_reached_bit[slot >> 3] |= (uint8_t)(1u << (slot & 7u));
     if (s_nreached < MAX_REACHED) s_reached[s_nreached++] = va;
 }
 
@@ -165,6 +170,50 @@ unsigned lx_reached_imports(const uint32_t** vas) {
 }
 
 uint32_t lx_guest_eip(void) { return g_cur_func; }
+
+typedef struct {
+    int64_t ns[LX_TIME_MODES];
+    int64_t since;
+    unsigned long long imports, clock_reads;
+    int mode;
+} time_split_t;
+
+static HOS_THREAD_LOCAL time_split_t t_split;
+
+/* Charges the time since the last switch to the mode it was in; returns that mode. */
+static int split_to(int mode, int64_t now) {
+    const int was = t_split.mode;
+    if (t_split.since) t_split.ns[was] += now - t_split.since;
+    t_split.since = now;
+    t_split.mode = mode;
+    t_split.clock_reads++;
+    return was;
+}
+
+void lx_spine_take_time_split(lx_time_split_t* out) {
+    const int64_t now = jpt_rq_now_ns();
+    const int mode = t_split.mode;
+    split_to(mode, now);
+    for (int i = 0; i < LX_TIME_MODES; i++) out->ms[i] = (double)t_split.ns[i] / 1e6;
+    out->imports = t_split.imports;
+    out->clock_reads = t_split.clock_reads;
+    memset(&t_split, 0, sizeof t_split);
+    t_split.mode = mode;
+    t_split.since = now;
+}
+
+double lx_spine_clock_cost_ns(void) {
+    static double cost;
+    if (cost <= 0.0) {
+        enum { READS = 4096 };
+        const int64_t begin = jpt_rq_now_ns();
+        volatile int64_t sink = 0;
+        for (int i = 0; i < READS; i++) sink += jpt_rq_now_ns();
+        cost = (double)(jpt_rq_now_ns() - begin) / (READS + 1);
+        (void)sink;
+    }
+    return cost;
+}
 
 /* Guest threads waiting for the machine lock. The lock is not fair, so a thread that only polls (never sleeps or waits) would keep
  * the others from ever running; the import path hands the machine over now and then while any thread is waiting. */
@@ -205,8 +254,7 @@ static void dbg_report(int64_t now) {
     s_dbg.since = now;
 }
 
-static void dbg_import(uint32_t va, int64_t begin) {
-    const int64_t now = jpt_rq_now_ns();
+static void dbg_import(uint32_t va, int64_t begin, int64_t now) {
     unsigned i = (va >> 2) & (DBG_SLOTS - 1u);
     for (unsigned probe = 0; probe < DBG_SLOTS; probe++, i = (i + 1u) & (DBG_SLOTS - 1u)) {
         if (s_dbg.slot[i].va && s_dbg.slot[i].va != va) continue;
@@ -221,26 +269,33 @@ static void dbg_import(uint32_t va, int64_t begin) {
 
 static void import_trampoline(void) {
     uint32_t va = t_import_va, esp = g_esp, eax = 0, edx = 0;
+    int64_t begin = jpt_rq_now_ns();
+    const int was = split_to(LX_TIME_IMPORTS, begin);
+    t_split.imports++;
     note_reached(va);
     lx_crash_import(va);
     if (lx_shutdown_state() == LX_QUIT_REQUESTED) lx_shutdown_poll();
     if (ht_is_raw(va)) {
         ht_call_raw(va);
+        split_to(was, jpt_rq_now_ns());
         return;
     }
     if (__atomic_load_n(&s_waiting, __ATOMIC_RELAXED) && (++s_import_calls & (YIELD_EVERY - 1)) == 0) {
         lx_blocking_t b;
         struct timespec pause = { 0, YIELD_NS };
-        const int64_t yield_begin = jpt_rq_now_ns(); /* DEBUG_SAULO */
         lx_blocking_begin(&b);
         nanosleep(&pause, NULL);
         lx_blocking_end(&b);
         s_dbg.yields++;
-        s_dbg.yield_ns += jpt_rq_now_ns() - yield_begin;
+        s_dbg.yield_ns += t_split.since - begin;
+        begin = t_split.since;
     }
-    const int64_t begin = jpt_rq_now_ns(); /* DEBUG_SAULO */
     if (!ht_invoke_ex(va, &esp, g_ecx, &eax, &edx)) lx_abort(LX_FATAL_ABI, va, ht_name(va));
-    dbg_import(va, begin);
+    {
+        const int64_t end = jpt_rq_now_ns();
+        dbg_import(va, begin, end);
+        split_to(was, end);
+    }
     g_esp = esp;
     g_eax = eax;
     g_edx = edx;
@@ -315,17 +370,22 @@ uint32_t lx_thread_stack_top(const lx_thread_t* t) { return t->stack_hi; }
 uint32_t lx_thread_tib(const lx_thread_t* t) { return t->tib; }
 lx_thread_t* lx_thread_current(void) { return t_current; }
 
-static void enter_machine(void) {
-    const int64_t begin = jpt_rq_now_ns(); /* DEBUG_SAULO */
+/* mode: what this thread does once it holds the machine. */
+static void enter_machine(int mode) {
+    const int64_t begin = jpt_rq_now_ns();
+    int64_t end;
+    split_to(LX_TIME_MACHINE_WAIT, begin);
     __atomic_add_fetch(&s_waiting, 1, __ATOMIC_RELAXED);
     jpt_cs_enter(s_machine);
     __atomic_sub_fetch(&s_waiting, 1, __ATOMIC_RELAXED);
+    end = jpt_rq_now_ns();
+    split_to(mode, end);
     s_dbg.waits++;
-    s_dbg.wait_ns += jpt_rq_now_ns() - begin;
+    s_dbg.wait_ns += end - begin;
 }
 
 void lx_thread_attach(lx_thread_t* t) {
-    enter_machine();
+    enter_machine(LX_TIME_LIFTED);
     load_regs(&t->regs);
     t_current = t;
 }
@@ -340,6 +400,7 @@ void lx_thread_detach(void) {
 void lx_blocking_begin(lx_blocking_t* b) {
     b->thread = t_current;
     if (!b->thread) return;
+    b->time_mode = split_to(LX_TIME_RELEASED, jpt_rq_now_ns());
     save_regs(&b->thread->regs);
     t_current = NULL;
     jpt_cs_leave(s_machine);
@@ -347,7 +408,7 @@ void lx_blocking_begin(lx_blocking_t* b) {
 
 void lx_blocking_end(lx_blocking_t* b) {
     if (!b->thread) return;
-    enter_machine();
+    enter_machine(b->time_mode);
     load_regs(&b->thread->regs);
     t_current = b->thread;
 }
@@ -377,7 +438,9 @@ uint32_t lx_call_guest(uint32_t va, int convention, int argc, const uint32_t* ar
     g_ecx = convention == LX_THISCALL ? this_ecx : g_ecx;
     after_call = stdcall_like ? saved_esp : saved_esp - 4u * (uint32_t)argc;
     if (fn) {
+        const int was = split_to(LX_TIME_LIFTED, jpt_rq_now_ns());
         fn();
+        split_to(was, jpt_rq_now_ns());
     } else {
         t_import_va = va;
         import_trampoline();

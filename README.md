@@ -102,7 +102,7 @@ See the [Custom Levels guide](docs/CUSTOM_LEVELS.md), [CE scripting reference](d
 - **Fog and Shadows**: the original distance fog and the shadows of objects and dinosaurs can each be turned off, in every renderer; terrain shadows keep their contrast at the default brightness, and Gamma 8 and 9 no longer remove them.
 - **Texture cache and streaming**: texture memory grows from 24 MB to 96 MB, and uploads are timed precisely so new scenery gets its textures sooner.
 - **HD front end, loading screens and videos** (video on Windows): rebuilt at the screen's resolution from the game's own art. **No HD texture pack is included**; the 3D world uses the original textures.
-- **Window and presentation**: Windowed and Borderless Fullscreen (F11), monitor selection, Letterbox or Stretch, VSync on or off, FPS in the title and a frame counter (F6).
+- **Window and presentation**: Windowed (1920x1080 by default, sizes by aspect ratio) and Borderless Fullscreen (F11), monitor selection, Letterbox or Stretch, VSync on or off, FPS in the title and a frame counter (F6).
 
 The Linux Vulkan build has its own filtering, MSAA, ambient occlusion, water, sky and HD front end, but not the Windows native-resolution and widescreen path. See [Linux and Steam Deck](#linux-and-steam-deck-experimental).
 
