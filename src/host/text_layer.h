@@ -33,6 +33,7 @@ void tl_settle(const uint8_t* bits);
 typedef struct {
     unsigned w, h; /* the surface the text was drawn on */
     tl_rect_t dirty;
+    unsigned version; /* never 0; the same while w, h, dirty and every pixel of the layer stay the same */
 } tl_view_t;
 
 /* The text of the frame being presented; 0 when there is none. */

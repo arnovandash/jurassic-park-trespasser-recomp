@@ -20,6 +20,7 @@ typedef struct {
     int legacy_w, legacy_h;
     int left, top, right, bottom; /* the part of it that holds text, in texture pixels */
     int software_rgba;
+    unsigned version; /* software_rgba: the same while the pixels are (text_layer.h tl_view_t); 0 when unknown */
 } dmp_text_layer_t;
 
 typedef struct {

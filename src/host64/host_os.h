@@ -65,6 +65,11 @@ void hos_harden_dll_search(void);
  * console); nothing on POSIX, where the message already went to stderr. */
 void hos_show_startup_error(const char* message);
 
+/* The calling thread's processor time so far: HOS_CPU_NS in nanoseconds (POSIX), HOS_CPU_CYCLES in a cycle count Windows does
+ * not tie to a documented frequency, so its rate must be measured; 0 when unavailable. */
+enum { HOS_CPU_NONE, HOS_CPU_NS, HOS_CPU_CYCLES };
+int hos_thread_cpu(uint64_t* value);
+
 #ifdef __cplusplus
 }
 #endif

@@ -119,6 +119,9 @@ void d3d11_present_set_vsync(int on);
 void d3d11_present_set_low_latency(int on);
 void d3d11_present_set_graphics_card(const char* name);
 int d3d11_present_adapter(dd_adapter_t* out);
+/* The device adapter's local video memory: the budget Windows gives this process and its current use (IDXGIAdapter3,
+ * Windows 10); 0 without a device or that interface. */
+int d3d11_present_memory(uint64_t* budget, uint64_t* usage);
 void d3d11_present_frame(HWND window, const BYTE* bits, LONG pitch, const RECT* source, const DDPIXELFORMAT* format,
                          const DDGAMMARAMP* gamma, int gamma_changed, int vsync, unsigned generation);
 void d3d11_present_release(void);

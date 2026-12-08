@@ -35,8 +35,6 @@ function ConvertTo-HistorySamples($Values) {
             $number = ConvertTo-Seconds (Get-Field $value $name)
             if ($null -ne $number) { $sample[$name] = [long]$number }
         }
-        $memory = ConvertTo-Seconds (Get-Field $value 'memory')
-        if ($null -ne $memory) { $sample['memory'] = [Math]::Round($memory, 3) }
         $samples.Add([pscustomobject]$sample)
     }
     while ($samples.Count -gt $script:HistorySampleLimit) { $samples.RemoveAt(0) }
@@ -83,12 +81,11 @@ function New-TestHistory([string]$Path) {
 }
 
 # Only a suite that ran to its end and passed is a duration worth remembering.
-function Add-TimingSample($History, [string]$Key, [string]$State, $Seconds, $Checks = $null, [datetime]$At = [datetime]::Now, [double]$MemoryGB = 0) {
+function Add-TimingSample($History, [string]$Key, [string]$State, $Seconds, $Checks = $null, [datetime]$At = [datetime]::Now) {
     $value = ConvertTo-Seconds $Seconds
     if ($State -ne 'PASS' -or $null -eq $value) { return $false }
     $sample = [ordered]@{ seconds = [Math]::Round($value, 2); at = $At.ToString('s', [cultureinfo]::InvariantCulture) }
     if ($null -ne $Checks -and $Checks -gt 0) { $sample['checks'] = [long]$Checks }
-    if ($MemoryGB -gt 0) { $sample['memory'] = [Math]::Round($MemoryGB, 3) }
     $History.NewGroups.Add([pscustomobject]@{ Key = $Key; Sample = [pscustomobject]$sample })
     return $true
 }
@@ -174,14 +171,6 @@ function Get-DurationEstimate($History, [string]$Platform, [string]$Mode, [strin
     return [pscustomobject]@{ Seconds = (ConvertTo-Seconds $Nominal); Known = $false; Previous = $null }
 }
 
-# The largest peak (GB) the suite's process tree reached in its recent passing runs, a quarter more, or 0 when none was measured.
-function Get-MemoryEstimate($History, [string]$Key) {
-    if (-not $History.Groups.ContainsKey($Key)) { return 0.0 }
-    $peaks = @($History.Groups[$Key] | Where-Object { $_.PSObject.Properties['memory'] } | ForEach-Object { [double]$_.memory })
-    if (-not $peaks.Count) { return 0.0 }
-    return [Math]::Max(0.1, 1.25 * ($peaks | Measure-Object -Maximum).Maximum)
-}
-
 function Get-PreviousRun($History, [string]$Key) {
     if (-not $History.Runs.ContainsKey($Key)) { return $null }
     $samples = $History.Runs[$Key]
@@ -203,8 +192,8 @@ function Test-CheckpointHas($Checkpoint, [string]$Name) {
     return $false
 }
 
-# Records the suites that passed in list order until the first one that did not: a failure, memory stops included, freezes the
-# checkpoint before it, so -Resume runs it again.
+# Records the suites that passed in list order until the first one that did not: a failure freezes the checkpoint before it,
+# so -Resume runs it again.
 function Add-CheckpointResult($Checkpoint, [string]$Name, [string]$Platform, [string]$Status, $Checks = 0, [string[]]$Lines = @()) {
     if ($Status -ne 'PASS') { $Checkpoint.broken = $true; return $false }
     if ($Checkpoint.broken -or (Test-CheckpointHas $Checkpoint $Name)) { return $false }

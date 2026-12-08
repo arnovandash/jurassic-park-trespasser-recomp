@@ -107,9 +107,14 @@ typedef struct lx_device_s {
 int lx_target_attach(lx_device_t* dev);
 void lx_target_detach(lx_device_t* dev);
 void lx_target_begin_scene(lx_device_t* dev);
+void lx_target_end_scene(const lx_device_t* dev);
 uint32_t lx_target_draw(lx_device_t* dev, uint32_t type, uint32_t fvf, uint32_t vertices_va, uint32_t count, const uint16_t* indices,
                         uint32_t index_count);
 uint32_t lx_target_clear(int target_slot, uint32_t count, const int32_t* rects, uint32_t flags, uint32_t color, float z);
+extern unsigned lx_draw_epoch;
+void lx_target_flush_draws(void);
+void lx_target_flush_draws_for(lx_batch_flush_t why);
+void lx_target_set_batching(int on);
 void lx_target_texture_loaded(int dst, int src);
 void lx_target_reset(void);
 lx_d3d_stats_t* lx_target_stats(void);

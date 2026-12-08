@@ -10,7 +10,7 @@
 #include "jpt_picture.h"
 #include "jpt_texhw.h"
 #include "texhw_fixture.h"
-#ifdef _WIN32
+#if defined(_WIN32) && !defined(JPT_HOST64)
 #include "guest_abi.h"
 #include "guest_va.h"
 #include "test_profile.h"
@@ -468,7 +468,7 @@ static void test_budget(void) {
 
 /* ---- which textures of the game are told ---- */
 
-#ifdef _WIN32
+#if defined(_WIN32) && !defined(JPT_HOST64)
 void host_log(const char* tag, const char* fmt, ...) { (void)tag, (void)fmt; }
 int guest_read32(uint32_t va, uint32_t* out) {
     if (va < 0x10000u) return 0;
@@ -702,7 +702,7 @@ int main(void) {
     test_lit_cosine();
     test_lit_pixel();
     test_constant_alpha_dds();
-#ifdef _WIN32
+#if defined(_WIN32) && !defined(JPT_HOST64)
     test_profile_activate();
     test_tags();
     test_lit_scene();

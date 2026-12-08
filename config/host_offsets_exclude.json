@@ -199,6 +199,61 @@
       "file": "src/host/console_cheats_policy.c",
       "name": "GORE_STORE_2",
       "reason": "offset inside a code pattern matched against each build's bytes before use"
+    },
+    {
+      "file": "src/host/geometry_kernels.c",
+      "name": "TERRAIN_BELOW",
+      "reason": "bytes around the frame or record that the host's alias check covers, not a guest field"
+    },
+    {
+      "file": "src/host/geometry_kernels.c",
+      "name": "TERRAIN_BYTES",
+      "reason": "bytes around the frame or record that the host's alias check covers, not a guest field"
+    },
+    {
+      "file": "src/host/geometry_kernels.c",
+      "name": "TERRAIN_READ",
+      "reason": "bytes around the frame or record that the host's alias check covers, not a guest field"
+    },
+    {
+      "file": "src/host/geometry_kernels.c",
+      "name": "SLOT_Y",
+      "reason": "stack slot of the replaced loop, whose bytes are fingerprinted"
+    },
+    {
+      "file": "src/host/geometry_kernels.c",
+      "name": "SLOT_CURSOR",
+      "reason": "stack slot of the replaced loop, whose bytes are fingerprinted"
+    },
+    {
+      "file": "src/host/geometry_kernels.c",
+      "name": "SLOT_HEIGHT",
+      "reason": "stack slot of the replaced loop, whose bytes are fingerprinted"
+    },
+    {
+      "file": "src/host/geometry_kernels.c",
+      "name": "FRAME_BELOW",
+      "reason": "bytes around the frame or record that the host's alias check covers, not a guest field"
+    },
+    {
+      "file": "src/host/geometry_kernels.c",
+      "name": "FRAME_ABOVE",
+      "reason": "bytes around the frame or record that the host's alias check covers, not a guest field"
+    },
+    {
+      "file": "src/host/lift_regions.c",
+      "name": "FRAME_ABOVE",
+      "reason": "bytes around the frame or record that the host's alias check covers, not a guest field"
+    },
+    {
+      "file": "src/host/polygon_partition.c",
+      "name": "FRAME_BELOW",
+      "reason": "bytes around the frame or record that the host's alias check covers, not a guest field"
+    },
+    {
+      "file": "src/host/polygon_sort.c",
+      "name": "STACK_SPAN",
+      "reason": "bytes around the frame or record that the host's alias check covers, not a guest field"
     }
   ]
 }

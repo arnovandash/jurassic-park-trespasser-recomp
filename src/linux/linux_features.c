@@ -26,17 +26,23 @@
 #include "linux_host.h"
 #include "linux_log.h"
 #include "linux_mouse.h"
+#include "linux_msvcrt.h"
 #include "linux_overrides.h"
 #include "linux_panel.h"
 #include "linux_prompts.h"
 #include "linux_resource.h"
 #include "linux_frontend.h"
 #include "linux_settings.h"
+#include "linux_spine.h"
 #include "linux_text.h"
 #include "linux_ui_canvas.h"
 #include "jpt_l10n.h"
 #include "linux_user32.h"
 #include "minimap.h"
+#include "polygon_partition.h"
+#include "geometry_kernels.h"
+#include "polygon_sort.h"
+#include "span_kernels.h"
 #include "tutorial_prompts.h"
 #include "linux_game_text.h"
 #include "video_hd_platform.h"
@@ -152,6 +158,70 @@ static int loc_text_active(void) { return g_cur_func == GVA(0x0040C780); }
 
 void lx_features_lifted_kernels(int on) { s_lifted_kernels = on; }
 
+static recomp_func_t lifted_entry(uint32_t va) { return lx_find_entry(va); }
+
+static void install_span_kernels(void) {
+    static const char* const names[SPAN_KINDS] = { "CLUT", "transparent", "Gouraud transparent", "Gouraud", "bump" };
+    const unsigned on = span_kernels_install(jpt_active_lift(), lifted_entry);
+    char list[96] = "";
+    for (int k = 0; k < SPAN_KINDS; k++)
+        if (on & (1u << k)) snprintf(list + strlen(list), sizeof list - strlen(list), "%s%s", list[0] ? ", " : "", names[k]);
+    host_log("renderer", "SelfMod span walkers: native %s (JPT_SPAN_KERNELS=0 keeps the lifted ones)", on ? list : "none");
+}
+
+static void span_kernels_summary(void) {
+    static const char* const names[SPAN_KINDS] = { "CLUT", "transparent", "Gouraud transparent", "Gouraud", "bump" };
+    span_kernel_stats_t st;
+    span_kernels_stats(&st);
+    for (int k = 0; k < SPAN_KINDS; k++) {
+        const uint64_t* c = st.calls[k];
+        const uint64_t total = c[SPAN_NATIVE] + c[SPAN_FALLBACK_GUARD] + c[SPAN_FALLBACK_YIELD] + c[SPAN_FALLBACK_ALIAS] +
+                               c[SPAN_FALLBACK_SIZE];
+        if (!total) continue;
+        host_log("renderer", "span walker %s: %llu calls, %llu native (%llu px), lifted: %llu first call, %llu yield, "
+                 "%llu overlap, %llu size", names[k], (unsigned long long)total, (unsigned long long)c[SPAN_NATIVE],
+                 (unsigned long long)st.pixels[k], (unsigned long long)c[SPAN_FALLBACK_GUARD],
+                 (unsigned long long)c[SPAN_FALLBACK_YIELD], (unsigned long long)c[SPAN_FALLBACK_ALIAS],
+                 (unsigned long long)c[SPAN_FALLBACK_SIZE]);
+    }
+}
+
+static void partition_summary(void) {
+    polygon_partition_stats_t st;
+    unsigned long long fallbacks = 0;
+    polygon_partition_stats(&st);
+    for (int i = 0; i < POLYGON_PARTITION_FALLBACKS; i++) fallbacks += st.fallbacks[i];
+    if (!st.calls) return;
+    host_log("renderer",
+             "polygon occlusion pass (sub_0055DD20): %llu calls, %llu native (%llu of them depth-sorted), lifted %llu: %llu alias, "
+             "%llu capacity, %llu layout, %llu yield, %llu vertex overlap | native per call: %.0f polygons (largest %llu), %.1f "
+             "candidates, %.0f occluders, %.0f occluder tests, %.1f hits",
+             st.calls, st.native, st.sorted_calls, fallbacks, st.fallbacks[POLYGON_PARTITION_FALLBACK_ALIAS],
+             st.fallbacks[POLYGON_PARTITION_FALLBACK_CAPACITY], st.fallbacks[POLYGON_PARTITION_FALLBACK_LAYOUT],
+             st.fallbacks[POLYGON_PARTITION_FALLBACK_YIELD], st.fallbacks[POLYGON_PARTITION_FALLBACK_AREA],
+             st.native ? (double)st.polygons / (double)st.native : 0.0, st.largest,
+             st.native ? (double)st.candidates / (double)st.native : 0.0, st.native ? (double)st.occluders / (double)st.native : 0.0,
+             st.native ? (double)st.compares / (double)st.native : 0.0, st.native ? (double)st.hits / (double)st.native : 0.0);
+}
+
+static void geometry_summary(void) {
+    geometry_stats_t st;
+    geometry_kernels_stats(&st);
+    if (!st.calls) return;
+    host_log("renderer", "mesh point transform (sub_0048F760): %llu calls, %llu native (%.0f points each), %llu lifted",
+             st.calls, st.native, st.native ? (double)st.points / (double)st.native : 0.0, st.lifted);
+}
+
+static void sort_summary(void) {
+    polygon_sort_stats_t st;
+    polygon_sort_stats(&st);
+    if (!st.quick && !st.insertion && !st.unguarded) return;
+    host_log("renderer",
+             "polygon sort (sub_0052B250/0052B340/0052B3B0): %llu quicksorts, %llu on host arrays (%.0f pointers each), %llu "
+             "insertion and %llu unguarded insertion sorts, %llu handed to the lifted bodies",
+             st.quick, st.host, st.host ? (double)st.pointers / (double)st.host : 0.0, st.insertion, st.unguarded, st.lifted);
+}
+
 static const lx_lift_call_t (*s_lift_calls)[JPT_GSUB_COUNT];
 
 void lx_features_lift_calls(const lx_lift_call_t (*by_lift)[JPT_GSUB_COUNT]) { s_lift_calls = by_lift; }
@@ -204,7 +274,11 @@ int lx_features_start(const jpt_config_t* cfg, const char* game_dir, const char*
     terrain_quality_install();
     engine_limits_install(lx_d3d_hardware());
     engine_heaps_install();
-    if (!s_lifted_kernels) guest_kernels_install();
+    if (!s_lifted_kernels) {
+        guest_kernels_install();
+        install_span_kernels();
+        if (!hle_msvcrt_install_ftol(FTOL_THUNK_VA)) host_log("host", "the _ftol import thunk keeps its lifted dispatch");
+    }
     lx_d3d_guest_install(cfg);
     video_hd_install();
     menu_audio_install();
@@ -226,6 +300,11 @@ void lx_features_stop(void) {
     if (!s_started) return;
     s_started = 0;
     engine_limits_cache_summary();
+    span_kernels_summary();
+    partition_summary();
+    sort_summary();
+    geometry_summary();
+    span_kernels_uninstall();
     guest_features_stop();
     lx_d3d_guest_remove();
     lx_panel_release();

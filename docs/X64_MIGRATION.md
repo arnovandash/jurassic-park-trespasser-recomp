@@ -91,8 +91,15 @@ its line table, which crashed in the text copy or draw (logs 579 and 580). The s
 translated text gets the x86 host's unsigned-width layout (`src/linux/linux_game_text.c`).
 
 Visual Studio's clang-cl and lld-link (the "C++ Clang tools for Windows" component) are required: the 64-bit host uses
-GNU C extensions, so MSVC is refused. The lifted C compiles at `/clang:-O1` (`-GenOpt` changes it). The x86 build is
+GNU C extensions, so MSVC is refused. The lifted C compiles at `/clang:-O2` (Linux: `-O2 -fno-strict-aliasing`; `-GenOpt` changes it). The x86 build is
 unaffected: its code is now under `JPT_NATIVE32` where it was under `_WIN32` and meant "native32".
+
+The lifted objects keep the x87 values a function pushes in its own locals and hand them to the shared register ring at
+every call, hook and return (`RECOMP_X87_LOCAL`, pcrecomp's opt-in, `cmake/JptLinux.cmake`). **[measured: the
+`water_tests` harness and Unicorn on the exported cases, not in play]**: water rows and steps and the occlusion test
+give byte-identical results 3 to 5 times faster; the polygon submit gains less, partly within the timing noise. The host kernel of the water
+wave step is therefore not installed on the AMD64 program; the water rows kernel stays, because the GPU refraction reads
+its texels.
 
 Executable **[verified: dumpbin]**: machine x64, GUI subsystem, ASLR with high entropy, DEP, the UTF-8 manifest, only
 64-bit system DLLs and the VC++ runtime. `SetDllDirectoryA("")` takes the current folder out of the DLL search, as in the
@@ -178,6 +185,86 @@ against the guest any more. The guest keeps these limits, on purpose:
 
 Raising the guest's 2 GB would need that audit (signed pointer comparisons in the lifted code) and is not part of this
 change.
+
+**[static: `linux_memory_tests`, `x64_tests`; not measured in play]** Once a second the host reads the RAM (Windows
+`GlobalMemoryStatusEx`, Linux `MemAvailable`), its own resident and private memory, the guest window's reservations and
+heap, and the renderer's video memory budget and use (Direct3D 11 `IDXGIAdapter3::QueryVideoMemoryInfo`, Vulkan
+`VK_EXT_memory_budget`). The log gets a `[memory]` line at the first frame, at every change into or out of low memory,
+and a session summary of the peaks at exit. A host cache budget is a sixteenth of the RAM, from 512 MB (8 GB of RAM) to
+8 GB (128 GB). It falls to 512 MB while available RAM stays under a tenth of the total (2 GB at most), until one and a
+half times that is free again. No cache of the AMD64 program is sized by it yet, and the guest's texture budget stays at
+96 MB. The work line's texture cache counts the guest's surfaces; the renderer's own texture creations are counted
+apart (`GPU textures created`).
+
+**[static: `host_tests`, `linux_ddraw_tests`; not measured in play]** `JPT_TEXTURE_BUDGET_MB` (96, 128, 192, 256, 384
+or 512) replaces the 96 MB budget for an A/B run. Every value divides without a wrap in the host's split (image cache
+held at 20 MB) and the log says `JPT_TEXTURE_BUDGET_MB <n>: used`. The engine takes no more than the video memory
+DirectDraw reports. `GetAvailableVidMem` used to answer a fixed 256 MB on the 64-bit host, so 384 and 512 behaved as
+256. It now answers the renderer's video memory budget, as the x86 host answers the adapter's dedicated memory: at most
+2 GB - 1, and 256 MB only while the renderer cannot report a budget. The log line `GetAvailableVidMem: <n> MB` shows
+which answer the game got. The default budget stays at 96 MB.
+
+## 4.1 Performance **[static; compiled only by syntax checks, not measured in play]**
+
+- **Profiler**: `JPT_GUEST_PROFILE` = `off`, `light` (default) or `detailed`. The sampler reads the published state every
+  5 ms. On Windows it also holds the guest thread for a moment, to read its stack: in Light only one tick in ten, fewer
+  while holds run past 1 ms, and none after 16 failed reads or once shutdown begins. The log gives holds tried, read,
+  failed and skipped, their average, longest and spread, the longest holds with their function, and the frames of 25 ms
+  or more. For an A/B run, set the variable in the same PowerShell before `.\tools\build.ps1 -Run`
+  (`$env:JPT_GUEST_PROFILE = 'off'`, then `'light'`, then `'detailed'`) and compare the frame lines.
+- **Target captures**: a 32 px tile already holding the capture mark in the CPU copy or the reference is not filled
+  again. A compare reads one array where the reference is marked. Large compares run in row bands on the resource
+  workers. The flip line adds `Mpx already marked` and `compares in bands on the workers`.
+- **Text**: glyphs are cached per scale and character (2048 slots, 4 MB arena). The text layer clears only last frame's
+  boxes, claims and settles a row at a time, and keeps a version, so Direct3D 11, the CPU panel and the Vulkan UI upload
+  the game's text again only when it changed.
+- **Vulkan host overlay**: the HUD, the menus and the counter go to the GPU as Dear ImGui draw lists, as on x86 (`host
+  overlay mode gpu` in the log; `JPT_VULKAN_CPU_OVERLAY=1` or a refused submission keeps the CPU layer). Host layers and
+  the UI are placed by the view's rectangle in the window, not inside the renderer's picture rectangle. That rectangle
+  had placed a letterboxed overlay twice over.
+
+## 4.2 Performance phase 4 **[synthetic tests on Windows AMD64; not measured in play; Linux not compiled]**
+
+- **SelfMod span walkers**: the five texture span routines the game patches at run time (`0x0063DC60` plain, `0x0063DA50`
+  colour-keyed, `0x0063F360` lit and keyed, `0x0063F5E0` lit, `0x00640FE0` bump) run as host code (`span_kernels.c`).
+  They are installed only where the routine's bytes match the fingerprint of en-116, es-117 or ptbr-117. A call that
+  would cross a yield or overlap its own frame or globals runs the lifted routine instead. `water_tests` holds them byte
+  for byte to the lifted routines (1500 cases, every fallback included), and Unicorn holds them to the x86 original
+  (60 cases per routine). Isolated: 1.45x (bump) to 2.1x (lit and keyed). `JPT_SPAN_KERNELS=0` keeps the lifted
+  routines. The log names the routines it replaced and, at exit, their calls and fallbacks.
+- **Render polygon bounds** (`0x0053A4A0`): a host version passes `water_tests` byte for byte (600 cases). With the x87
+  values in locals the lifted body is within 1.1-1.3x of it; it is installed since phase 4 completion (4.3).
+- **DrawPrimitive on Direct3D 11**: the renderer reads the guest's vertices where they are. Before this, each draw
+  converted them twice before the renderer's own translation. The `[d3d]` exit line counts these draws (`straight from
+  guest vertices`). Vulkan converted once more until 4.3.
+- **Frame pacing**: at exit, `gameplay pacing:` gives the frames over 16.67, 20, 25, 33.33, 50 and 100 ms, and the
+  slowest unbroken 1 s, 5 s and 10 s of gameplay with the time each ended. It also gives the slow frames that had memory
+  low. Up to eight `slow frame #n` lines follow: the slowest frames over 33.33 ms, each with its three largest timers,
+  draws, uploads, readbacks, shader builds, file reads and memory state. The pacing line also counts the warm-up and
+  stall frames that the gameplay statistics leave out. The profiler counts them, so its gameplay frame count is the sum
+  (6621 = 6501 + 120 warm-up frames in log 595).
+
+## 4.3 Performance phase 4 completion **[synthetic tests on Windows AMD64; not measured in play; Linux not compiled]**
+
+- **`_ftol`**: the msvcrt import thunk (`0x00626B92`, `jmp [_ftol]`) runs as host code, without the import dispatch
+  (about 36 ns a call; log 595's heavy window makes about 9700 calls a frame). It truncates whatever the control word,
+  keeps the exact integer of a value loaded by `fild`, and returns the integer indefinite for NaN and values out of
+  range. It is installed only where the thunk's bytes jump through the `_ftol` import slot. `linux_hle_tests` checks 13
+  cases through both the import and the thunk; Unicorn agrees with them on the x86 original at control words 027F,
+  067F, 0A7F and 0F7F (52 cases).
+- **Render polygon bounds** (`0x0053A4A0`): installed through the host kernel table. `--lifted-water` keeps the lifted
+  routine, as it keeps every host kernel and the `_ftol` thunk; `JPT_SPAN_KERNELS=0` covers the span walkers only.
+- **Hybrid capture fill**: a Lock of a 2560x1440 target fills the CPU copy and the reference in tile-aligned bands, three
+  on the resource workers and one on the guest thread, beside the tile marks. Isolated: 0.90 ms to 0.55 ms (median of
+  15). The `[d3d]` capture line says when the bands ran.
+- **DrawPrimitive on Vulkan**: D3DTLVERTEX vertices go to the renderer where they are, scaled to the target as the
+  renderer copies them into its vertex ring (`jpt_vk_renderer_draw_scaled`). Other layouts, and vertices that are not
+  4-byte aligned, are still converted once.
+- **Parked textures**: a texture surface the game frees whose GPU copy is its picture is kept under its content hash
+  and taken by the next surface with the same pixels, size, mip levels, palette and colour key, as on x86. Both
+  renderers use it. Budget: a sixteenth of the video memory the driver gives the process, within 96-512 MB (256 MB when
+  it does not say); 2048 textures at most; two minutes at most; the oldest go first. A renderer created again forgets
+  them. The `[d3d]` exit line counts parked and adopted textures.
 
 ## 5. Remaining work, in priority order **[pending]**
 

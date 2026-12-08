@@ -127,4 +127,33 @@ int tsync_changed_box_in(const uint8_t* copy, long pitch, const uint16_t* refere
 void tsync_overlay_box_in(const uint8_t* copy, long pitch, uint16_t* reference, unsigned width, const d3dt_rect_t* box,
                           const tsync_tiles_t* fresh, uint32_t* out, tsync_counts_t* counts);
 
+/* Tiles of one pixel array (a CPU copy or a reference) known to hold TSYNC_UNWRITTEN in every pixel, so a capture there
+ * changes nothing. Only a capture that covers a tile marks it; any other write that may reach a tile must forget it. */
+typedef struct {
+    unsigned width, height, tiles_x, tiles_y;
+    int usable; /* 0: more tiles than the map holds, nothing is ever marked */
+    uint8_t marked[TSYNC_MAX_TILES_X * TSYNC_MAX_TILES_Y / 8];
+} tsync_marks_t;
+
+void tsync_marks_reset(tsync_marks_t* m, unsigned width, unsigned height);
+int tsync_marked(const tsync_marks_t* m, unsigned tx, unsigned ty);
+/* Tiles r touches (clipped; NULL: all) are no longer known. */
+void tsync_marks_forget(tsync_marks_t* m, const d3dt_rect_t* r);
+/* A capture over r: TSYNC_UNWRITTEN into the copy and the reference except in the tiles each already holds it in, then
+ * the tiles r covers are marked in both. written[0] and [1]: the pixels set in the copy and in the reference. */
+void tsync_capture_fill(uint8_t* copy, long pitch, uint16_t* reference, unsigned width, const d3dt_rect_t* r,
+                        tsync_marks_t* copy_marks, tsync_marks_t* reference_marks, uint64_t written[2]);
+/* r's rows in at most n bands whose edges fall on tile rows: no two bands fill the same pixels or touch the same bytes of
+ * a mark map, so they may be captured on different threads. Returns the count (0: r is empty or above the surface). */
+unsigned tsync_tile_bands(const d3dt_rect_t* r, unsigned n, d3dt_rect_t* bands);
+/* tsync_changed_box_in, comparing the copy with TSYNC_UNWRITTEN where the reference is marked (the same answer from
+ * half the reads). */
+int tsync_changed_box_marked(const uint8_t* copy, long pitch, const uint16_t* reference, unsigned width,
+                             const d3dt_rect_t* region, const tsync_tiles_t* fresh, const tsync_marks_t* reference_marks,
+                             d3dt_rect_t* box);
+/* After a composite compared region (in fresh's tiles only, when given) and synced the reference over apron (NULL: no
+ * change was found): where the copy now equals the reference, a mark of either holds for both. */
+void tsync_marks_compared(tsync_marks_t* copy_marks, tsync_marks_t* reference_marks, const d3dt_rect_t* region,
+                          const tsync_tiles_t* fresh, const d3dt_rect_t* apron);
+
 #endif

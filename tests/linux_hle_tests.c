@@ -2,6 +2,7 @@
  * structures in guest memory at their Win32 layouts. Covers time, synchronisation, critical sections, virtual memory,
  * the system structures, files over a case-sensitive host, directory listing, module lookup, and the refusal to answer
  * an import that has no implementation. Headless; the guest window is a 4 GB reservation of this process. */
+#include <math.h>
 #include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -18,7 +19,10 @@
 #include "linux_abi.h"
 #include "linux_hle.h"
 #include "linux_log.h"
+#include "linux_msvcrt.h"
+#include "linux_spine.h"
 #include "linux_text.h"
+#include "recomp_types.h"
 
 static int g_checks, g_failures;
 
@@ -218,6 +222,51 @@ static void test_files(void) {
     CHECK(K32(GetFileAttributesA, 1, put_string(path, "TITLE.tga")) == 0x80, "relative names start at the new current folder");
 }
 
+/* A disk transfer of 1 KB or more lets the other guest threads run (the 11 KB audio chunks included); a smaller one keeps the machine. */
+#define LARGE_FILE_BYTES 0x8000
+
+static void make_large_file(const char* relative) {
+    static char big[LARGE_FILE_BYTES];
+    char path[512];
+    FILE* f;
+    memset(big, 'x', sizeof big);
+    snprintf(path, sizeof path, "%s/%s", s_root, relative);
+    f = fopen(path, "wb");
+    if (f) {
+        fwrite(big, 1, sizeof big, f);
+        fclose(f);
+    }
+}
+
+static void test_large_file_io_releases_the_machine(void) {
+    enum { LARGE = LARGE_FILE_BYTES, SMALL = 16, CHUNK = 0x2C00 };
+    uint32_t path = s_scratch + 1024, buf = s_scratch + 4096, count = s_scratch + 1500, h;
+    lx_time_split_t split;
+    lx_thread_t* thread;
+    lx_spine_init((lx_table_t){ 0 }, (lx_table_t){ 0 });
+    thread = lx_thread_new(64 * 1024);
+    lx_thread_attach(thread);
+    h = K32(CreateFileA, 7, put_string(path, "DATA\\big.bin"), 0x80000000u, 1u, 0u, 3u, 0x80u, 0u);
+    CHECK(h != 0xFFFFFFFFu, "the large file opens");
+    lx_spine_take_time_split(&split);
+    CHECK(K32(ReadFile, 5, h, buf, (uint32_t)SMALL, count, 0u) == 1 && *(uint32_t*)gm_ptr(count, 4) == SMALL, "a small read");
+    lx_spine_take_time_split(&split);
+    CHECK(split.ms[LX_TIME_RELEASED] == 0.0, "a small read keeps the machine (%.6f ms released)", split.ms[LX_TIME_RELEASED]);
+    CHECK(K32(ReadFile, 5, h, buf, (uint32_t)CHUNK, count, 0u) == 1 && *(uint32_t*)gm_ptr(count, 4) == CHUNK && !memcmp(gm_ptr(buf, 4), "xxxx", 4),
+          "an 11 KB read returns its bytes");
+    lx_spine_take_time_split(&split);
+    CHECK(split.ms[LX_TIME_RELEASED] > 0.0, "an 11 KB read releases the machine (%.6f ms released)", split.ms[LX_TIME_RELEASED]);
+    CHECK(K32(ReadFile, 5, h, buf, (uint32_t)(LARGE - SMALL - CHUNK), count, 0u) == 1 && *(uint32_t*)gm_ptr(count, 4) == LARGE - SMALL - CHUNK &&
+              !memcmp(gm_ptr(buf, 4), "xxxx", 4),
+          "a large read returns its bytes");
+    lx_spine_take_time_split(&split);
+    CHECK(split.ms[LX_TIME_RELEASED] > 0.0, "a large read releases the machine (%.6f ms released)", split.ms[LX_TIME_RELEASED]);
+    CHECK(K32(SetFilePointer, 4, h, 0u, 0u, 0u) == 0 && K32(WriteFile, 5, h, buf, 0u, count, 0u) == 1, "the handle is still usable after a release");
+    K32(CloseHandle, 1, h);
+    lx_thread_detach();
+    lx_thread_free(thread);
+}
+
 static void test_modules_and_missing(void) {
     uint32_t name = s_scratch + 3072, out = s_scratch + 3200;
     uint32_t ddraw, proc;
@@ -283,6 +332,67 @@ static void test_crt_scan(void) {
 #else
 #define GAME_FOLDER "Jurassic Park: Trespasser"
 #endif
+
+/* msvcrt's _ftol chops whatever the control word says, keeps the exact value a fild qword loaded and gives the integer
+ * indefinite where 64 bits cannot hold the value; the game's `jmp [_ftol]` thunk run as host code gives the same. */
+static void test_crt_ftol(void) {
+    static const struct {
+        double v;
+        int64_t shadow, want;
+    } cases[] = {
+        { 2.75, 0, 2 },
+        { -2.75, 0, -2 },
+        { -0.5, 0, 0 },
+        { 0.0, 0, 0 },
+        { 2147483648.5, 0, 2147483648ll },
+        { -4294967296.75, 0, -4294967296ll },
+        { 9007199254740992.0, 9007199254740993ll, 9007199254740993ll },
+        { -9.2233720368547758e18, 0, INT64_MIN },
+        { 9.2233720368547758e18, 0, INT64_MIN },
+        { 1e19, 0, INT64_MIN },
+        { -1e300, 0, INT64_MIN },
+        { NAN, 0, INT64_MIN },
+        { INFINITY, 0, INT64_MIN },
+    };
+    const uint32_t thunk = hle_resolve("msvcrt.dll", "_ftol", 0, NULL), other = hle_resolve("msvcrt.dll", "_CIsqrt", 0, NULL);
+    const uint32_t code = s_scratch + 0x100, slot = s_scratch + 0x200;
+    const uint8_t jmp[6] = { 0xFF, 0x25, (uint8_t)slot, (uint8_t)(slot >> 8), (uint8_t)(slot >> 16), (uint8_t)(slot >> 24) };
+    int bad_import = 0, bad_thunk = 0;
+    for (size_t i = 0; i < sizeof cases / sizeof cases[0]; i++) {
+        uint32_t esp = s_stack + 0x7000, eax = 0, edx = 0;
+        gp_write_u32(esp, 0x00401000u);
+        fp_push_ring(7.0, 0);
+        fp_push_ring(cases[i].v, cases[i].shadow);
+        bad_import += !thunk || !ht_invoke(thunk, &esp, &eax, &edx) || ((uint64_t)edx << 32 | eax) != (uint64_t)cases[i].want ||
+                      esp != s_stack + 0x7004 || g_stp[0] != 7.0;
+        (void)fp_pop_ring();
+        g_esp = s_stack + 0x7000;
+        fp_push_ring(7.0, 0);
+        fp_push_ring(cases[i].v, cases[i].shadow);
+        hle_msvcrt_ftol_thunk();
+        bad_thunk += ((uint64_t)g_edx << 32 | g_eax) != (uint64_t)cases[i].want || g_esp != s_stack + 0x7004 || g_stp[0] != 7.0;
+        (void)fp_pop_ring();
+    }
+    CHECK(bad_import == 0, "_ftol chops, keeps a fild's exact value and gives the integer indefinite out of range (%d wrong)", bad_import);
+    CHECK(bad_thunk == 0, "the _ftol thunk as host code returns the same edx:eax and pops its return address (%d wrong)", bad_thunk);
+    gp_copy_out(code, jmp, sizeof jmp);
+    gp_write_u32(slot, thunk);
+    CHECK(hle_msvcrt_is_ftol_thunk(code), "jmp [slot] with _ftol in the slot is the _ftol thunk");
+    gp_write_u32(slot, other);
+    CHECK(!hle_msvcrt_is_ftol_thunk(code) && !hle_msvcrt_is_ftol_thunk(code + 1) && !hle_msvcrt_is_ftol_thunk(0),
+          "another import in the slot, other bytes or no memory: not the thunk");
+    {
+        static const uint8_t hint_name[8] = { 0x2A, 0x01, '_', 'f', 't', 'o', 'l', 0 };
+        const uint32_t named = s_scratch + 0x300;
+        gp_copy_out(named, hint_name, sizeof hint_name);
+        gp_write_u32(slot, named - IMAGE_BASE);
+        CHECK(hle_msvcrt_is_ftol_thunk(code), "before the imports are bound, a slot naming _ftol is the _ftol thunk");
+        gp_copy_out(named + 2, "_ftoa", 6);
+        CHECK(!hle_msvcrt_is_ftol_thunk(code), "a slot naming another import is not");
+        gp_write_u32(slot, 0x80000010u);
+        CHECK(!hle_msvcrt_is_ftol_thunk(code), "nor an import by ordinal");
+    }
+}
 
 static void test_media_check_and_spaces(void) {
     char base[400], spaced[512], data_dir[540], menu_dir[560], smk[580], log_path[440];
@@ -363,6 +473,7 @@ int main(void) {
     jpt_fs_mkdir(tree);
     make_file("Data/Menu/Title.TGA", "hello world");
     make_file("Data/Stream.tpa", "stream");
+    make_large_file("Data/big.bin");
 
     if (!gm_init(0, 0) || !ht_init()) {
         printf("cannot reserve the guest window\n");
@@ -378,19 +489,21 @@ int main(void) {
     test_time_and_errors();
     test_synchronisation();
     test_memory();
+    test_large_file_io_releases_the_machine();
     test_files();
     test_modules_and_missing();
     test_crt_scan();
+    test_crt_ftol();
 
     hle_shutdown();
     jpt_vpath_free(vp);
     test_media_check_and_spaces();
     gm_shutdown();
     {
-        const char* files[] = { "Data/Menu/Title.TGA", "Data/Stream.tpa", "savegame/SAVEGAME.001" };
+        const char* files[] = { "Data/Menu/Title.TGA", "Data/Stream.tpa", "savegame/SAVEGAME.001", "Data/big.bin" };
         const char* dirs[] = { "Data/Menu", "Data", "savegame", "" };
         char path[400];
-        for (size_t i = 0; i < 3; i++) {
+        for (size_t i = 0; i < 4; i++) {
             snprintf(path, sizeof path, "%s/%s", s_root, files[i]);
             jpt_fs_remove(path);
         }

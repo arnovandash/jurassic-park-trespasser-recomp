@@ -24,10 +24,19 @@ option(JPT_LINUX_SANITIZE "build the host and the suites with AddressSanitizer a
 option(JPT_LINUX_SDL_VIDEO "build SDL3 with its video and joystick subsystems (the window and the gamepad)" ON)
 option(JPT_LINUX_LAUNCHER "build the launcher (TRG Launcher over SDL3 and Dear ImGui) into the executable; needs JPT_LINUX_SDL_VIDEO" ON)
 if(WIN32)
-  set(JPT_LINUX_GEN_OPT "/clang:-O1" CACHE STRING "optimisation of the lifted C")
+  set(_gen_opt_default "/clang:-O2")
+  set(_gen_opt_former "/clang:-O1")
 else()
-  set(JPT_LINUX_GEN_OPT "-O1" CACHE STRING "optimisation of the lifted C")
+  set(_gen_opt_default "-O2")
+  set(_gen_opt_former "-O1")
 endif()
+set(JPT_LINUX_GEN_OPT "${_gen_opt_default}" CACHE STRING "optimisation of the lifted C")
+# A folder configured before (PCRECOMP is cached by the line below) on the former default follows the new one; a value
+# given to a new folder, or chosen after this, is kept.
+if(DEFINED CACHE{PCRECOMP} AND NOT JPT_LINUX_GEN_OPT_POLICY STREQUAL "2" AND JPT_LINUX_GEN_OPT STREQUAL _gen_opt_former)
+  set(JPT_LINUX_GEN_OPT "${_gen_opt_default}" CACHE STRING "optimisation of the lifted C" FORCE)
+endif()
+set(JPT_LINUX_GEN_OPT_POLICY 2 CACHE INTERNAL "")
 set(PCRECOMP "${CMAKE_SOURCE_DIR}/external/pcrecomp" CACHE PATH "pcrecomp checkout (tools/fetch_pcrecomp.py)")
 
 list(APPEND CMAKE_MODULE_PATH "${CMAKE_SOURCE_DIR}/cmake")
@@ -42,6 +51,14 @@ set(CMAKE_C_EXTENSIONS ON)
 add_compile_definitions(JPT_HOST64=1)
 if(WIN32)
   # clang-cl: /W4 is clang's -Wall -Wextra. The POSIX headers the shared host includes come from src/compat/win64.
+  # RelWithDebInfo's /Ob1 expands only `inline` functions, which the kernels' helpers are not (water_tests: the water step
+  # takes 0.93 ms there and 0.32 ms at /Ob2); host code takes /Ob2 as Release does. The lifted C of RelWithDebInfo stays at
+  # JPT_LIFTED_INLINE (/Ob1 as measured before; /Ob2 for an A/B); Release's lifted code is /Ob2 as it was.
+  foreach(_lang C CXX)
+    string(REPLACE "/Ob1" "/Ob2" CMAKE_${_lang}_FLAGS_RELWITHDEBINFO "${CMAKE_${_lang}_FLAGS_RELWITHDEBINFO}")
+  endforeach()
+  set(JPT_LIFTED_INLINE "/Ob1" CACHE STRING "inline level of the lifted C in RelWithDebInfo")
+  set(JPT_LIFTED_INLINE_FLAG "$<$<CONFIG:RelWithDebInfo>:${JPT_LIFTED_INLINE}>")
   set(JPT_LINUX_WARNINGS /W4 /WX -Wshadow)
   set(JPT_LINUX_COMPAT /FI${CMAKE_SOURCE_DIR}/src/common/jpt_compat.h)
   set(JPT_NO_WARNINGS /w)
@@ -59,6 +76,7 @@ if(WIN32)
     message(FATAL_ERROR "JPT_LINUX_SANITIZE is for the Linux build")
   endif()
 else()
+  set(JPT_LIFTED_INLINE_FLAG "")
   set(JPT_LINUX_WARNINGS -Wall -Wextra -Wshadow -Wpedantic -Werror)
   set(JPT_LINUX_COMPAT -include ${CMAKE_SOURCE_DIR}/src/common/jpt_compat.h)
   set(JPT_NO_WARNINGS -w)
@@ -158,6 +176,29 @@ target_compile_options(jpt_vulkan_linux PRIVATE ${JPT_LINUX_WARNINGS} ${JPT_LINU
 target_link_libraries(jpt_vulkan_linux PUBLIC jpt_common_linux SDL3::SDL3-static ${JPT_LIBM})
 
 set(JPT_RECOMP_DEFINES RECOMP_LOCAL_REGS RECOMP_X87_RING RECOMP_X87_RING_DEPTH RECOMP_ICALL_SITE_RANGE)
+# Lifted code only: the x87 values a function pushes stay in its locals until a call, hook or return hands them to the
+# ring, whose stores any guest store may alias (water_tests: byte-exact, 3-5x on the float kernels). The host kernels
+# reproduce the ring and refuse it.
+set(JPT_RECOMP_LIFTED_DEFINES RECOMP_X87_LOCAL)
+# Guest memory as plain loads and stores in lifted code; OFF keeps pcrecomp's volatile accesses for an A/B build.
+option(JPT_LIFTED_PLAIN_MEMORY "Lifted code reads and writes guest memory without volatile" ON)
+if(JPT_LIFTED_PLAIN_MEMORY)
+  file(STRINGS "${PCRECOMP}/runtime/recomp32/recomp_types.h" _plain_memory REGEX "RECOMP_MEM_PLAIN" LIMIT_COUNT 1)
+  if(NOT _plain_memory)
+    message(FATAL_ERROR "pcrecomp at ${PCRECOMP} lacks patches/pcrecomp/0005: run `py -3 tools/fetch_pcrecomp.py`")
+  endif()
+  list(APPEND JPT_RECOMP_LIFTED_DEFINES RECOMP_MEM_PLAIN)
+  # Every back edge of lifted code also a compiler barrier (patches/pcrecomp/0006): a loop reloads guest memory on each
+  # iteration. It defines no race; it costs registers held across loops.
+  option(JPT_LIFTED_BACKEDGE_BARRIER "Lifted back edges are compiler barriers under plain guest memory" OFF)
+  if(JPT_LIFTED_BACKEDGE_BARRIER)
+    file(STRINGS "${PCRECOMP}/runtime/recomp32/recomp_types.h" _backedge_barrier REGEX "RECOMP_MEM_PLAIN_BARRIER" LIMIT_COUNT 1)
+    if(NOT _backedge_barrier)
+      message(FATAL_ERROR "pcrecomp at ${PCRECOMP} lacks patches/pcrecomp/0006: run `py -3 tools/fetch_pcrecomp.py`")
+    endif()
+    list(APPEND JPT_RECOMP_LIFTED_DEFINES RECOMP_MEM_PLAIN_BARRIER)
+  endif()
+endif()
 set(AUDIO_DIR ${CMAKE_SOURCE_DIR}/src/host/audio)
 set(JPT_AUDIO_CORE ${AUDIO_DIR}/audio_policy.c ${AUDIO_DIR}/audio_pacer.c ${AUDIO_DIR}/audio_mixer.c ${AUDIO_DIR}/audio_spatial.c
   ${AUDIO_DIR}/audio_sync.c ${AUDIO_DIR}/dsound_compat.c)
@@ -184,7 +225,7 @@ jpt_embed_directory("${CMAKE_SOURCE_DIR}/assets/translations/*.txt" ${CMAKE_BINA
                     ${JPT_LINUX_TRANSLATIONS_C} lx_translation_files)
 jpt_embed_directory("${CMAKE_SOURCE_DIR}/assets/restored_audio/*" ${CMAKE_BINARY_DIR}/generated/lx_restored_audio.txt
                     ${JPT_LINUX_RESTORED_C} lx_restored_audio_files)
-set(JPT_STREAM_SOURCES src/host/stream_pack.c src/host/stream_vfile.c src/host/tpa_merge.c src/linux/linux_assets.c
+set(JPT_STREAM_SOURCES src/host/file_readahead.c src/host/stream_pack.c src/host/stream_vfile.c src/host/tpa_merge.c src/linux/linux_assets.c
                        ${JPT_LINUX_TRANSLATIONS_C} ${JPT_LINUX_RESTORED_C})
 # The host features written against guest_abi.h (src/host/guest_abi.h): the same sources the Windows host builds, over the Linux
 # implementation of that interface (src/linux/linux_host.c, linux_overrides.c).
@@ -196,7 +237,7 @@ set(JPT_GUEST_FEATURE_SOURCES src/host/geometry_guest.c
   src/host/perf_sections.c src/host/frame_metrics.c src/host/frame_pacing.c src/host/resource_workers.c src/host/override_registry.c src/host/menu_audio.c src/host/menu_audio_policy.c src/host/cheats.c src/host/cheats_policy.c src/host/console_cheats.c src/host/console_cheats_policy.c src/host/skip_intro.c
   src/host/debug_menu.c src/host/debug_menu_policy.c src/host/objectives.c src/host/custom_level_guide.c
   src/host/objective_policy.c src/host/overlay.c src/host/overlay_policy.c
-  src/host/overlay_text.c src/host/guest_ui_actions.c src/host/guest_kernels.c src/host/water_kernels.c src/host/occlusion_kernel.c src/host/polygon_submit.c
+  src/host/overlay_text.c src/host/guest_ui_actions.c src/host/guest_kernels.c src/host/water_kernels.c src/host/occlusion_kernel.c src/host/polygon_submit.c src/host/vertex_shade.c src/host/span_kernels.c src/host/render_bounds.c src/host/polygon_partition.c src/host/polygon_sort.c src/host/lift_regions.c src/host/geometry_kernels.c
   src/linux/linux_host.c src/linux/linux_game_text.c src/host/game_text.c src/host/text_layout.c src/linux/linux_overrides.c src/host/engine_limits.c src/host/planar_gradient.c src/linux/linux_features.c src/linux/linux_panel.c src/host/l10n.c)
 # Dear ImGui and the host's panel code (src/host/debug_menu_panel.cpp, the one the Windows host draws with) over a CPU backend
 # (src/host/imgui_software.cpp). C++17 without exceptions or RTTI; the C++ runtime is linked statically, so the executable needs no
@@ -223,7 +264,7 @@ set_target_properties(jpt_panel_linux PROPERTIES CXX_STANDARD 17 CXX_STANDARD_RE
 target_compile_options(jpt_panel_linux PRIVATE ${JPT_CXX_WARNINGS} ${JPT_CXX_NO_RTTI} ${JPT_LINUX_COMPAT})
 target_link_libraries(jpt_panel_linux PUBLIC jpt_imgui_linux jpt_panel_model_linux)
 
-add_library(jpt_linux_core STATIC ${JPT_STREAM_SOURCES} src/linux/linux_hle.c src/linux/linux_paths.c src/linux/linux_args.c src/linux/linux_display.c src/linux/linux_log.c src/linux/linux_crash.c src/linux/linux_shutdown.c src/linux/linux_guest_quit.c src/linux/linux_spine.c src/linux/linux_msvcrt.c src/linux/linux_modules.c src/linux/linux_msvcrt_io.c src/linux/linux_user32.c src/linux/linux_advapi32.c src/linux/linux_signatures.c src/linux/linux_processor.c src/linux/linux_window.c src/linux/linux_screen.c src/linux/linux_gdi32.c src/linux/linux_text.c src/linux/linux_stb_truetype.c ${JPT_LINUX_FONT_C} src/linux/linux_dsound.c src/linux/linux_smack.c src/linux/linux_video_subtitles.c src/linux/linux_video_hd.c src/host/video_hd.c src/host/video_layout.c src/linux/linux_mouse.c src/linux/linux_guest_ui.c src/linux/linux_overlay.c src/linux/linux_quick.c src/linux/linux_hostkeys.c src/linux/linux_settings.c src/host/guest_ui_model.c src/host/host_policy.c src/host/ce_policy.c src/host/window_title.c ${JPT_GUEST_FEATURE_SOURCES} ${JPT_AUDIO_CORE} ${AUDIO_DIR}/sdl_audio.c ${JPT_SMACKER_PORTABLE_SOURCES} src/linux/linux_ddraw.c src/linux/linux_d3d.c src/linux/linux_d3d_target.c src/linux/linux_d3d_guest.c src/linux/linux_vulkan.c src/host/ce_effects.c src/host/ddraw/d3d_translate.c src/host/ddraw/target_sync.c src/host/text_layer.c src/host/gpu_polygons.c src/host/texture_gpu_policy.c src/linux/linux_lz32.c src/linux/linux_resource.c)
+add_library(jpt_linux_core STATIC ${JPT_STREAM_SOURCES} src/linux/linux_hle.c src/linux/linux_paths.c src/linux/linux_args.c src/linux/linux_display.c src/linux/linux_log.c src/linux/linux_crash.c src/linux/linux_shutdown.c src/linux/linux_guest_quit.c src/linux/linux_spine.c src/linux/linux_guest_profile.c src/linux/linux_memory.c src/linux/linux_msvcrt.c src/linux/linux_modules.c src/linux/linux_msvcrt_io.c src/linux/linux_user32.c src/linux/linux_advapi32.c src/linux/linux_signatures.c src/linux/linux_processor.c src/linux/linux_window.c src/linux/linux_screen.c src/linux/linux_gdi32.c src/linux/linux_text.c src/linux/linux_stb_truetype.c ${JPT_LINUX_FONT_C} src/linux/linux_dsound.c src/linux/linux_smack.c src/linux/linux_video_subtitles.c src/linux/linux_video_hd.c src/host/video_hd.c src/host/video_layout.c src/linux/linux_mouse.c src/linux/linux_guest_ui.c src/linux/linux_overlay.c src/linux/linux_quick.c src/linux/linux_hostkeys.c src/linux/linux_settings.c src/host/guest_ui_model.c src/host/host_policy.c src/host/ce_policy.c src/host/window_title.c ${JPT_GUEST_FEATURE_SOURCES} ${JPT_AUDIO_CORE} ${AUDIO_DIR}/sdl_audio.c ${JPT_SMACKER_PORTABLE_SOURCES} src/linux/linux_ddraw.c src/linux/linux_d3d.c src/linux/linux_d3d_target.c src/linux/linux_replay.c src/linux/linux_d3d_guest.c src/linux/linux_vulkan.c src/host/ce_effects.c src/host/ddraw/d3d_translate.c src/host/ddraw/target_sync.c src/host/ddraw/texture_park.c src/host/text_layer.c src/host/gpu_polygons.c src/host/texture_gpu_policy.c src/linux/linux_lz32.c src/linux/linux_resource.c)
 if(JPT_LINUX_SDL_VIDEO)
   target_sources(jpt_linux_core PRIVATE src/linux/linux_sdl_window.c src/linux/linux_gamepad.c src/host/pad_sdl.c src/host/gamepad_policy.c src/host/gamepad_ui.c src/host/gamepad_menu.c src/host/frontend_layout.c src/host/frontend_assets.c src/host/frontend_art.c src/host/frontend_plaque.c src/host/frontend_text_stb.c src/host/loading_layout.c src/host/pad_glyphs.c src/host/save_preview.c src/host/frontend_hd.c src/host/loading_hd.c src/linux/linux_frontend.c src/host/tutorial_prompts.c src/linux/linux_prompts.c src/host/ui_canvas.c src/linux/linux_ui_canvas.c)
   target_compile_definitions(jpt_linux_core PUBLIC JPT_LINUX_SDL_VIDEO=1)
@@ -236,7 +277,7 @@ set_source_files_properties(src/linux/linux_crash.c PROPERTIES COMPILE_DEFINITIO
 set_source_files_properties(src/host/save_preview.c PROPERTIES COMPILE_OPTIONS "-I${CMAKE_SOURCE_DIR}/external/SDL/src/video")
 set_source_files_properties(src/linux/linux_stb_truetype.c ${JPT_LINUX_FONT_C} ${JPT_LINUX_TRANSLATIONS_C} ${JPT_LINUX_RESTORED_C} PROPERTIES COMPILE_OPTIONS "${JPT_NO_WARNINGS}")
 target_include_directories(jpt_linux_core SYSTEM PUBLIC ${PCRECOMP}/runtime/recomp32)
-target_compile_definitions(jpt_linux_core PUBLIC ${JPT_RECOMP_DEFINES})
+target_compile_definitions(jpt_linux_core PUBLIC ${JPT_RECOMP_DEFINES} JPT_LIFTED_X87_LOCAL)
 target_compile_options(jpt_linux_core PRIVATE ${JPT_LINUX_WARNINGS} ${JPT_LINUX_COMPAT})
 target_link_libraries(jpt_linux_core PUBLIC jpt_script jpt_panel_linux jpt_vulkan_linux jpt_host64 jpt_common_linux jpt_profile_linux)
 target_link_options(jpt_linux_core PUBLIC ${JPT_STATIC_CXX_RUNTIME})
@@ -345,7 +386,7 @@ jpt_linux_test(guest_dep_tests SOURCES tests/guest_dep_tests.c LIBS jpt_common_l
 jpt_linux_test(app_identity_tests SOURCES tests/app_identity_tests.c LIBS jpt_common_linux)
 jpt_linux_test(reg_store_tests SOURCES tests/reg_store_tests.c LIBS jpt_common_linux)
 jpt_linux_test(vulkan_policy_tests SOURCES tests/vulkan_policy_tests.c LIBS jpt_vulkan_linux)
-jpt_linux_test(vulkan_render_tests SOURCES tests/vulkan_render_tests.c LIBS jpt_vulkan_linux)
+jpt_linux_test(vulkan_render_tests SOURCES tests/vulkan_render_tests.c src/host/vertex_shade.c LIBS jpt_vulkan_linux INCLUDES src/host tests)
 jpt_linux_test(audio_portable_tests SOURCES tests/audio_portable_tests.c ${AUDIO_DIR}/audio_policy.c ${AUDIO_DIR}/audio_mixer.c
   LIBS SDL3::SDL3-static INCLUDES ${AUDIO_DIR})
 jpt_linux_test(audio_pacer_tests SOURCES tests/audio_pacer_tests.c ${AUDIO_DIR}/audio_pacer.c LIBS SDL3::SDL3-static INCLUDES ${AUDIO_DIR})
@@ -383,7 +424,7 @@ jpt_linux_test(active_ai_tests SOURCES tests/active_ai_tests.c src/host/active_a
 jpt_linux_test(profile_dispatch_tests SOURCES tests/profile_dispatch_tests.c LIBS jpt_profile_linux INCLUDES tests)
 jpt_linux_test(linux_paths_tests SOURCES tests/linux_paths_tests.c LIBS jpt_linux_core)
 jpt_linux_test(linux_startup_tests SOURCES tests/linux_startup_tests.c LIBS jpt_linux_core INCLUDES tests)
-jpt_linux_test(linux_hle_tests SOURCES tests/linux_hle_tests.c LIBS jpt_linux_core)
+jpt_linux_test(linux_hle_tests SOURCES tests/linux_hle_tests.c LIBS jpt_linux_core DEFINES ${JPT_RECOMP_DEFINES})
 jpt_linux_test(linux_video_subtitle_tests SOURCES tests/linux_video_subtitle_tests.c LIBS jpt_linux_core)
 jpt_linux_test(linux_overrides_tests SOURCES tests/linux_overrides_tests.c tests/linux_fake_text.c src/host/profiles/guest_gsub_tables.c
   LIBS jpt_linux_core INCLUDES tests)
@@ -397,9 +438,13 @@ jpt_linux_test(linux_cs_tests SOURCES tests/linux_cs_tests.c tests/linux_fake_gu
 jpt_linux_test(linux_stream_tests SOURCES tests/linux_stream_tests.c LIBS jpt_linux_core)
 jpt_linux_test(linux_save_files_tests SOURCES tests/linux_save_files_tests.c LIBS jpt_linux_core)
 jpt_linux_test(texhw_tests SOURCES tests/texhw_tests.c LIBS jpt_common_linux)
+jpt_linux_test(texture_simd_tests SOURCES tests/texture_simd_tests.c src/host/ddraw/d3d_translate.c src/host/resource_workers.c
+  src/common/jpt_worker_pool.c LIBS Threads::Threads ${JPT_LIBM} INCLUDES src/host src/host/ddraw src/common)
 jpt_linux_test(linux_level_abort_tests SOURCES tests/linux_level_abort_tests.c LIBS jpt_linux_core)
 jpt_linux_test(linux_guest_ptr_tests SOURCES tests/linux_guest_ptr_tests.c LIBS jpt_linux_core INCLUDES tests)
 jpt_linux_test(linux_call_spine_tests SOURCES tests/linux_call_spine_tests.c tests/linux_fake_guest.c LIBS jpt_linux_core)
+jpt_linux_test(linux_profile_tests SOURCES tests/linux_profile_tests.c tests/linux_profile_guest.c LIBS jpt_linux_core INCLUDES tests)
+jpt_linux_test(linux_memory_tests SOURCES tests/linux_memory_tests.c LIBS jpt_linux_core)
 jpt_linux_test(linux_user32_tests SOURCES tests/linux_user32_tests.c tests/linux_fake_guest.c LIBS jpt_linux_core INCLUDES tests)
 jpt_linux_test(linux_gdi_tests SOURCES tests/linux_gdi_tests.c tests/linux_fake_guest.c LIBS jpt_linux_core INCLUDES tests)
 jpt_linux_test(linux_ddraw_tests SOURCES tests/linux_ddraw_tests.c tests/linux_fake_guest.c LIBS jpt_linux_core INCLUDES tests)
@@ -407,7 +452,7 @@ jpt_linux_test(linux_display_tests SOURCES tests/linux_display_tests.c tests/lin
 jpt_linux_test(sky_tests SOURCES tests/sky_tests.c LIBS jpt_common_linux INCLUDES src/host)
 jpt_linux_test(minimap_terrain_tests SOURCES tests/minimap_terrain_tests.cpp launcher/level_guide.cpp LIBS jpt_panel_model_linux INCLUDES src/host src/common tests launcher)
 set_target_properties(minimap_terrain_tests PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON)
-jpt_linux_test(linux_d3d_tests SOURCES tests/linux_d3d_tests.c tests/linux_fake_guest.c LIBS jpt_linux_core INCLUDES tests)
+jpt_linux_test(linux_d3d_tests SOURCES tests/linux_d3d_tests.c tests/linux_fake_guest.c LIBS jpt_linux_core INCLUDES tests src/host)
 if(WIN32)
   jpt_windows_test(win64_timing_tests SOURCES tests/win64_timing_tests.c LIBS jpt_common_linux)
 endif()
@@ -416,7 +461,7 @@ if(WIN32 AND JPT_LINUX_SDL_VIDEO)
   jpt_windows_test(d3d11_seam_tests SOURCES tests/d3d11_seam_tests.c tests/renderer_benchmark_d3d11_stubs.c
       src/host/ddraw/d3d11_renderer.c src/host/ddraw/d3d11_render_thread.c src/host/ddraw/d3d11_shaders.c
       src/host/ddraw/page_guard.c src/host/ddraw/page_arena.c src/host/ddraw/dd_common.c
-      src/host/ddraw/d3d_translate.c src/host/ddraw/target_sync.c src/host/text_layer.c src/host/texture_gpu_policy.c
+      src/host/ddraw/d3d_translate.c src/host/ddraw/target_sync.c src/host/text_layer.c src/host/texture_gpu_policy.c src/host/vertex_shade.c
       src/host/ddraw/video_gpu.c src/host/video_layout.c src/host/ao_policy.c src/host/ce_effects.c src/host/host_policy.c src/host/frame_metrics.c src/host/resource_workers.c
     LIBS jpt_assao_x64 jpt_common_linux user32 gdi32 d3d11 dxgi d3dcompiler dxguid
     INCLUDES tests src/host src/host/ddraw src/vulkan third_party/vulkan ${PCRECOMP}/runtime/recomp32)
@@ -429,7 +474,7 @@ if(JPT_LINUX_SDL_VIDEO)
     LIBS jpt_linux_core INCLUDES tests)
 endif()
 jpt_linux_test(linux_audio_stress_tests SOURCES tests/linux_audio_stress_tests.c tests/linux_fake_guest.c LIBS jpt_linux_core INCLUDES tests ${AUDIO_DIR})
-set_source_files_properties(tests/linux_fake_guest.c PROPERTIES COMPILE_OPTIONS "${JPT_NO_WARNINGS}")
+set_source_files_properties(tests/linux_fake_guest.c tests/linux_profile_guest.c PROPERTIES COMPILE_OPTIONS "${JPT_NO_WARNINGS}")
 
 # ---- the lifted guest, compiled for x86_64 -----------------------------------------------------------------------
 if(JPT_LINUX_LIFTED)
@@ -439,8 +484,15 @@ if(JPT_LINUX_LIFTED)
   jpt_unpack_lifts("${CMAKE_SOURCE_DIR}")
   add_library(jpt_lifted_objects OBJECT ${GEN_SOURCES})
   target_include_directories(jpt_lifted_objects PRIVATE ${PCRECOMP}/runtime/recomp32 src/common)
-  target_compile_definitions(jpt_lifted_objects PRIVATE ${JPT_RECOMP_DEFINES})
-  target_compile_options(jpt_lifted_objects PRIVATE ${JPT_NO_WARNINGS} ${JPT_LINUX_GEN_OPT})
+  target_compile_definitions(jpt_lifted_objects PRIVATE ${JPT_RECOMP_DEFINES} ${JPT_RECOMP_LIFTED_DEFINES} RECOMP_MEM_BASE=g_recomp_mem_base)
+  target_compile_options(jpt_lifted_objects PRIVATE ${JPT_NO_WARNINGS} ${JPT_LINUX_GEN_OPT} ${JPT_LIFTED_INLINE_FLAG})
+  # The lifted C reads one guest address as int and float, as the game's x86 code did: no type-based aliasing (clang-cl
+  # has none by default).
+  if(WIN32)
+    target_compile_options(jpt_lifted_objects PRIVATE /FI${CMAKE_SOURCE_DIR}/src/host64/lifted_mem_base.h)
+  else()
+    target_compile_options(jpt_lifted_objects PRIVATE -fno-strict-aliasing -include ${CMAKE_SOURCE_DIR}/src/host64/lifted_mem_base.h)
+  endif()
   if(JPT_LINUX_SANITIZE)
     target_compile_options(jpt_lifted_objects PRIVATE -fno-sanitize=all)
   endif()
@@ -448,9 +500,10 @@ if(JPT_LINUX_LIFTED)
 
   # The host kernels against the lifted functions they replace, as on x86 (CMakeLists.txt water_tests), in a guest window.
   set(JPT_WATER_COPIES)
-  foreach(copy IN ITEMS "lifted_|sub_0060E3F0;sub_00638670;sub_00630D90;sub_00559240|water_lifted.c"
-                        "lifted_alt_|sub_0060E3F0;sub_00638670;sub_00630D90;sub_00559240|water_lifted_alt.c"
-                        "|sub_00626BA0;sub_00626B92|water_callees.c")
+  set(_spans "sub_0048F760;sub_00633720;sub_0055DD20;sub_0053A4A0;sub_0063DC60;sub_0063DA50;sub_0063F360;sub_0063F5E0;sub_00640FE0")
+  foreach(copy IN ITEMS "lifted_|sub_0060E3F0;sub_00638670;sub_00630D90;sub_00559240;${_spans}|water_lifted.c"
+                        "lifted_alt_|sub_0060E3F0;sub_00638670;sub_00630D90;sub_00559240;${_spans}|water_lifted_alt.c"
+                        "|sub_00626BA0;sub_00626B92;sub_0052B250;sub_0052B340;sub_0052B3B0|water_callees.c")
     string(REPLACE "|" "#" copy "${copy}")
     string(REGEX MATCH "^([^#]*)#([^#]*)#([^#]*)$" _ "${copy}")
     set(prefix "${CMAKE_MATCH_1}")
@@ -463,23 +516,61 @@ if(JPT_LINUX_LIFTED)
       VERBATIM)
     list(APPEND JPT_WATER_COPIES ${out})
   endforeach()
+  # The stretches of lifted functions that src/host/lift_region_list.h replaces, each as a function of its own.
+  set(JPT_REGION_COPIES)
+  set(JPT_REGION_LIFTED)
+  set(JPT_REGION_ALT)
+  # address|function|end. Each is built twice, optimised as the guest is and without optimisation.
+  foreach(copy IN ITEMS "0049FD3E|sub_0049FC80|0049FE4B"
+                        "0053A6C9|sub_0053A680|0053A712"
+                        "0055904E|sub_005588D0|00559195"
+                        "0055B931|sub_0055B560|0055C17B"
+                        "0055C933|sub_0055B560|0055CA83"
+                        "0055CAC4|sub_0055B560|0055CC0D"
+                        "0055DB7A|sub_0055D8B0|0055DCB4")
+    string(REPLACE "|" ";" copy "${copy}")
+    list(GET copy 0 from)
+    list(GET copy 1 func)
+    list(GET copy 2 to)
+    foreach(kind IN ITEMS lifted lifted_alt)
+      set(name "${kind}_region_${from}")
+      set(out "${CMAKE_BINARY_DIR}/generated/${name}.c")
+      add_custom_command(OUTPUT ${out}
+        COMMAND ${CMAKE_COMMAND} "-DGEN_DIR=${CMAKE_SOURCE_DIR}/src/recomp/gen" "-DLIFT_PREFIX=lift116_" "-DFUNC=${func}"
+                "-DFROM=${from}" "-DTO=${to}" "-DNAME=${name}" "-DOUT=${out}" -P "${CMAKE_SOURCE_DIR}/tools/extract_region.cmake"
+        DEPENDS ${lift116_SOURCES} tools/extract_region.cmake
+        VERBATIM)
+      list(APPEND JPT_REGION_COPIES ${out})
+      if(kind STREQUAL "lifted")
+        list(APPEND JPT_REGION_LIFTED ${out})
+      else()
+        list(APPEND JPT_REGION_ALT ${out})
+      endif()
+    endforeach()
+  endforeach()
   jpt_linux_test(water_tests SOURCES tests/water_tests.c src/host/water_kernels.c src/host/occlusion_kernel.c
-                 src/host/polygon_submit.c src/host/bump_spans.c ${JPT_WATER_COPIES}
+                 src/host/polygon_submit.c src/host/vertex_shade.c src/host/bump_spans.c src/host/span_kernels.c src/host/render_bounds.c src/host/polygon_partition.c src/host/polygon_sort.c
+                 src/host/lift_regions.c src/host/geometry_kernels.c tests/plain_memory_fixture.c ${JPT_WATER_COPIES} ${JPT_REGION_COPIES}
                  LIBS jpt_profile_linux INCLUDES src/host tests ${PCRECOMP}/runtime/recomp32
                  DEFINES RECOMP_MEM_BASE=0x10000000u WATER_QUICK_DEFAULT=1 ${JPT_RECOMP_DEFINES} "WATER_ALT_OPT=\"O0\"" "WATER_GEN_OPT=\"gen\""
-                         "WATER_GAME_EXE=\"${CMAKE_SOURCE_DIR}/game/trespass.exe\"")
+                         "WATER_GAME_EXE=\"${CMAKE_SOURCE_DIR}/game/trespass.exe\"" WATER_SPAN_KERNELS
+                         "WATER_GUEST_IMG=\"${CMAKE_SOURCE_DIR}/game/versions/en-116/guest.img\"")
   list(GET JPT_WATER_COPIES 0 _water_lifted)
   list(GET JPT_WATER_COPIES 1 _water_alt)
   list(GET JPT_WATER_COPIES 2 _water_callees)
   # The copies call their callees by name, which the generated sources declare in headers the copies leave out.
   set(_water_copy "${JPT_NO_WARNINGS};-Wno-implicit-function-declaration")
-  set_source_files_properties(${_water_lifted} ${_water_callees} PROPERTIES COMPILE_OPTIONS "${_water_copy};${JPT_LINUX_GEN_OPT}")
+  if(NOT WIN32)
+    list(APPEND _water_copy -fno-strict-aliasing)
+  endif()
+  set_source_files_properties(${_water_lifted} ${_water_callees} ${JPT_REGION_LIFTED} tests/plain_memory_fixture.c PROPERTIES COMPILE_OPTIONS "${_water_copy};${JPT_LINUX_GEN_OPT};${JPT_LIFTED_INLINE_FLAG}"
+                              COMPILE_DEFINITIONS "${JPT_RECOMP_LIFTED_DEFINES}")
   if(MSVC)
     set(_water_alt_opt /Od)
   else()
     set(_water_alt_opt -O0)
   endif()
-  set_source_files_properties(${_water_alt} PROPERTIES COMPILE_OPTIONS "${_water_copy};${_water_alt_opt}")
+  set_source_files_properties(${_water_alt} ${JPT_REGION_ALT} PROPERTIES COMPILE_OPTIONS "${_water_copy};${_water_alt_opt}")
 
   # The lifted guest with its Linux bindings and the bootstrap, one archive so the guest's references to the runtime
   # (jpt_linux_core) and the bindings' references to the lifted bodies resolve in either order.
@@ -693,4 +784,56 @@ if(WIN32)
   endforeach()
   target_link_options(trespasser_recomp PRIVATE
     "$<$<CONFIG:Release>:/opt:lldlto=2;/opt:lldltojobs=4;/lldltocache:${CMAKE_BINARY_DIR}/lto-cache>")
+
+  # Optional, off by default (the lifted C stays at TRESPASSER_GEN_OPT with per-file code generation).
+  # JPT_LIFTED_LTO: ThinLTO across the 70+ lifted sources, so small callees inline across files; a Release link then reads all
+  # of them (a long link), which is why it is a separate switch. Measure it against the default build before keeping it.
+  option(JPT_LIFTED_LTO "Release: ThinLTO also for the lifted sources" OFF)
+  if(JPT_LIFTED_LTO)
+    target_compile_options(jpt_lifted_objects PRIVATE "$<$<AND:$<CONFIG:Release>,$<COMPILE_LANGUAGE:C>>:-flto=thin>")
+    if(TARGET water_tests)
+      target_compile_options(water_tests PRIVATE "$<$<AND:$<CONFIG:Release>,$<COMPILE_LANGUAGE:C,CXX>>:-flto=thin>")
+    endif()
+  endif()
+  # JPT_PGO=generate builds the host and the lifted code instrumented; run it for the usual scenarios (tools/pgo.ps1 explains
+  # the steps), merge the raw profiles with llvm-profdata, then JPT_PGO=use with JPT_PGO_PROFILE=<merged .profdata>.
+  set(JPT_PGO "" CACHE STRING "Profile-guided optimisation: empty, generate or use")
+  set(JPT_PGO_PROFILE "" CACHE FILEPATH "Merged .profdata read when JPT_PGO=use")
+  if(JPT_PGO)
+    set(_pgo_targets jpt_lifted_objects jpt_host64 jpt_common_linux jpt_profile_linux jpt_linux_core trespasser_recomp water_tests)
+    if(JPT_PGO STREQUAL "generate")
+      get_filename_component(_llvm_bin "${CMAKE_C_COMPILER}" DIRECTORY)
+      file(GLOB _clang_versions "${_llvm_bin}/../lib/clang/[0-9]*")
+      set(_profile_runtime "")
+      foreach(_clang_version ${_clang_versions})
+        if(EXISTS "${_clang_version}/lib/windows/clang_rt.profile-x86_64.lib")
+          set(_profile_runtime "${_clang_version}/lib/windows/clang_rt.profile-x86_64.lib")
+        endif()
+      endforeach()
+      if(NOT _profile_runtime)
+        message(FATAL_ERROR "JPT_PGO=generate needs clang_rt.profile-x86_64.lib next to ${CMAKE_C_COMPILER}")
+      endif()
+      foreach(pgo_target ${_pgo_targets})
+        if(TARGET ${pgo_target})
+          target_compile_options(${pgo_target} PRIVATE "$<$<COMPILE_LANGUAGE:C,CXX>:-fprofile-instr-generate>")
+        endif()
+      endforeach()
+      target_link_libraries(trespasser_recomp PRIVATE "${_profile_runtime}")
+      if(TARGET water_tests)
+        target_link_libraries(water_tests PRIVATE "${_profile_runtime}")
+      endif()
+    elseif(JPT_PGO STREQUAL "use")
+      if(NOT EXISTS "${JPT_PGO_PROFILE}")
+        message(FATAL_ERROR "JPT_PGO=use needs JPT_PGO_PROFILE=<merged .profdata>")
+      endif()
+      foreach(pgo_target ${_pgo_targets})
+        if(TARGET ${pgo_target})
+          target_compile_options(${pgo_target} PRIVATE
+            "$<$<COMPILE_LANGUAGE:C,CXX>:-fprofile-instr-use=${JPT_PGO_PROFILE};-Wno-profile-instr-unprofiled;-Wno-profile-instr-out-of-date>")
+        endif()
+      endforeach()
+    else()
+      message(FATAL_ERROR "JPT_PGO is empty, generate or use")
+    endif()
+  endif()
 endif()

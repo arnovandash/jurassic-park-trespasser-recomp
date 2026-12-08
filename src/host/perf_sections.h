@@ -16,6 +16,9 @@ typedef enum {
     PS_TEXTURE_UPLOADS,
     PS_PHYSICS_HUMAN_IDOF,
     PS_PHYSICS_ANIMAL_IDOF,
+    PS_RASTER_LOCK,
+    PS_DRAW_RECORD,
+    PS_DRAW_REPLAY,
     PS_COUNT
 } perf_section_t;
 

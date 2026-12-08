@@ -102,12 +102,36 @@ static uint32_t inverse_sqrt_bits(uint32_t x) {
     return ((0x5F000000u - ((x & 0x7F800000u) >> 1)) & 0x7F800000u) | rd32(INV_SQRT_TABLE + ((x & 0x00FFFFFFu) >> 12) * 4);
 }
 
+static uint32_t non_finite(uint32_t va) { return (rd32(va) & 0x7F800000u) == 0x7F800000u; }
+
+/* Read before the frame is written. A NaN reaches a clamp that keeps its sign, which follows the operand order a compiler
+ * picked, so only the lifted body answers such a row the way it does. */
+static int rows_inputs_finite(void) {
+    const uint32_t sim = rd32(g_ecx), row = rd32(g_esp + 0xC), span = rd32(sim + 0x98) + row * 8;
+    int32_t first = (int32_t)(rd32(span) - 4), end = (int32_t)(rd32(span + 4) + 4);
+    const int32_t limit = (int32_t)(rd32(sim + 0x38) - 2);
+    uint32_t odd = non_finite(sim + 0x2C) | non_finite(sim + 0x18) | non_finite(ALPHA_OFFSET) | non_finite(ALPHA_SCALE) |
+                   non_finite(g_esp + 0x10) | non_finite(g_esp + 0x14) | non_finite(g_esp + 0x18);
+    if (first < 1) first = 1;
+    if (end > limit) end = limit;
+    if (first < end) {
+        const uint32_t heights = rd32(sim + 0x44) + rd32(sim + 0x50) * row * 4, below = heights + rd32(sim + 0x3C) * 4;
+        const uint32_t* h = (const uint32_t*)ADDR(heights + (uint32_t)first * 4);
+        const uint32_t* b = (const uint32_t*)ADDR(below + (uint32_t)first * 4);
+        const int32_t cells = end - first;
+        for (int32_t k = 0; k < cells; k++)
+            odd |= (uint32_t)((h[k] & 0x7F800000u) == 0x7F800000u) | (uint32_t)((b[k] & 0x7F800000u) == 0x7F800000u);
+        odd |= non_finite(heights + (uint32_t)end * 4);
+    }
+    return !odd;
+}
+
 /* __thiscall(sim) (u32, u16* dest, int row, float vx, float vy, float vz, ...), ret 0x24. */
 void water_rows(void) {
     uint32_t esp0, ebp, sim, span, dest, row, start, end, limit, heights, below, stride, eax;
     float d, f, c0, c1, k40, k3c, k38, p14, p18, p1c;
     double z, ad;
-    if (g_alias_entry && water_rows_lifted) {
+    if (water_rows_lifted && (g_alias_entry || !rows_inputs_finite())) {
         water_rows_lifted();
         return;
     }

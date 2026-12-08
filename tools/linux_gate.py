@@ -152,6 +152,16 @@ def plan(config, build_dir, flt):
     return rows
 
 
+def build_targets(rows):
+    """The CMake targets the planned rows read; none for rows that only run Python."""
+    targets = [name for kind, name in rows if kind == "exe"]
+    if any(kind == "elf" for kind, _ in rows):
+        targets.append("trespasser_recomp")
+    if any(kind == "link" for kind, _ in rows):
+        targets += ["jpt_lifted_linux", "jpt_linux_core", "jpt_linux_guest"]
+    return list(dict.fromkeys(targets))
+
+
 class Reporter:
     def __init__(self, machine):
         self.machine, self.passed, self.failed, self.blocked = machine, 0, 0, 0
@@ -189,6 +199,7 @@ def main():
     parser.add_argument("--machine", action="store_true")
     parser.add_argument("--filter", default="")
     parser.add_argument("--list", action="store_true")
+    parser.add_argument("--targets", action="store_true", help="print the CMake targets the filtered rows need")
     parser.add_argument("--elf-baseline", default="2.31")
     parser.add_argument("--jobs", type=int, default=0, help="Python workers beside the suite programs; 0 (the default) runs one process at a time")
     parser.add_argument("--sanitize", action="store_true", help="only the suites of an AddressSanitizer + UndefinedBehaviorSanitizer build")
@@ -199,6 +210,9 @@ def main():
     rows = plan(config, build_dir, args.filter)
     if args.sanitize:
         rows = [r for r in rows if r[0] == "exe" and r[1] not in config.get("sanitizer_exclusions", [])]
+    if args.targets:
+        print("\n".join(build_targets(rows)))
+        return 0
     if args.list:
         for kind, name in rows:
             print("%-7s %s" % (kind, name))

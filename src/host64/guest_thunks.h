@@ -41,6 +41,14 @@ int ht_is_raw(uint32_t va);
 /* Runs a HT_RAW thunk. */
 void ht_call_raw(uint32_t va);
 const char* ht_name(uint32_t va);
+
+/* While *pending is set, every thunk call not marked batch-safe first runs flush with the thunk's VA. */
+void ht_batch_hook(const int* pending, void (*flush)(uint32_t va));
+/* Runs the flush (va 0) when something is pending: the machine is about to go to another guest thread. */
+void ht_batch_flush(void);
+void ht_batch_safe(uint32_t va);
+/* Thunks with these names (now and registered later) do not flush either: they touch nothing a recorded draw depends on. */
+void ht_batch_safe_named(const char* const* names, unsigned count);
 int ht_count(void);
 
 /* Run the thunk at va as the guest's call instruction left it: [*esp] is the return address,

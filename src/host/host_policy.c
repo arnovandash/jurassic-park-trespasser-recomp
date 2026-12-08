@@ -853,6 +853,19 @@ unsigned engine_texture_budget_mb(unsigned game_mb, int modern, int fixed_split)
     return fixed_split ? ENGINE_TEXTURE_MB_MODERN : ENGINE_TEXTURE_MB_SAFE;
 }
 
+unsigned engine_texture_budget_request(const char* value) {
+    static const unsigned allowed[] = { 96u, 128u, 192u, 256u, 384u, 512u };
+    unsigned mb = 0;
+    if (!value || !*value) return 0;
+    for (; *value; value++) {
+        if (*value < '0' || *value > '9' || mb > 1000u) return 0;
+        mb = mb * 10u + (unsigned)(*value - '0');
+    }
+    for (size_t i = 0; i < sizeof allowed / sizeof allowed[0]; i++)
+        if (mb == allowed[i]) return mb;
+    return 0;
+}
+
 static int32_t wrap32(int64_t v) { return (int32_t)(uint32_t)(uint64_t)v; }
 
 static int32_t engine_pool(int32_t free_bytes) {

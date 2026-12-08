@@ -5,6 +5,7 @@
 #include <string.h>
 
 #include "guest_va.h"
+#include "perf_sections.h"
 #include "texture_gpu_policy.h"
 
 #define RASTER_SURFACE 0x4Cu /* CRasterVid: IDirectDrawSurface4* */
@@ -20,30 +21,30 @@
  * ran, whether the whole polygon goes to the GPU (Locks skipped, the span 0x0063D020 replaced by its own row loop,
  * which records u/z, v/z and 1/z where the rows start) or wholly to the original CPU path. The primitive reuses its
  * argument slots as locals: it must never run twice for one call. The 1.0.116 addresses below are the span's inputs. */
-#define SPAN_TEXTURE_PERSPECTIVE 0x0063D020u
-#define SPAN_BUMP_PERSPECTIVE 0x006402F0u /* 16-bit texels; the primitive and its walkers reach no other SelfMod span */
-#define BUMP_TABLE 0x00737E98u            /* au1SubBumpToIntensity row: 1024 bytes */
-#define BUMP_LIGHT_THETA 0x00737410u
-#define TEX_TEXELS 0x00737E88u   /* pvTextureBitmap */
-#define TEX_CLUT 0x00737F00u     /* 256 screen pixels for this polygon's lighting and fog */
-#define TEX_CLAMPED 0x00737F64u  /* non-zero: u, v clamped and v times the row length; else tiled, v << 9 */
-#define TEX_UMAX 0x00737408u
-#define TEX_VMAX 0x00737EBCu
-#define TEX_UMIN 0x0064E6D8u
-#define TEX_UMASK 0x006699FCu
+#define SPAN_TEXTURE_PERSPECTIVE GVA(0x0063D020)
+#define SPAN_BUMP_PERSPECTIVE GVA(0x006402F0) /* 16-bit texels; the primitive and its walkers reach no other SelfMod span */
+#define BUMP_TABLE GVA(0x00737E98)            /* au1SubBumpToIntensity row: 1024 bytes */
+#define BUMP_LIGHT_THETA GVA(0x00737410)
+#define TEX_TEXELS GVA(0x00737E88)   /* pvTextureBitmap */
+#define TEX_CLUT GVA(0x00737F00)     /* 256 screen pixels for this polygon's lighting and fog */
+#define TEX_CLAMPED GVA(0x00737F64)  /* non-zero: u, v clamped and v times the row length; else tiled, v << 9 */
+#define TEX_UMAX GVA(0x00737408)
+#define TEX_VMAX GVA(0x00737EBC)
+#define TEX_UMIN GVA(0x0064E6D8)
+#define TEX_UMASK GVA(0x006699FC)
 #define TEX_TILE_MASK GVA(0x006699F8)
 #define TEX_LINE GVA(0x00737F34)
 #define TEX_EVEN_ROWS GVA(0x00737F68)
 #define TEX_SCREEN_LINE GVA(0x00737EC4)
-#define TEX_SUBDIVISION 0x006699F0u /* pixels between two perspective divides; the x gradients are per subdivision */
-#define TEX_GRADIENT_U 0x00737EDCu
-#define TEX_GRADIENT_V 0x00737430u
-#define TEX_GRADIENT_W 0x007373D8u
-#define TEX_CARRY_U 0x007373E4u
-#define TEX_CARRY_V 0x00737428u
-#define TEX_CARRY_W 0x00737EB4u
+#define TEX_SUBDIVISION GVA(0x006699F0) /* pixels between two perspective divides; the x gradients are per subdivision */
+#define TEX_GRADIENT_U GVA(0x00737EDC)
+#define TEX_GRADIENT_V GVA(0x00737430)
+#define TEX_GRADIENT_W GVA(0x007373D8)
+#define TEX_CARRY_U GVA(0x007373E4)
+#define TEX_CARRY_V GVA(0x00737428)
+#define TEX_CARRY_W GVA(0x00737EB4)
 
-static const uint32_t k_span_va[GPU_POLYGONS_KINDS] = { SPAN_TEXTURE_PERSPECTIVE, SPAN_BUMP_PERSPECTIVE };
+static uint32_t span_va(unsigned kind) { return kind == GPU_POLYGONS_BUMP ? SPAN_BUMP_PERSPECTIVE : SPAN_TEXTURE_PERSPECTIVE; }
 static const char* const k_kind_name[GPU_POLYGONS_KINDS] = { "textured", "bump" };
 
 typedef struct {
@@ -52,6 +53,7 @@ typedef struct {
 } span_inputs_t;
 
 static tgpu_session_t s_gpu[GPU_POLYGONS_KINDS];
+static gpu_polygon_cost_t s_cost[GPU_POLYGONS_KINDS];
 static tgpu_session_t* s_cur;
 static unsigned s_cur_kind;
 static uint32_t s_screen_render;
@@ -227,7 +229,7 @@ static void span_refused(void) {
     tgpu_polygon_unsafe(s_cur);
 }
 
-static recomp_func_t capture_span(uint32_t va) { return va == k_span_va[s_cur_kind] ? span_capture : span_refused; }
+static recomp_func_t capture_span(uint32_t va) { return va == span_va(s_cur_kind) ? span_capture : span_refused; }
 
 static int draw_captured_polygon(void) {
     gpu_texture_polygon_t* p = &s_capture.polygon;
@@ -261,9 +263,11 @@ int gpu_polygons_lock(uint32_t raster) {
 
 int gpu_polygons_primitive(unsigned kind, recomp_func_t primitive) {
     tgpu_session_t* session;
-    int gpu, drawn;
+    int gpu, drawn, outcome;
+    int64_t begin;
     if (kind >= GPU_POLYGONS_KINDS || !s_gpu[kind].enabled || s_cur) return 0;
     session = &s_gpu[kind];
+    begin = perf_section_begin();
     s_cur = session;
     s_cur_kind = kind;
     tgpu_polygon_begin(session);
@@ -272,10 +276,18 @@ int gpu_polygons_primitive(unsigned kind, recomp_func_t primitive) {
     if (gpu) gpu_polygons_host_intercept(NULL);
     drawn = gpu && !session->unsafe && draw_captured_polygon();
     s_cur = NULL;
+    outcome = gpu ? (drawn ? GPU_OUTCOME_GPU : GPU_OUTCOME_DROPPED) : session->mode == TGPU_PENDING ? GPU_OUTCOME_MEMORY : GPU_OUTCOME_CPU_LOCKED;
     if (tgpu_polygon_end(session, drawn))
         host_log("renderer", "GPU %s polygon path disabled after unsafe state, falling back to CPU for subsequent "
                  "polygons (%d spans, %d rows)", k_kind_name[kind], s_capture.spans, s_capture.rows);
+    s_cost[kind].polygons[outcome]++;
+    s_cost[kind].ms[outcome] += perf_section_ms(begin, perf_section_begin());
     return 1;
+}
+
+void gpu_polygons_cost(unsigned kind, gpu_polygon_cost_t* out) {
+    if (kind < GPU_POLYGONS_KINDS) *out = s_cost[kind];
+    else memset(out, 0, sizeof *out);
 }
 
 void gpu_polygons_draw_begin(uint32_t screen_render) { s_screen_render = screen_render; }
@@ -288,9 +300,10 @@ void gpu_polygons_init(int lift_116) {
     tgpu_session_init(&s_gpu[GPU_POLYGONS_BUMP], on && !(bump_flag && bump_flag[0] == '0'));
     s_cur = NULL;
     s_screen_render = 0;
+    memset(s_cost, 0, sizeof s_cost);
 }
 
-static void session_summary(const char* name, const tgpu_session_t* s) {
+static void session_summary(const char* name, const tgpu_session_t* s, const gpu_polygon_cost_t* cost) {
     char reasons[320] = "";
     int n = 0;
     for (unsigned i = 1; i < TGPU_REASON_COUNT; i++)
@@ -301,9 +314,20 @@ static void session_summary(const char* name, const tgpu_session_t* s) {
     host_log("renderer", "%s: GPU %llu, CPU fallback %llu, dropped %llu%s; fallback reasons: %s", name, s->gpu, s->cpu,
              s->dropped, s->disabled_after_failure ? " (GPU path disabled after unsafe state)"
                                                    : s->enabled ? "" : " (GPU path off)", reasons[0] ? reasons : "none");
+    {
+        static const char* const outcome[GPU_OUTCOMES] = { "drawn by the GPU", "drawn by the CPU after a screen Lock",
+                                                         "raster in memory (no screen Lock)", "GPU draw dropped" };
+        char line[360] = "";
+        size_t used = 0;
+        for (unsigned i = 0; i < GPU_OUTCOMES && used < sizeof line; i++)
+            if (cost->polygons[i])
+                used += (size_t)snprintf(line + used, sizeof line - used, "%s%s: %llu polygons, %.2f ms in all, %.1f us each", used ? "; " : "",
+                                         outcome[i], cost->polygons[i], cost->ms[i], cost->ms[i] * 1000.0 / (double)cost->polygons[i]);
+        if (used) host_log("renderer", "%s: wall time inside DrawPolygon by outcome: %s", name, line);
+    }
 }
 
 void gpu_polygons_summary(void) {
-    session_summary("perspective-textured polygons (sub_00568EF0, sub_005B67E0)", &s_gpu[GPU_POLYGONS_TEXTURE]);
-    session_summary("bump polygons (sub_0057DB50, sub_005D66F0, sub_005D5E70)", &s_gpu[GPU_POLYGONS_BUMP]);
+    session_summary("perspective-textured polygons (sub_00568EF0, sub_005B67E0)", &s_gpu[GPU_POLYGONS_TEXTURE], &s_cost[GPU_POLYGONS_TEXTURE]);
+    session_summary("bump polygons (sub_0057DB50, sub_005D66F0, sub_005D5E70)", &s_gpu[GPU_POLYGONS_BUMP], &s_cost[GPU_POLYGONS_BUMP]);
 }

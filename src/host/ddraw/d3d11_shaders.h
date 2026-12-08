@@ -35,6 +35,7 @@ enum {
     D3D11_SHADER_PS_MASK_CLEAR,
     D3D11_SHADER_VS_GEOMETRY,
     D3D11_SHADER_PS_GEOMETRY,
+    D3D11_SHADER_VS_TL_SHADED,
     D3D11_SHADER_COUNT
 };
 
@@ -61,8 +62,11 @@ enum {
     D3D11_WORLD_ARRAYS = 16,
     D3D11_LAYER_ARRAY_SHIFT = 16,
     D3D11_LAYER_FLAGS_SHIFT = 20,
+    D3D11_LAYER_SHADED = 1 << 23, /* vs_tl_shaded computes the colours (vertex_shade.h) */
     D3D11_LAYER_ADDRESS_SHIFT = 24,
-    D3D11_DEVICE_SAMPLER = 4
+    D3D11_DEVICE_SAMPLER = 4,
+    D3D11_SHADE_SLOT = 5, /* materials and the fog constants; the fog tables follow in the next slot */
+    D3D11_SHADE_FOG_SLOT = 6
 };
 
 typedef struct {

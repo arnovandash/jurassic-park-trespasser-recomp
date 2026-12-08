@@ -13,6 +13,7 @@
 #include "jpt_render_queue.h"
 #include "linux_d3d.h"
 #include "linux_features.h"
+#include "linux_gdi32.h"
 #include "linux_spine.h"
 #include "perf_sections.h"
 #include "planar_gradient.h"
@@ -107,6 +108,7 @@ static void draw_polygon(void) {
         s_draw_lifted();
         return;
     }
+    const int64_t begin = perf_section_begin();
     planar_gradient_follow(g_ecx);
     gpu_polygons_draw_begin(g_ecx);
     s_drawing++;
@@ -114,6 +116,7 @@ static void draw_polygon(void) {
     s_draw_lifted();
     texhw_lit_end();
     s_drawing--;
+    perf_section_commit(PS_CPU_POLYGONS, begin, perf_section_begin());
 }
 
 static void raster_lock(void) {
@@ -133,9 +136,14 @@ static void raster_lock(void) {
     }
     origin = g_cur_func == RASTER_WIN_LOCK_VA && MEM32(raster) == RASTER_WIN_VTABLE ? MEM32(raster + RASTER_WIN_ORIGIN) : 0;
     fm_count(FM_CPU_POLYGONS, 1);
-    lx_d3d_cpu_polygon(MEM32(raster + RASTER_SURFACE), box, origin, !s_store_only);
-    s_lock_lifted();
-    lx_d3d_cpu_polygon_done();
+    fm_count(FM_CPU_POLYGON_PIXELS, (uint64_t)(box[2] - box[0]) * (uint64_t)(box[3] - box[1]));
+    {
+        const int64_t begin = perf_section_begin();
+        lx_d3d_cpu_polygon(MEM32(raster + RASTER_SURFACE), box, origin, !s_store_only);
+        s_lock_lifted();
+        lx_d3d_cpu_polygon_done();
+        perf_section_commit(PS_RASTER_LOCK, begin, perf_section_begin());
+    }
 }
 
 /* The primitives whose spans only store pixels (cpu_polygons.c). */
@@ -261,6 +269,7 @@ void lx_d3d_guest_install(const jpt_config_t* cfg) {
     lx_d3d_set_view(scene_shown, widescreen_view_tan_half_height);
     lx_d3d_set_lock_caller(lock_caller);
     lx_d3d_set_text_drawing(game_text_drawing);
+    lx_gdi_set_draw_sink(lx_d3d_text_box);
     water_rows_observer = water_texel;
     sky_layers_install(lx_d3d_sky_free);
     if (!water_rows_lifted) host_log("host", "warning: the water's rows are not hooked: water refraction is not available");
@@ -281,4 +290,5 @@ void lx_d3d_guest_remove(void) {
     lx_d3d_set_view(NULL, NULL);
     lx_d3d_set_lock_caller(NULL);
     lx_d3d_set_text_drawing(NULL);
+    lx_gdi_set_draw_sink(NULL);
 }

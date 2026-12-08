@@ -966,11 +966,27 @@ static uint64_t dd_WaitForVerticalBlank(const uint32_t* a, void* u) {
     return E_NOTIMPL_;
 }
 
+uint32_t lx_ddraw_video_memory(uint64_t budget) {
+    if (!budget) return LX_DDRAW_VIDMEM_UNKNOWN;
+    return budget > 0x7FFFFFFFu ? 0x7FFFFFFFu : (uint32_t)budget;
+}
+
 static uint64_t dd2_GetAvailableVidMem(const uint32_t* a, void* u) {
+    static uint32_t s_logged, s_logs;
+    const lx_gpu_ops_t* gpu = lx_d3d_gpu();
+    uint64_t budget = 0, usage = 0;
+    uint32_t bytes;
     (void)u;
     if (!a[2] && !a[3]) return E_INVALIDARG_;
-    if (a[2]) gp_write_u32(a[2], 0x10000000u);
-    if (a[3]) gp_write_u32(a[3], 0x10000000u);
+    if (!gpu || !gpu->memory || !gpu->memory(&budget, &usage)) budget = 0;
+    bytes = lx_ddraw_video_memory(budget);
+    if (bytes != s_logged && s_logs < 4u) { /* a driver's budget moves with what other programs use */
+        s_logged = bytes;
+        s_logs++;
+        lx_log("ddraw", "GetAvailableVidMem: %u MB%s", bytes >> 20, budget ? " (the renderer's video memory budget)" : " (the renderer cannot tell yet)");
+    }
+    if (a[2]) gp_write_u32(a[2], bytes);
+    if (a[3]) gp_write_u32(a[3], bytes);
     return DD_OK;
 }
 

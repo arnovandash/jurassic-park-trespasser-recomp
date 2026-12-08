@@ -214,6 +214,23 @@ static dc_t* dc_of(uint32_t hdc) {
     return o ? &o->u.dc : NULL;
 }
 
+static void (*s_draw_sink)(const uint8_t* bits, const int32_t* box);
+
+void lx_gdi_set_draw_sink(void (*sink)(const uint8_t* bits, const int32_t* box)) { s_draw_sink = sink; }
+
+/* Before a write into s: the surface pixels x0,y0-x1,y1 (either order) it can change. */
+static void drawing_in(const surf_t* s, int x0, int y0, int x1, int y1) {
+    int32_t box[4];
+    if (!s_draw_sink) return;
+    box[0] = x0 < x1 ? x0 : x1, box[1] = y0 < y1 ? y0 : y1;
+    box[2] = x0 < x1 ? x1 : x0, box[3] = y0 < y1 ? y1 : y0;
+    s_draw_sink(s->base, box);
+}
+
+static void drawing_anywhere(const surf_t* s) {
+    if (s_draw_sink) s_draw_sink(s->base, NULL);
+}
+
 /* ---- window device contexts ---- */
 
 static int surface_for(uint32_t hwnd, int w, int h) {
@@ -364,6 +381,7 @@ int lx_gdi_fill_rect(uint32_t hdc, const int32_t* rect, uint32_t brush) {
     dc_t* dc = dc_of(hdc);
     surf_t s;
     if (!dc || !dc_surface(dc, &s)) return 0;
+    drawing_in(&s, rect[0], rect[1], rect[2], rect[3]);
     fill_surface(&s, rect[0], rect[1], rect[2], rect[3], colorref_to_xrgb(brush_color(brush)));
     return 1;
 }
@@ -371,6 +389,7 @@ int lx_gdi_fill_rect(uint32_t hdc, const int32_t* rect, uint32_t brush) {
 static int blit(dc_t* dst, int dx, int dy, int dw, int dh, const dc_t* src, int sx, int sy, int sw, int sh, uint32_t rop) {
     surf_t d, s;
     if (!dc_surface(dst, &d)) return 0;
+    drawing_in(&d, dx, dy, dx + dw, dy + dh);
     if (rop == BLACKNESS || rop == WHITENESS || rop == PATCOPY) {
         uint32_t c = rop == BLACKNESS ? 0 : rop == WHITENESS ? 0xFFFFFF : colorref_to_xrgb(brush_color(dst->brush));
         fill_surface(&d, dx, dy, dx + dw, dy + dh, c);
@@ -753,7 +772,16 @@ static void text_pixel(void* c, int x, int y, int coverage) {
     uint8_t* p;
     uint32_t bg, out = 0;
     if (x < t->clip[0] || x >= t->clip[2] || y < t->clip[1] || y >= t->clip[3]) return;
-    if (t->aliased) coverage = coverage >= 128 ? 255 : 0;
+    if (t->aliased) {
+        if (coverage < 128) return;
+        if (t->s.fmt == F565) {
+            const uint16_t v = (uint16_t)((((t->fg >> 19) & 31u) << 11) | (((t->fg >> 10) & 63u) << 5) | ((t->fg >> 3) & 31u));
+            p = t->s.base + (ptrdiff_t)y * t->s.pitch + (ptrdiff_t)x * 2;
+            p[0] = (uint8_t)v, p[1] = (uint8_t)(v >> 8);
+            return;
+        }
+        coverage = 255;
+    }
     if (coverage <= 0) return;
     p = t->s.base + (ptrdiff_t)y * t->s.pitch + (ptrdiff_t)x * bytes_per_pixel(t->s.fmt);
     bg = to_xrgb(&t->s, p);
@@ -849,15 +877,30 @@ void lx_gdi_text_box(uint32_t hdc, int x0, int y0, int x1, int y1) {
     if (dc && dc == s_capturing) claim_box(dc, x0, y0, x1, y1);
 }
 
-/* What TextOutA can change: the string's extent widened by a glyph either side, as the Windows host claims it. */
-static void claim_text(dc_t* dc, int x, int y, const char* s, int n) {
+/* What TextOutA can change, in logical units: the string's extent widened by a glyph either side, as the Windows host
+ * claims it. 0 when the alignment can put the text elsewhere. */
+static int text_extent(dc_t* dc, int x, int y, const char* s, int n, int box[4]) {
     const font_t* f = dc_font(dc);
     lx_text_metrics_t m;
-    int w;
-    if (dc->align & 31) return;
+    if (dc->align & 31) return 0;
     lx_text_metrics(f->scale, &m);
-    w = lx_text_width(f->scale, s, n, f->bold);
-    claim_box(dc, x - m.height, y - 2, x + w + m.height, y + m.height + 2);
+    box[0] = x - m.height, box[1] = y - 2;
+    box[2] = x + lx_text_width(f->scale, s, n, f->bold) + m.height, box[3] = y + m.height + 2;
+    return 1;
+}
+
+static void claim_text(dc_t* dc, int x, int y, const char* s, int n) {
+    int box[4];
+    if (text_extent(dc, x, y, s, n, box)) claim_box(dc, box[0], box[1], box[2], box[3]);
+}
+
+static void drawing_text(dc_t* dc, const surf_t* surface, int x, int y, const char* s, int n) {
+    int box[4];
+    if (!s_draw_sink) return;
+    if (text_extent(dc, x, y, s, n, box))
+        drawing_in(surface, box[0] - dc->org_x, box[1] - dc->org_y, box[2] - dc->org_x, box[3] - dc->org_y);
+    else
+        drawing_anywhere(surface);
 }
 
 static void settle_text(void) {
@@ -874,6 +917,7 @@ static uint64_t g_TextOutA(const uint32_t* a, void* u) {
     (void)u;
     if (!dc || !s || !dc_surface(dc, &t.s)) return 0;
     if (s_text_boost && s_text_boost()) {
+        drawing_anywhere(&t.s);
         loc_text_run(dc, &t, x, y, s, n);
     } else {
         if (n > 0 && s_text_layer && s_text_layer()) s_capturing = dc;
@@ -882,6 +926,7 @@ static uint64_t g_TextOutA(const uint32_t* a, void* u) {
             return 1;
         }
         if (s_capturing) claim_text(dc, x, y, s, n);
+        drawing_text(dc, &t.s, x, y, s, n);
         text_out(dc, &t, x, y, s, n);
         settle_text();
     }
@@ -893,6 +938,7 @@ int lx_gdi_text_out(uint32_t hdc, int x, int y, const char* s, int count) {
     dc_t* dc = dc_of(hdc);
     text_ctx_t t;
     if (!dc || !s || count < 0 || !dc_surface(dc, &t.s)) return 0;
+    drawing_text(dc, &t.s, x, y, s, count);
     text_out(dc, &t, x, y, s, count);
     window_drawn(dc);
     return 1;
@@ -903,6 +949,7 @@ int lx_gdi_blit_keyed(uint32_t hdc, int x, int y, const uint32_t* pixels, int wi
     surf_t s;
     if (!dc || !pixels || width <= 0 || height <= 0 || !dc_surface(dc, &s)) return 0;
     x -= dc->org_x, y -= dc->org_y;
+    drawing_in(&s, x, y, x + width, y + height);
     for (int row = y < 0 ? -y : 0; row < height && y + row < s.h; row++)
         for (int column = x < 0 ? -x : 0; column < width && x + column < s.w; column++) {
             const uint32_t pixel = pixels[(size_t)row * (size_t)width + (size_t)column];
@@ -1012,6 +1059,7 @@ int lx_gdi_draw_text(uint32_t hdc, uint32_t text_va, int count, int32_t* rect, u
     const char* src;
     int n, nlines, total, avail, widest = 0, y, ml = margins ? margins[0] : 0, mr = margins ? margins[1] : 0;
     if (!dc || !rect || !dc_surface(dc, &t.s)) return 0;
+    drawing_anywhere(&t.s);
     if (count < 0) {
         src = gp_string(text_va, LINE_CHARS);
         if (!src) return 0;
@@ -1070,6 +1118,7 @@ int lx_gdi_draw_edge(uint32_t hdc, int32_t* rect, uint32_t edge, uint32_t flags)
     surf_t s;
     int32_t r[4];
     if (!dc || !rect || !dc_surface(dc, &s)) return 0;
+    drawing_anywhere(&s);
     for (int i = 0; i < 4; i++) r[i] = rect[i] - ((i & 1) ? dc->org_y : dc->org_x);
     if (flags & BF_MIDDLE) fill_surface(&s, r[0] + 1, r[1] + 1, r[2] - 1, r[3] - 1, FACE);
     if (edge & BDR_RAISEDOUTER) edge_frame(&s, r, WHITE, DARK);
@@ -1136,6 +1185,7 @@ static uint64_t g_LineTo(const uint32_t* a, void* u) {
     if (!dc) return 0;
     pen = object_of(dc->pen, K_PEN);
     if (pen && pen->u.brush.style != 5 && dc_surface(dc, &s)) {
+        drawing_anywhere(&s);
         draw_line(&s, dc->pos_x - dc->org_x, dc->pos_y - dc->org_y, (int32_t)a[1] - dc->org_x, (int32_t)a[2] - dc->org_y,
                   colorref_to_xrgb(pen->u.brush.color));
         window_drawn(dc);

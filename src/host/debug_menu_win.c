@@ -76,6 +76,8 @@ static uint32_t s_rgba565[65536];
 static int s_rgba565_ready;
 static uint32_t* s_sw_text_pixels;
 static size_t s_sw_text_cap;
+static unsigned s_sw_text_version;
+static tl_rect_t s_sw_text_dirty;
 
 static int take_software_text_layer(dmp_text_layer_t* out) {
     tl_view_t v;
@@ -99,9 +101,14 @@ static int take_software_text_layer(dmp_text_layer_t* out) {
         uint32_t* grown = (uint32_t*)realloc(s_sw_text_pixels, px * sizeof *grown);
         if (!grown) return 0;
         s_sw_text_pixels = grown;
+        s_sw_text_version = 0;
         s_sw_text_cap = px;
     }
-    tl_expand(&v.dirty, s_rgba565, s_sw_text_pixels, tw);
+    if (v.version != s_sw_text_version || memcmp(&v.dirty, &s_sw_text_dirty, sizeof v.dirty)) {
+        tl_expand(&v.dirty, s_rgba565, s_sw_text_pixels, tw);
+        s_sw_text_version = v.version;
+        s_sw_text_dirty = v.dirty;
+    }
     out->texture = s_sw_text_pixels;
     out->legacy_w = (int)v.w;
     out->legacy_h = (int)v.h;
@@ -110,6 +117,7 @@ static int take_software_text_layer(dmp_text_layer_t* out) {
     out->right = (int)v.dirty.right;
     out->bottom = (int)v.dirty.bottom;
     out->software_rgba = 1;
+    out->version = v.version;
     return 1;
 }
 
@@ -155,4 +163,5 @@ void debug_menu_release(void) {
     free(s_sw_text_pixels);
     s_sw_text_pixels = NULL;
     s_sw_text_cap = 0;
+    s_sw_text_version = 0;
 }

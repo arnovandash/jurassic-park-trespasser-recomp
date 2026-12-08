@@ -1930,20 +1930,6 @@
    }
   },
   {
-   "file": "src/host/cpu_polygons.c",
-   "name": "SCREEN_RENDER_RASTER",
-   "value": "0x4",
-   "struct": "CScreenRenderDWI",
-   "es-117": {
-    "status": "unmoved",
-    "evidence": "CScreenRenderDWI+CScreenRender: 31 functions, 0 without a counterpart; +0x4 used by 14 identical functions"
-   },
-   "ptbr-117": {
-    "status": "unmoved",
-    "evidence": "CScreenRenderDWI+CScreenRender: 31 functions, 0 without a counterpart; +0x4 used by 14 identical functions"
-   }
-  },
-  {
    "file": "src/host/ddraw/d3d11_renderer.c",
    "name": "STATE_TEX_UNUSABLE",
    "value": "0xF",
@@ -3960,6 +3946,62 @@
    }
   },
   {
+   "file": "src/host/gpu_polygons.c",
+   "name": "RASTER_SURFACE",
+   "value": "0x4C",
+   "struct": "CRasterVid",
+   "es-117": {
+    "status": "unmoved",
+    "evidence": "CRasterVid+CRaster+CRasterBase: 119 functions, 1 without a counterpart; +0x4c used by 19 identical functions"
+   },
+   "ptbr-117": {
+    "status": "unmoved",
+    "evidence": "CRasterVid+CRaster+CRasterBase: 119 functions, 0 without a counterpart; +0x4c used by 19 identical functions"
+   }
+  },
+  {
+   "file": "src/host/gpu_polygons.c",
+   "name": "RASTER_WIN_ORIGIN",
+   "value": "0x90",
+   "struct": "CRasterWin",
+   "es-117": {
+    "status": "unmoved",
+    "evidence": "CRasterWin+CRasterVid+CRaster: 147 functions, 1 without a counterpart; +0x90 used by 2 identical functions"
+   },
+   "ptbr-117": {
+    "status": "unmoved",
+    "evidence": "CRasterWin+CRasterVid+CRaster: 147 functions, 0 without a counterpart; +0x90 used by 2 identical functions"
+   }
+  },
+  {
+   "file": "src/host/gpu_polygons.c",
+   "name": "RASTER_VERTEX_SIZE",
+   "value": "0x28",
+   "struct": "RasterVertex",
+   "es-117": {
+    "status": "unmoved",
+    "evidence": "RasterVertex: 1 functions, 0 without a counterpart; constant0x28 used by 0 identical and 1 aligned functions, none moved"
+   },
+   "ptbr-117": {
+    "status": "unmoved",
+    "evidence": "RasterVertex: 1 functions, 0 without a counterpart; constant0x28 used by 0 identical and 1 aligned functions, none moved"
+   }
+  },
+  {
+   "file": "src/host/gpu_polygons.c",
+   "name": "SCREEN_RENDER_RASTER",
+   "value": "0x4",
+   "struct": "CScreenRenderDWI",
+   "es-117": {
+    "status": "unmoved",
+    "evidence": "CScreenRenderDWI+CScreenRender: 31 functions, 0 without a counterpart; +0x4 used by 14 identical functions"
+   },
+   "ptbr-117": {
+    "status": "unmoved",
+    "evidence": "CScreenRenderDWI+CScreenRender: 31 functions, 0 without a counterpart; +0x4 used by 14 identical functions"
+   }
+  },
+  {
    "file": "src/host/guest_env.c",
    "name": "HELPER_ARGS",
    "value": "0x2120",
@@ -4795,6 +4837,19 @@
    "ptbr-117": {
     "status": "unmoved",
     "evidence": "CPlayer+CAnimate+CEntity: 411 functions, 0 without a counterpart; +0xe3c used by 1 identical functions"
+   }
+  },
+  {
+   "file": "src/host/lift_regions.c",
+   "name": "TL_STRIDE",
+   "value": "0x20",
+   "es-117": {
+    "status": "not_guest",
+    "evidence": "TYPE_LAYOUT: the size of a D3DTLVERTEX, which Direct3D fixes"
+   },
+   "ptbr-117": {
+    "status": "not_guest",
+    "evidence": "TYPE_LAYOUT: the size of a D3DTLVERTEX, which Direct3D fixes"
    }
   },
   {
@@ -6278,6 +6333,20 @@
    }
   },
   {
+   "file": "src/host/polygon_partition.c",
+   "name": "POLYGON_SIZE",
+   "value": "0x7C",
+   "struct": "PartitionSites",
+   "es-117": {
+    "status": "unmoved",
+    "evidence": "PartitionSites: 1 functions, 0 without a counterpart; constant0x7c used by 1 identical functions"
+   },
+   "ptbr-117": {
+    "status": "unmoved",
+    "evidence": "PartitionSites: 1 functions, 0 without a counterpart; constant0x7c used by 1 identical functions"
+   }
+  },
+  {
    "file": "src/host/polygon_submit.c",
    "name": "SET_RENDER_STATE",
    "value": "0x58",
@@ -6314,6 +6383,20 @@
    "ptbr-117": {
     "status": "not_guest",
     "evidence": "COM_VTABLE: slots of the system's IDirect3DDevice3 vtable"
+   }
+  },
+  {
+   "file": "src/host/render_bounds.c",
+   "name": "FRAME_BELOW",
+   "value": "0x34",
+   "struct": "RenderBounds",
+   "es-117": {
+    "status": "unmoved",
+    "evidence": "RenderBounds: the 1 functions the host reads inside are byte-identical, so their registers and frame are"
+   },
+   "ptbr-117": {
+    "status": "unmoved",
+    "evidence": "RenderBounds: the 1 functions the host reads inside are byte-identical, so their registers and frame are"
    }
   },
   {
@@ -7017,6 +7100,48 @@
    "ptbr-117": {
     "status": "unmoved",
     "evidence": "CSky: 5 functions, 0 without a counterpart; +0x54 used by 2 identical functions"
+   }
+  },
+  {
+   "file": "src/host/span_kernels.c",
+   "name": "SCAN_BYTES",
+   "value": "0x24",
+   "struct": "SpanKernelSites",
+   "es-117": {
+    "status": "unmoved",
+    "evidence": "SpanKernelSites: the 5 functions the host reads inside are byte-identical, so their registers and frame are"
+   },
+   "ptbr-117": {
+    "status": "unmoved",
+    "evidence": "SpanKernelSites: the 5 functions the host reads inside are byte-identical, so their registers and frame are"
+   }
+  },
+  {
+   "file": "src/host/span_kernels.c",
+   "name": "TRI_BYTES",
+   "value": "0x14",
+   "struct": "SpanKernelSites",
+   "es-117": {
+    "status": "unmoved",
+    "evidence": "SpanKernelSites: the 5 functions the host reads inside are byte-identical, so their registers and frame are"
+   },
+   "ptbr-117": {
+    "status": "unmoved",
+    "evidence": "SpanKernelSites: the 5 functions the host reads inside are byte-identical, so their registers and frame are"
+   }
+  },
+  {
+   "file": "src/host/span_kernels.c",
+   "name": "INC_BYTES",
+   "value": "0x20",
+   "struct": "SpanKernelSites",
+   "es-117": {
+    "status": "unmoved",
+    "evidence": "SpanKernelSites: the 5 functions the host reads inside are byte-identical, so their registers and frame are"
+   },
+   "ptbr-117": {
+    "status": "unmoved",
+    "evidence": "SpanKernelSites: the 5 functions the host reads inside are byte-identical, so their registers and frame are"
    }
   },
   {
@@ -8944,55 +9069,11 @@
   },
   {
    "file": "src/host/cpu_polygons.c",
-   "name": "@0x4",
-   "value": "0x4",
-   "literal": true,
-   "lines": [
-    384,
-    389,
-    394,
-    407
-   ],
-   "es-117": {
-    "status": "unmoved",
-    "value": "0x4",
-    "evidence": "port: port:cpu_polygons.c: 7 functions, 0 without a counterpart; +0x4 used by 5 identical functions"
-   },
-   "ptbr-117": {
-    "status": "unmoved",
-    "value": "0x4",
-    "evidence": "port: port:cpu_polygons.c: 7 functions, 0 without a counterpart; +0x4 used by 5 identical functions"
-   }
-  },
-  {
-   "file": "src/host/cpu_polygons.c",
-   "name": "@0x8",
-   "value": "0x8",
-   "literal": true,
-   "lines": [
-    390,
-    412
-   ],
-   "es-117": {
-    "status": "unmoved",
-    "value": "0x8",
-    "evidence": "port: port:cpu_polygons.c: 7 functions, 0 without a counterpart; +0x8 used by 5 identical functions"
-   },
-   "ptbr-117": {
-    "status": "unmoved",
-    "value": "0x8",
-    "evidence": "port: port:cpu_polygons.c: 7 functions, 0 without a counterpart; +0x8 used by 5 identical functions"
-   }
-  },
-  {
-   "file": "src/host/cpu_polygons.c",
    "name": "@0xc",
    "value": "0xC",
    "literal": true,
    "lines": [
-    391,
-    413,
-    478
+    221
    ],
    "struct": "RasterVertex",
    "es-117": {
@@ -9010,9 +9091,7 @@
    "value": "0x10",
    "literal": true,
    "lines": [
-    392,
-    408,
-    479
+    222
    ],
    "struct": "RasterVertex",
    "es-117": {
@@ -9022,44 +9101,6 @@
    "ptbr-117": {
     "status": "unmoved",
     "evidence": "RasterVertex: 1 functions, 0 without a counterpart; +0x10 used by 0 identical and 1 aligned functions, none moved"
-   }
-  },
-  {
-   "file": "src/host/cpu_polygons.c",
-   "name": "@0x14",
-   "value": "0x14",
-   "literal": true,
-   "lines": [
-    409
-   ],
-   "es-117": {
-    "status": "unmoved",
-    "value": "0x14",
-    "evidence": "port: port:cpu_polygons.c: 7 functions, 0 without a counterpart; +0x14 used by 5 identical functions"
-   },
-   "ptbr-117": {
-    "status": "unmoved",
-    "value": "0x14",
-    "evidence": "port: port:cpu_polygons.c: 7 functions, 0 without a counterpart; +0x14 used by 5 identical functions"
-   }
-  },
-  {
-   "file": "src/host/cpu_polygons.c",
-   "name": "@0x18",
-   "value": "0x18",
-   "literal": true,
-   "lines": [
-    410
-   ],
-   "es-117": {
-    "status": "unmoved",
-    "value": "0x18",
-    "evidence": "port: port:cpu_polygons.c: 7 functions, 0 without a counterpart; +0x18 used by 6 identical functions"
-   },
-   "ptbr-117": {
-    "status": "unmoved",
-    "value": "0x18",
-    "evidence": "port: port:cpu_polygons.c: 7 functions, 0 without a counterpart; +0x18 used by 6 identical functions"
    }
   },
   {
@@ -9107,10 +9148,10 @@
    "value": "0x8",
    "literal": true,
    "lines": [
-    157,
     158,
-    232,
-    246
+    159,
+    243,
+    257
    ],
    "es-117": {
     "status": "unmoved",
@@ -9129,8 +9170,8 @@
    "value": "0xC",
    "literal": true,
    "lines": [
-    233,
-    251
+    244,
+    262
    ],
    "es-117": {
     "status": "unmoved",
@@ -9149,8 +9190,8 @@
    "value": "0x10",
    "literal": true,
    "lines": [
-    234,
-    247
+    245,
+    258
    ],
    "es-117": {
     "status": "unmoved",
@@ -9199,6 +9240,343 @@
     "status": "unmoved",
     "value": "0x4",
     "evidence": "port: the 1 guest functions gamepad.c overrides are byte-identical, so is what they read"
+   }
+  },
+  {
+   "file": "src/host/geometry_kernels.c",
+   "name": "@0x4",
+   "value": "0x4",
+   "literal": true,
+   "lines": [
+    312,
+    379,
+    380,
+    381,
+    383,
+    479,
+    520
+   ],
+   "struct": "GeometryKernelSites",
+   "es-117": {
+    "status": "unmoved",
+    "evidence": "GeometryKernelSites: 3 functions, 0 without a counterpart; +0x4 used by 3 identical functions"
+   },
+   "ptbr-117": {
+    "status": "unmoved",
+    "evidence": "GeometryKernelSites: 3 functions, 0 without a counterpart; +0x4 used by 3 identical functions"
+   }
+  },
+  {
+   "file": "src/host/geometry_kernels.c",
+   "name": "@0x5",
+   "value": "0x5",
+   "literal": true,
+   "lines": [
+    479
+   ],
+   "struct": "GeometryKernelSites",
+   "es-117": {
+    "status": "unmoved",
+    "evidence": "GeometryKernelSites: 3 functions, 0 without a counterpart; +0x5 used by 1 identical functions"
+   },
+   "ptbr-117": {
+    "status": "unmoved",
+    "evidence": "GeometryKernelSites: 3 functions, 0 without a counterpart; +0x5 used by 1 identical functions"
+   }
+  },
+  {
+   "file": "src/host/geometry_kernels.c",
+   "name": "@0x8",
+   "value": "0x8",
+   "literal": true,
+   "lines": [
+    312,
+    373,
+    379,
+    479,
+    520
+   ],
+   "struct": "GeometryKernelSites",
+   "es-117": {
+    "status": "unmoved",
+    "evidence": "GeometryKernelSites: 3 functions, 0 without a counterpart; +0x8 used by 3 identical functions"
+   },
+   "ptbr-117": {
+    "status": "unmoved",
+    "evidence": "GeometryKernelSites: 3 functions, 0 without a counterpart; +0x8 used by 3 identical functions"
+   }
+  },
+  {
+   "file": "src/host/geometry_kernels.c",
+   "name": "@0xc",
+   "value": "0xC",
+   "literal": true,
+   "lines": [
+    379,
+    520
+   ],
+   "struct": "GeometryKernelSites",
+   "es-117": {
+    "status": "unmoved",
+    "evidence": "GeometryKernelSites: 3 functions, 0 without a counterpart; +0xc used by 2 identical functions"
+   },
+   "ptbr-117": {
+    "status": "unmoved",
+    "evidence": "GeometryKernelSites: 3 functions, 0 without a counterpart; +0xc used by 2 identical functions"
+   }
+  },
+  {
+   "file": "src/host/geometry_kernels.c",
+   "name": "@0x10",
+   "value": "0x10",
+   "literal": true,
+   "lines": [
+    312,
+    314,
+    441,
+    460
+   ],
+   "struct": "GeometryKernelSites",
+   "es-117": {
+    "status": "unmoved",
+    "evidence": "GeometryKernelSites: 3 functions, 0 without a counterpart; +0x10 used by 2 identical functions"
+   },
+   "ptbr-117": {
+    "status": "unmoved",
+    "evidence": "GeometryKernelSites: 3 functions, 0 without a counterpart; +0x10 used by 2 identical functions"
+   }
+  },
+  {
+   "file": "src/host/geometry_kernels.c",
+   "name": "@0x14",
+   "value": "0x14",
+   "literal": true,
+   "lines": [
+    381,
+    441,
+    460
+   ],
+   "struct": "GeometryKernelSites",
+   "es-117": {
+    "status": "unmoved",
+    "evidence": "GeometryKernelSites: 3 functions, 0 without a counterpart; +0x14 used by 2 identical functions"
+   },
+   "ptbr-117": {
+    "status": "unmoved",
+    "evidence": "GeometryKernelSites: 3 functions, 0 without a counterpart; +0x14 used by 2 identical functions"
+   }
+  },
+  {
+   "file": "src/host/geometry_kernels.c",
+   "name": "@0x18",
+   "value": "0x18",
+   "literal": true,
+   "lines": [
+    353,
+    355,
+    447,
+    450,
+    521,
+    526
+   ],
+   "struct": "GeometryKernelSites",
+   "es-117": {
+    "status": "unmoved",
+    "evidence": "GeometryKernelSites: 3 functions, 0 without a counterpart; +0x18 used by 2 identical functions"
+   },
+   "ptbr-117": {
+    "status": "unmoved",
+    "evidence": "GeometryKernelSites: 3 functions, 0 without a counterpart; +0x18 used by 2 identical functions"
+   }
+  },
+  {
+   "file": "src/host/geometry_kernels.c",
+   "name": "@0x20",
+   "value": "0x20",
+   "literal": true,
+   "lines": [
+    354,
+    355,
+    447,
+    450
+   ],
+   "struct": "GeometryKernelSites",
+   "es-117": {
+    "status": "unmoved",
+    "evidence": "GeometryKernelSites: 3 functions, 0 without a counterpart; +0x20 used by 2 identical functions"
+   },
+   "ptbr-117": {
+    "status": "unmoved",
+    "evidence": "GeometryKernelSites: 3 functions, 0 without a counterpart; +0x20 used by 2 identical functions"
+   }
+  },
+  {
+   "file": "src/host/geometry_kernels.c",
+   "name": "@0x28",
+   "value": "0x28",
+   "literal": true,
+   "lines": [
+    446
+   ],
+   "struct": "GeometryKernelSites",
+   "es-117": {
+    "status": "unmoved",
+    "evidence": "GeometryKernelSites: 3 functions, 0 without a counterpart; +0x28 used by 1 identical functions"
+   },
+   "ptbr-117": {
+    "status": "unmoved",
+    "evidence": "GeometryKernelSites: 3 functions, 0 without a counterpart; +0x28 used by 1 identical functions"
+   }
+  },
+  {
+   "file": "src/host/geometry_kernels.c",
+   "name": "@0x30",
+   "value": "0x30",
+   "literal": true,
+   "lines": [
+    314
+   ],
+   "struct": "GeometryKernelSites",
+   "es-117": {
+    "status": "unmoved",
+    "evidence": "GeometryKernelSites: 3 functions, 0 without a counterpart; +0x30 used by 1 identical functions"
+   },
+   "ptbr-117": {
+    "status": "unmoved",
+    "evidence": "GeometryKernelSites: 3 functions, 0 without a counterpart; +0x30 used by 1 identical functions"
+   }
+  },
+  {
+   "file": "src/host/geometry_kernels.c",
+   "name": "@0x34",
+   "value": "0x34",
+   "literal": true,
+   "lines": [
+    314
+   ],
+   "struct": "GeometryKernelSites",
+   "es-117": {
+    "status": "unmoved",
+    "evidence": "GeometryKernelSites: 3 functions, 0 without a counterpart; +0x34 used by 1 identical functions"
+   },
+   "ptbr-117": {
+    "status": "unmoved",
+    "evidence": "GeometryKernelSites: 3 functions, 0 without a counterpart; +0x34 used by 1 identical functions"
+   }
+  },
+  {
+   "file": "src/host/geometry_kernels.c",
+   "name": "@0x78",
+   "value": "0x78",
+   "literal": true,
+   "lines": [
+    325,
+    444,
+    444
+   ],
+   "struct": "GeometryKernelSites",
+   "es-117": {
+    "status": "unmoved",
+    "evidence": "GeometryKernelSites: 3 functions, 0 without a counterpart; +0x78 used by 2 identical functions"
+   },
+   "ptbr-117": {
+    "status": "unmoved",
+    "evidence": "GeometryKernelSites: 3 functions, 0 without a counterpart; +0x78 used by 2 identical functions"
+   }
+  },
+  {
+   "file": "src/host/geometry_kernels.c",
+   "name": "@0xd0",
+   "value": "0xD0",
+   "literal": true,
+   "lines": [
+    323
+   ],
+   "struct": "GeometryKernelSites",
+   "es-117": {
+    "status": "unmoved",
+    "evidence": "GeometryKernelSites: 3 functions, 0 without a counterpart; +0xd0 used by 2 identical functions"
+   },
+   "ptbr-117": {
+    "status": "unmoved",
+    "evidence": "GeometryKernelSites: 3 functions, 0 without a counterpart; +0xd0 used by 2 identical functions"
+   }
+  },
+  {
+   "file": "src/host/gpu_polygons.c",
+   "name": "@0x4",
+   "value": "0x4",
+   "literal": true,
+   "lines": [
+    194,
+    199,
+    204,
+    217
+   ],
+   "struct": "GpuSpans",
+   "es-117": {
+    "status": "unmoved",
+    "evidence": "GpuSpans: the 2 functions the host reads inside are byte-identical, so their registers and frame are"
+   },
+   "ptbr-117": {
+    "status": "unmoved",
+    "evidence": "GpuSpans: the 2 functions the host reads inside are byte-identical, so their registers and frame are"
+   }
+  },
+  {
+   "file": "src/host/gpu_polygons.c",
+   "name": "@0x8",
+   "value": "0x8",
+   "literal": true,
+   "lines": [
+    200,
+    222
+   ],
+   "struct": "GpuSpans",
+   "es-117": {
+    "status": "unmoved",
+    "evidence": "GpuSpans: the 2 functions the host reads inside are byte-identical, so their registers and frame are"
+   },
+   "ptbr-117": {
+    "status": "unmoved",
+    "evidence": "GpuSpans: the 2 functions the host reads inside are byte-identical, so their registers and frame are"
+   }
+  },
+  {
+   "file": "src/host/gpu_polygons.c",
+   "name": "@0xc",
+   "value": "0xC",
+   "literal": true,
+   "lines": [
+    201,
+    223
+   ],
+   "struct": "GpuSpans",
+   "es-117": {
+    "status": "unmoved",
+    "evidence": "GpuSpans: the 2 functions the host reads inside are byte-identical, so their registers and frame are"
+   },
+   "ptbr-117": {
+    "status": "unmoved",
+    "evidence": "GpuSpans: the 2 functions the host reads inside are byte-identical, so their registers and frame are"
+   }
+  },
+  {
+   "file": "src/host/gpu_polygons.c",
+   "name": "@0x10",
+   "value": "0x10",
+   "literal": true,
+   "lines": [
+    202
+   ],
+   "struct": "GpuSpans",
+   "es-117": {
+    "status": "unmoved",
+    "evidence": "GpuSpans: the 2 functions the host reads inside are byte-identical, so their registers and frame are"
+   },
+   "ptbr-117": {
+    "status": "unmoved",
+    "evidence": "GpuSpans: the 2 functions the host reads inside are byte-identical, so their registers and frame are"
    }
   },
   {
@@ -9264,17 +9642,202 @@
    }
   },
   {
+   "file": "src/host/lift_regions.c",
+   "name": "@0x4",
+   "value": "0x4",
+   "literal": true,
+   "lines": [
+    72,
+    78,
+    293,
+    298,
+    438
+   ],
+   "struct": "LiftRegionSites",
+   "es-117": {
+    "status": "unmoved",
+    "evidence": "LiftRegionSites: 5 functions, 0 without a counterpart; +0x4 used by 5 identical functions"
+   },
+   "ptbr-117": {
+    "status": "unmoved",
+    "evidence": "LiftRegionSites: 5 functions, 0 without a counterpart; +0x4 used by 5 identical functions"
+   }
+  },
+  {
+   "file": "src/host/lift_regions.c",
+   "name": "@0xc",
+   "value": "0xC",
+   "literal": true,
+   "lines": [
+    80,
+    81,
+    87,
+    247
+   ],
+   "struct": "LiftRegionSites",
+   "es-117": {
+    "status": "unmoved",
+    "evidence": "LiftRegionSites: 5 functions, 0 without a counterpart; +0xc used by 4 identical functions"
+   },
+   "ptbr-117": {
+    "status": "unmoved",
+    "evidence": "LiftRegionSites: 5 functions, 0 without a counterpart; +0xc used by 4 identical functions"
+   }
+  },
+  {
+   "file": "src/host/lift_regions.c",
+   "name": "@0x10",
+   "value": "0x10",
+   "literal": true,
+   "lines": [
+    80,
+    81,
+    87,
+    323,
+    535
+   ],
+   "struct": "LiftRegionSites",
+   "es-117": {
+    "status": "unmoved",
+    "evidence": "LiftRegionSites: 5 functions, 0 without a counterpart; +0x10 used by 4 identical functions"
+   },
+   "ptbr-117": {
+    "status": "unmoved",
+    "evidence": "LiftRegionSites: 5 functions, 0 without a counterpart; +0x10 used by 4 identical functions"
+   }
+  },
+  {
+   "file": "src/host/lift_regions.c",
+   "name": "@0x14",
+   "value": "0x14",
+   "literal": true,
+   "lines": [
+    321,
+    324,
+    452,
+    533,
+    539
+   ],
+   "struct": "LiftRegionSites",
+   "es-117": {
+    "status": "unmoved",
+    "evidence": "LiftRegionSites: 5 functions, 0 without a counterpart; +0x14 used by 4 identical functions"
+   },
+   "ptbr-117": {
+    "status": "unmoved",
+    "evidence": "LiftRegionSites: 5 functions, 0 without a counterpart; +0x14 used by 4 identical functions"
+   }
+  },
+  {
+   "file": "src/host/lift_regions.c",
+   "name": "@0x18",
+   "value": "0x18",
+   "literal": true,
+   "lines": [
+    325,
+    469,
+    538
+   ],
+   "struct": "LiftRegionSites",
+   "es-117": {
+    "status": "unmoved",
+    "evidence": "LiftRegionSites: 5 functions, 0 without a counterpart; +0x18 used by 1 identical functions"
+   },
+   "ptbr-117": {
+    "status": "unmoved",
+    "evidence": "LiftRegionSites: 5 functions, 0 without a counterpart; +0x18 used by 1 identical functions"
+   }
+  },
+  {
+   "file": "src/host/lift_regions.c",
+   "name": "@0x1c",
+   "value": "0x1C",
+   "literal": true,
+   "lines": [
+    325,
+    326,
+    328,
+    536,
+    540
+   ],
+   "struct": "LiftRegionSites",
+   "es-117": {
+    "status": "unmoved",
+    "evidence": "LiftRegionSites: 5 functions, 0 without a counterpart; +0x1c used by 4 identical functions"
+   },
+   "ptbr-117": {
+    "status": "unmoved",
+    "evidence": "LiftRegionSites: 5 functions, 0 without a counterpart; +0x1c used by 4 identical functions"
+   }
+  },
+  {
+   "file": "src/host/lift_regions.c",
+   "name": "@0x20",
+   "value": "0x20",
+   "literal": true,
+   "lines": [
+    326,
+    328,
+    537
+   ],
+   "struct": "LiftRegionSites",
+   "es-117": {
+    "status": "unmoved",
+    "evidence": "LiftRegionSites: 5 functions, 0 without a counterpart; +0x20 used by 4 identical functions"
+   },
+   "ptbr-117": {
+    "status": "unmoved",
+    "evidence": "LiftRegionSites: 5 functions, 0 without a counterpart; +0x20 used by 4 identical functions"
+   }
+  },
+  {
+   "file": "src/host/lift_regions.c",
+   "name": "@0x2c",
+   "value": "0x2C",
+   "literal": true,
+   "lines": [
+    452
+   ],
+   "struct": "LiftRegionSites",
+   "es-117": {
+    "status": "unmoved",
+    "evidence": "LiftRegionSites: 5 functions, 0 without a counterpart; +0x2c used by 2 identical functions"
+   },
+   "ptbr-117": {
+    "status": "unmoved",
+    "evidence": "LiftRegionSites: 5 functions, 0 without a counterpart; +0x2c used by 2 identical functions"
+   }
+  },
+  {
+   "file": "src/host/lift_regions.c",
+   "name": "@0x54",
+   "value": "0x54",
+   "literal": true,
+   "lines": [
+    436
+   ],
+   "struct": "LiftRegionSites",
+   "es-117": {
+    "status": "unmoved",
+    "evidence": "LiftRegionSites: 5 functions, 0 without a counterpart; +0x54 used by 1 identical functions"
+   },
+   "ptbr-117": {
+    "status": "unmoved",
+    "evidence": "LiftRegionSites: 5 functions, 0 without a counterpart; +0x54 used by 1 identical functions"
+   }
+  },
+  {
    "file": "src/host/occlusion_kernel.c",
    "name": "@0x4",
    "value": "0x4",
    "literal": true,
    "lines": [
-    56,
-    56,
-    84,
-    95,
-    103,
-    137
+    59,
+    59,
+    89,
+    100,
+    108,
+    143
    ],
    "es-117": {
     "status": "unmoved",
@@ -9293,12 +9856,13 @@
    "value": "0x8",
    "literal": true,
    "lines": [
-    55,
-    55,
-    93,
-    100,
-    128,
-    131
+    58,
+    58,
+    98,
+    105,
+    134,
+    137,
+    178
    ],
    "es-117": {
     "status": "unmoved",
@@ -9317,7 +9881,7 @@
    "value": "0xC",
    "literal": true,
    "lines": [
-    61
+    64
    ],
    "es-117": {
     "status": "unmoved",
@@ -9336,7 +9900,7 @@
    "value": "0x28",
    "literal": true,
    "lines": [
-    111
+    116
    ],
    "es-117": {
     "status": "unmoved",
@@ -9355,7 +9919,7 @@
    "value": "0x2C",
    "literal": true,
    "lines": [
-    114
+    119
    ],
    "es-117": {
     "status": "unmoved",
@@ -9782,16 +10346,369 @@
    }
   },
   {
+   "file": "src/host/polygon_partition.c",
+   "name": "@0x4",
+   "value": "0x4",
+   "literal": true,
+   "lines": [
+    238,
+    283,
+    354
+   ],
+   "es-117": {
+    "status": "unmoved",
+    "value": "0x4",
+    "evidence": "port: the 1 guest functions polygon_partition.c overrides are byte-identical, so is what they read"
+   },
+   "ptbr-117": {
+    "status": "unmoved",
+    "value": "0x4",
+    "evidence": "port: the 1 guest functions polygon_partition.c overrides are byte-identical, so is what they read"
+   }
+  },
+  {
+   "file": "src/host/polygon_partition.c",
+   "name": "@0xc",
+   "value": "0xC",
+   "literal": true,
+   "lines": [
+    253,
+    253,
+    255,
+    255
+   ],
+   "es-117": {
+    "status": "unmoved",
+    "value": "0xC",
+    "evidence": "port: the 1 guest functions polygon_partition.c overrides are byte-identical, so is what they read"
+   },
+   "ptbr-117": {
+    "status": "unmoved",
+    "value": "0xC",
+    "evidence": "port: the 1 guest functions polygon_partition.c overrides are byte-identical, so is what they read"
+   }
+  },
+  {
+   "file": "src/host/polygon_partition.c",
+   "name": "@0x10",
+   "value": "0x10",
+   "literal": true,
+   "lines": [
+    254,
+    254,
+    256,
+    256
+   ],
+   "es-117": {
+    "status": "unmoved",
+    "value": "0x10",
+    "evidence": "port: the 1 guest functions polygon_partition.c overrides are byte-identical, so is what they read"
+   },
+   "ptbr-117": {
+    "status": "unmoved",
+    "value": "0x10",
+    "evidence": "port: the 1 guest functions polygon_partition.c overrides are byte-identical, so is what they read"
+   }
+  },
+  {
+   "file": "src/host/polygon_partition.c",
+   "name": "@0x34",
+   "value": "0x34",
+   "literal": true,
+   "lines": [
+    352
+   ],
+   "es-117": {
+    "status": "unmoved",
+    "value": "0x34",
+    "evidence": "port: the 1 guest functions polygon_partition.c overrides are byte-identical, so is what they read"
+   },
+   "ptbr-117": {
+    "status": "unmoved",
+    "value": "0x34",
+    "evidence": "port: the 1 guest functions polygon_partition.c overrides are byte-identical, so is what they read"
+   }
+  },
+  {
+   "file": "src/host/polygon_partition.c",
+   "name": "@0x4c",
+   "value": "0x4C",
+   "literal": true,
+   "lines": [
+    313,
+    337
+   ],
+   "es-117": {
+    "status": "unmoved",
+    "value": "0x4C",
+    "evidence": "port: the 1 guest functions polygon_partition.c overrides are byte-identical, so is what they read"
+   },
+   "ptbr-117": {
+    "status": "unmoved",
+    "value": "0x4C",
+    "evidence": "port: the 1 guest functions polygon_partition.c overrides are byte-identical, so is what they read"
+   }
+  },
+  {
+   "file": "src/host/polygon_partition.c",
+   "name": "@0x50",
+   "value": "0x50",
+   "literal": true,
+   "lines": [
+    313,
+    337
+   ],
+   "es-117": {
+    "status": "unmoved",
+    "value": "0x50",
+    "evidence": "port: the 1 guest functions polygon_partition.c overrides are byte-identical, so is what they read"
+   },
+   "ptbr-117": {
+    "status": "unmoved",
+    "value": "0x50",
+    "evidence": "port: the 1 guest functions polygon_partition.c overrides are byte-identical, so is what they read"
+   }
+  },
+  {
+   "file": "src/host/polygon_partition.c",
+   "name": "@0x54",
+   "value": "0x54",
+   "literal": true,
+   "lines": [
+    314,
+    337
+   ],
+   "es-117": {
+    "status": "unmoved",
+    "value": "0x54",
+    "evidence": "port: the 1 guest functions polygon_partition.c overrides are byte-identical, so is what they read"
+   },
+   "ptbr-117": {
+    "status": "unmoved",
+    "value": "0x54",
+    "evidence": "port: the 1 guest functions polygon_partition.c overrides are byte-identical, so is what they read"
+   }
+  },
+  {
+   "file": "src/host/polygon_partition.c",
+   "name": "@0x58",
+   "value": "0x58",
+   "literal": true,
+   "lines": [
+    314,
+    338
+   ],
+   "es-117": {
+    "status": "unmoved",
+    "value": "0x58",
+    "evidence": "port: the 1 guest functions polygon_partition.c overrides are byte-identical, so is what they read"
+   },
+   "ptbr-117": {
+    "status": "unmoved",
+    "value": "0x58",
+    "evidence": "port: the 1 guest functions polygon_partition.c overrides are byte-identical, so is what they read"
+   }
+  },
+  {
+   "file": "src/host/polygon_partition.c",
+   "name": "@0x5c",
+   "value": "0x5C",
+   "literal": true,
+   "lines": [
+    334
+   ],
+   "es-117": {
+    "status": "unmoved",
+    "value": "0x5C",
+    "evidence": "port: the 1 guest functions polygon_partition.c overrides are byte-identical, so is what they read"
+   },
+   "ptbr-117": {
+    "status": "unmoved",
+    "value": "0x5C",
+    "evidence": "port: the 1 guest functions polygon_partition.c overrides are byte-identical, so is what they read"
+   }
+  },
+  {
+   "file": "src/host/polygon_partition.c",
+   "name": "@0x60",
+   "value": "0x60",
+   "literal": true,
+   "lines": [
+    315
+   ],
+   "es-117": {
+    "status": "unmoved",
+    "value": "0x60",
+    "evidence": "port: the 1 guest functions polygon_partition.c overrides are byte-identical, so is what they read"
+   },
+   "ptbr-117": {
+    "status": "unmoved",
+    "value": "0x60",
+    "evidence": "port: the 1 guest functions polygon_partition.c overrides are byte-identical, so is what they read"
+   }
+  },
+  {
+   "file": "src/host/polygon_partition.c",
+   "name": "@0x74",
+   "value": "0x74",
+   "literal": true,
+   "lines": [
+    312
+   ],
+   "es-117": {
+    "status": "unmoved",
+    "value": "0x74",
+    "evidence": "port: the 1 guest functions polygon_partition.c overrides are byte-identical, so is what they read"
+   },
+   "ptbr-117": {
+    "status": "unmoved",
+    "value": "0x74",
+    "evidence": "port: the 1 guest functions polygon_partition.c overrides are byte-identical, so is what they read"
+   }
+  },
+  {
+   "file": "src/host/polygon_sort.c",
+   "name": "@0x4",
+   "value": "0x4",
+   "literal": true,
+   "lines": [
+    136,
+    198,
+    289,
+    315
+   ],
+   "es-117": {
+    "status": "unmoved",
+    "value": "0x4",
+    "evidence": "port: the 3 guest functions polygon_sort.c overrides are byte-identical, so is what they read"
+   },
+   "ptbr-117": {
+    "status": "unmoved",
+    "value": "0x4",
+    "evidence": "port: the 3 guest functions polygon_sort.c overrides are byte-identical, so is what they read"
+   }
+  },
+  {
+   "file": "src/host/polygon_sort.c",
+   "name": "@0x8",
+   "value": "0x8",
+   "literal": true,
+   "lines": [
+    94,
+    96,
+    181,
+    183,
+    289,
+    315
+   ],
+   "es-117": {
+    "status": "unmoved",
+    "value": "0x8",
+    "evidence": "port: the 3 guest functions polygon_sort.c overrides are byte-identical, so is what they read"
+   },
+   "ptbr-117": {
+    "status": "unmoved",
+    "value": "0x8",
+    "evidence": "port: the 3 guest functions polygon_sort.c overrides are byte-identical, so is what they read"
+   }
+  },
+  {
+   "file": "src/host/polygon_sort.c",
+   "name": "@0xc",
+   "value": "0xC",
+   "literal": true,
+   "lines": [
+    232,
+    234
+   ],
+   "es-117": {
+    "status": "unmoved",
+    "value": "0xC",
+    "evidence": "port: the 3 guest functions polygon_sort.c overrides are byte-identical, so is what they read"
+   },
+   "ptbr-117": {
+    "status": "unmoved",
+    "value": "0xC",
+    "evidence": "port: the 3 guest functions polygon_sort.c overrides are byte-identical, so is what they read"
+   }
+  },
+  {
+   "file": "src/host/polygon_sort.c",
+   "name": "@0x18",
+   "value": "0x18",
+   "literal": true,
+   "lines": [
+    114,
+    126,
+    161,
+    214
+   ],
+   "es-117": {
+    "status": "unmoved",
+    "value": "0x18",
+    "evidence": "port: the 3 guest functions polygon_sort.c overrides are byte-identical, so is what they read"
+   },
+   "ptbr-117": {
+    "status": "unmoved",
+    "value": "0x18",
+    "evidence": "port: the 3 guest functions polygon_sort.c overrides are byte-identical, so is what they read"
+   }
+  },
+  {
+   "file": "src/host/polygon_sort.c",
+   "name": "@0x20",
+   "value": "0x20",
+   "literal": true,
+   "lines": [
+    79,
+    159,
+    164
+   ],
+   "es-117": {
+    "status": "unmoved",
+    "value": "0x20",
+    "evidence": "port: the 3 guest functions polygon_sort.c overrides are byte-identical, so is what they read"
+   },
+   "ptbr-117": {
+    "status": "unmoved",
+    "value": "0x20",
+    "evidence": "port: the 3 guest functions polygon_sort.c overrides are byte-identical, so is what they read"
+   }
+  },
+  {
+   "file": "src/host/polygon_sort.c",
+   "name": "@0x60",
+   "value": "0x60",
+   "literal": true,
+   "lines": [
+    36,
+    305
+   ],
+   "es-117": {
+    "status": "unmoved",
+    "value": "0x60",
+    "evidence": "port: the 3 guest functions polygon_sort.c overrides are byte-identical, so is what they read"
+   },
+   "ptbr-117": {
+    "status": "unmoved",
+    "value": "0x60",
+    "evidence": "port: the 3 guest functions polygon_sort.c overrides are byte-identical, so is what they read"
+   }
+  },
+  {
    "file": "src/host/polygon_submit.c",
    "name": "@0x4",
    "value": "0x4",
    "literal": true,
    "lines": [
-    201,
-    208,
-    231,
-    272,
-    304
+    121,
+    254,
+    261,
+    283,
+    307,
+    324,
+    369,
+    416
    ],
    "es-117": {
     "status": "unmoved",
@@ -9810,9 +10727,10 @@
    "value": "0x8",
    "literal": true,
    "lines": [
-    254,
-    306,
-    363
+    283,
+    349,
+    418,
+    479
    ],
    "es-117": {
     "status": "unmoved",
@@ -9831,9 +10749,9 @@
    "value": "0xC",
    "literal": true,
    "lines": [
-    251,
-    303,
-    308
+    346,
+    415,
+    420
    ],
    "es-117": {
     "status": "unmoved",
@@ -9852,9 +10770,9 @@
    "value": "0x10",
    "literal": true,
    "lines": [
-    304,
-    307,
-    309
+    416,
+    419,
+    421
    ],
    "es-117": {
     "status": "unmoved",
@@ -9873,11 +10791,11 @@
    "value": "0x14",
    "literal": true,
    "lines": [
-    284,
-    305,
-    307,
-    308,
-    312
+    391,
+    417,
+    419,
+    420,
+    424
    ],
    "es-117": {
     "status": "unmoved",
@@ -9896,8 +10814,8 @@
    "value": "0x18",
    "literal": true,
    "lines": [
-    282,
-    310
+    389,
+    422
    ],
    "es-117": {
     "status": "unmoved",
@@ -9916,9 +10834,9 @@
    "value": "0x1C",
    "literal": true,
    "lines": [
-    310,
-    311,
-    315
+    422,
+    423,
+    427
    ],
    "es-117": {
     "status": "unmoved",
@@ -9937,8 +10855,8 @@
    "value": "0x20",
    "literal": true,
    "lines": [
-    311,
-    314
+    423,
+    426
    ],
    "es-117": {
     "status": "unmoved",
@@ -9957,8 +10875,8 @@
    "value": "0x2C",
    "literal": true,
    "lines": [
-    252,
-    281
+    347,
+    388
    ],
    "es-117": {
     "status": "unmoved",
@@ -9977,8 +10895,8 @@
    "value": "0x30",
    "literal": true,
    "lines": [
-    293,
-    294
+    400,
+    401
    ],
    "es-117": {
     "status": "unmoved",
@@ -9997,7 +10915,7 @@
    "value": "0x54",
    "literal": true,
    "lines": [
-    276
+    383
    ],
    "es-117": {
     "status": "unmoved",
@@ -10016,7 +10934,7 @@
    "value": "0x78",
    "literal": true,
    "lines": [
-    247
+    342
    ],
    "es-117": {
     "status": "unmoved",
@@ -10027,6 +10945,421 @@
     "status": "unmoved",
     "value": "0x78",
     "evidence": "port: port:polygon_submit.c: 1 functions, 0 without a counterpart; +0x78 used by 0 identical and 1 aligned functions, none moved"
+   }
+  },
+  {
+   "file": "src/host/render_bounds.c",
+   "name": "@0x4",
+   "value": "0x4",
+   "literal": true,
+   "lines": [
+    57,
+    62,
+    71,
+    92,
+    98,
+    118
+   ],
+   "es-117": {
+    "status": "unmoved",
+    "value": "0x4",
+    "evidence": "port: the 1 guest functions render_bounds.c overrides are byte-identical, so is what they read"
+   },
+   "ptbr-117": {
+    "status": "unmoved",
+    "value": "0x4",
+    "evidence": "port: the 1 guest functions render_bounds.c overrides are byte-identical, so is what they read"
+   }
+  },
+  {
+   "file": "src/host/render_bounds.c",
+   "name": "@0xc",
+   "value": "0xC",
+   "literal": true,
+   "lines": [
+    63,
+    71
+   ],
+   "es-117": {
+    "status": "unmoved",
+    "value": "0xC",
+    "evidence": "port: the 1 guest functions render_bounds.c overrides are byte-identical, so is what they read"
+   },
+   "ptbr-117": {
+    "status": "unmoved",
+    "value": "0xC",
+    "evidence": "port: the 1 guest functions render_bounds.c overrides are byte-identical, so is what they read"
+   }
+  },
+  {
+   "file": "src/host/render_bounds.c",
+   "name": "@0x10",
+   "value": "0x10",
+   "literal": true,
+   "lines": [
+    63,
+    71
+   ],
+   "es-117": {
+    "status": "unmoved",
+    "value": "0x10",
+    "evidence": "port: the 1 guest functions render_bounds.c overrides are byte-identical, so is what they read"
+   },
+   "ptbr-117": {
+    "status": "unmoved",
+    "value": "0x10",
+    "evidence": "port: the 1 guest functions render_bounds.c overrides are byte-identical, so is what they read"
+   }
+  },
+  {
+   "file": "src/host/render_bounds.c",
+   "name": "@0x4c",
+   "value": "0x4C",
+   "literal": true,
+   "lines": [
+    119
+   ],
+   "es-117": {
+    "status": "unmoved",
+    "value": "0x4C",
+    "evidence": "port: the 1 guest functions render_bounds.c overrides are byte-identical, so is what they read"
+   },
+   "ptbr-117": {
+    "status": "unmoved",
+    "value": "0x4C",
+    "evidence": "port: the 1 guest functions render_bounds.c overrides are byte-identical, so is what they read"
+   }
+  },
+  {
+   "file": "src/host/render_bounds.c",
+   "name": "@0x50",
+   "value": "0x50",
+   "literal": true,
+   "lines": [
+    119
+   ],
+   "es-117": {
+    "status": "unmoved",
+    "value": "0x50",
+    "evidence": "port: the 1 guest functions render_bounds.c overrides are byte-identical, so is what they read"
+   },
+   "ptbr-117": {
+    "status": "unmoved",
+    "value": "0x50",
+    "evidence": "port: the 1 guest functions render_bounds.c overrides are byte-identical, so is what they read"
+   }
+  },
+  {
+   "file": "src/host/render_bounds.c",
+   "name": "@0x54",
+   "value": "0x54",
+   "literal": true,
+   "lines": [
+    119
+   ],
+   "es-117": {
+    "status": "unmoved",
+    "value": "0x54",
+    "evidence": "port: the 1 guest functions render_bounds.c overrides are byte-identical, so is what they read"
+   },
+   "ptbr-117": {
+    "status": "unmoved",
+    "value": "0x54",
+    "evidence": "port: the 1 guest functions render_bounds.c overrides are byte-identical, so is what they read"
+   }
+  },
+  {
+   "file": "src/host/render_bounds.c",
+   "name": "@0x58",
+   "value": "0x58",
+   "literal": true,
+   "lines": [
+    119
+   ],
+   "es-117": {
+    "status": "unmoved",
+    "value": "0x58",
+    "evidence": "port: the 1 guest functions render_bounds.c overrides are byte-identical, so is what they read"
+   },
+   "ptbr-117": {
+    "status": "unmoved",
+    "value": "0x58",
+    "evidence": "port: the 1 guest functions render_bounds.c overrides are byte-identical, so is what they read"
+   }
+  },
+  {
+   "file": "src/host/render_bounds.c",
+   "name": "@0x5c",
+   "value": "0x5C",
+   "literal": true,
+   "lines": [
+    120
+   ],
+   "es-117": {
+    "status": "unmoved",
+    "value": "0x5C",
+    "evidence": "port: the 1 guest functions render_bounds.c overrides are byte-identical, so is what they read"
+   },
+   "ptbr-117": {
+    "status": "unmoved",
+    "value": "0x5C",
+    "evidence": "port: the 1 guest functions render_bounds.c overrides are byte-identical, so is what they read"
+   }
+  },
+  {
+   "file": "src/host/render_bounds.c",
+   "name": "@0x60",
+   "value": "0x60",
+   "literal": true,
+   "lines": [
+    120
+   ],
+   "es-117": {
+    "status": "unmoved",
+    "value": "0x60",
+    "evidence": "port: the 1 guest functions render_bounds.c overrides are byte-identical, so is what they read"
+   },
+   "ptbr-117": {
+    "status": "unmoved",
+    "value": "0x60",
+    "evidence": "port: the 1 guest functions render_bounds.c overrides are byte-identical, so is what they read"
+   }
+  },
+  {
+   "file": "src/host/render_bounds.c",
+   "name": "@0x64",
+   "value": "0x64",
+   "literal": true,
+   "lines": [
+    120
+   ],
+   "es-117": {
+    "status": "unmoved",
+    "value": "0x64",
+    "evidence": "port: the 1 guest functions render_bounds.c overrides are byte-identical, so is what they read"
+   },
+   "ptbr-117": {
+    "status": "unmoved",
+    "value": "0x64",
+    "evidence": "port: the 1 guest functions render_bounds.c overrides are byte-identical, so is what they read"
+   }
+  },
+  {
+   "file": "src/host/render_bounds.c",
+   "name": "@0x74",
+   "value": "0x74",
+   "literal": true,
+   "lines": [
+    86
+   ],
+   "es-117": {
+    "status": "unmoved",
+    "value": "0x74",
+    "evidence": "port: the 1 guest functions render_bounds.c overrides are byte-identical, so is what they read"
+   },
+   "ptbr-117": {
+    "status": "unmoved",
+    "value": "0x74",
+    "evidence": "port: the 1 guest functions render_bounds.c overrides are byte-identical, so is what they read"
+   }
+  },
+  {
+   "file": "src/host/span_kernels.c",
+   "name": "@0x4",
+   "value": "0x4",
+   "literal": true,
+   "lines": [
+    273,
+    290,
+    345,
+    356,
+    390
+   ],
+   "struct": "SpanKernelSites",
+   "es-117": {
+    "status": "unmoved",
+    "evidence": "SpanKernelSites: the 5 functions the host reads inside are byte-identical, so their registers and frame are"
+   },
+   "ptbr-117": {
+    "status": "unmoved",
+    "evidence": "SpanKernelSites: the 5 functions the host reads inside are byte-identical, so their registers and frame are"
+   }
+  },
+  {
+   "file": "src/host/span_kernels.c",
+   "name": "@0x8",
+   "value": "0x8",
+   "literal": true,
+   "lines": [
+    273,
+    290,
+    393
+   ],
+   "struct": "SpanKernelSites",
+   "es-117": {
+    "status": "unmoved",
+    "evidence": "SpanKernelSites: the 5 functions the host reads inside are byte-identical, so their registers and frame are"
+   },
+   "ptbr-117": {
+    "status": "unmoved",
+    "evidence": "SpanKernelSites: the 5 functions the host reads inside are byte-identical, so their registers and frame are"
+   }
+  },
+  {
+   "file": "src/host/span_kernels.c",
+   "name": "@0xc",
+   "value": "0xC",
+   "literal": true,
+   "lines": [
+    291,
+    345,
+    356,
+    392,
+    393
+   ],
+   "struct": "SpanKernelSites",
+   "es-117": {
+    "status": "unmoved",
+    "evidence": "SpanKernelSites: the 5 functions the host reads inside are byte-identical, so their registers and frame are"
+   },
+   "ptbr-117": {
+    "status": "unmoved",
+    "evidence": "SpanKernelSites: the 5 functions the host reads inside are byte-identical, so their registers and frame are"
+   }
+  },
+  {
+   "file": "src/host/span_kernels.c",
+   "name": "@0x10",
+   "value": "0x10",
+   "literal": true,
+   "lines": [
+    291,
+    345,
+    356,
+    390
+   ],
+   "struct": "SpanKernelSites",
+   "es-117": {
+    "status": "unmoved",
+    "evidence": "SpanKernelSites: the 5 functions the host reads inside are byte-identical, so their registers and frame are"
+   },
+   "ptbr-117": {
+    "status": "unmoved",
+    "evidence": "SpanKernelSites: the 5 functions the host reads inside are byte-identical, so their registers and frame are"
+   }
+  },
+  {
+   "file": "src/host/span_kernels.c",
+   "name": "@0x14",
+   "value": "0x14",
+   "literal": true,
+   "lines": [
+    346,
+    357,
+    390
+   ],
+   "struct": "SpanKernelSites",
+   "es-117": {
+    "status": "unmoved",
+    "evidence": "SpanKernelSites: the 5 functions the host reads inside are byte-identical, so their registers and frame are"
+   },
+   "ptbr-117": {
+    "status": "unmoved",
+    "evidence": "SpanKernelSites: the 5 functions the host reads inside are byte-identical, so their registers and frame are"
+   }
+  },
+  {
+   "file": "src/host/span_kernels.c",
+   "name": "@0x18",
+   "value": "0x18",
+   "literal": true,
+   "lines": [
+    346,
+    357,
+    391
+   ],
+   "struct": "SpanKernelSites",
+   "es-117": {
+    "status": "unmoved",
+    "evidence": "SpanKernelSites: the 5 functions the host reads inside are byte-identical, so their registers and frame are"
+   },
+   "ptbr-117": {
+    "status": "unmoved",
+    "evidence": "SpanKernelSites: the 5 functions the host reads inside are byte-identical, so their registers and frame are"
+   }
+  },
+  {
+   "file": "src/host/span_kernels.c",
+   "name": "@0x1c",
+   "value": "0x1C",
+   "literal": true,
+   "lines": [
+    346,
+    357,
+    391
+   ],
+   "struct": "SpanKernelSites",
+   "es-117": {
+    "status": "unmoved",
+    "evidence": "SpanKernelSites: the 5 functions the host reads inside are byte-identical, so their registers and frame are"
+   },
+   "ptbr-117": {
+    "status": "unmoved",
+    "evidence": "SpanKernelSites: the 5 functions the host reads inside are byte-identical, so their registers and frame are"
+   }
+  },
+  {
+   "file": "src/host/span_kernels.c",
+   "name": "@0x20",
+   "value": "0x20",
+   "literal": true,
+   "lines": [
+    358
+   ],
+   "struct": "SpanKernelSites",
+   "es-117": {
+    "status": "unmoved",
+    "evidence": "SpanKernelSites: the 5 functions the host reads inside are byte-identical, so their registers and frame are"
+   },
+   "ptbr-117": {
+    "status": "unmoved",
+    "evidence": "SpanKernelSites: the 5 functions the host reads inside are byte-identical, so their registers and frame are"
+   }
+  },
+  {
+   "file": "src/host/span_kernels.c",
+   "name": "@0x38",
+   "value": "0x38",
+   "literal": true,
+   "lines": [
+    280
+   ],
+   "struct": "SpanKernelSites",
+   "es-117": {
+    "status": "unmoved",
+    "evidence": "SpanKernelSites: the 5 functions the host reads inside are byte-identical, so their registers and frame are"
+   },
+   "ptbr-117": {
+    "status": "unmoved",
+    "evidence": "SpanKernelSites: the 5 functions the host reads inside are byte-identical, so their registers and frame are"
+   }
+  },
+  {
+   "file": "src/host/span_kernels.c",
+   "name": "@0x58",
+   "value": "0x58",
+   "literal": true,
+   "lines": [
+    280
+   ],
+   "struct": "SpanKernelSites",
+   "es-117": {
+    "status": "unmoved",
+    "evidence": "SpanKernelSites: the 5 functions the host reads inside are byte-identical, so their registers and frame are"
+   },
+   "ptbr-117": {
+    "status": "unmoved",
+    "evidence": "SpanKernelSites: the 5 functions the host reads inside are byte-identical, so their registers and frame are"
    }
   },
   {
@@ -10188,12 +11521,14 @@
    "value": "0x4",
    "literal": true,
    "lines": [
-    130,
-    130,
-    168,
-    258,
-    269,
-    287
+    111,
+    111,
+    154,
+    154,
+    192,
+    282,
+    293,
+    311
    ],
    "es-117": {
     "status": "unmoved",
@@ -10212,14 +11547,14 @@
    "value": "0x8",
    "literal": true,
    "lines": [
-    226,
-    230,
-    237,
-    238,
-    243,
-    249,
-    303,
-    311
+    250,
+    254,
+    261,
+    262,
+    267,
+    273,
+    327,
+    335
    ],
    "es-117": {
     "status": "unmoved",
@@ -10238,11 +11573,11 @@
    "value": "0xC",
    "literal": true,
    "lines": [
-    122,
-    127,
-    128,
-    145,
-    239
+    146,
+    151,
+    152,
+    169,
+    263
    ],
    "es-117": {
     "status": "unmoved",
@@ -10261,10 +11596,10 @@
    "value": "0x10",
    "literal": true,
    "lines": [
-    124,
-    131,
-    132,
-    146
+    148,
+    155,
+    156,
+    170
    ],
    "es-117": {
     "status": "unmoved",
@@ -10283,7 +11618,7 @@
    "value": "0x14",
    "literal": true,
    "lines": [
-    151
+    175
    ],
    "es-117": {
     "status": "unmoved",
@@ -10302,8 +11637,8 @@
    "value": "0x18",
    "literal": true,
    "lines": [
-    138,
-    152
+    162,
+    176
    ],
    "es-117": {
     "status": "unmoved",
@@ -10322,7 +11657,7 @@
    "value": "0x1C",
    "literal": true,
    "lines": [
-    153
+    177
    ],
    "es-117": {
     "status": "unmoved",
@@ -10341,10 +11676,10 @@
    "value": "0x20",
    "literal": true,
    "lines": [
-    226,
-    237,
-    238,
-    243
+    250,
+    261,
+    262,
+    267
    ],
    "es-117": {
     "status": "unmoved",
@@ -10363,7 +11698,7 @@
    "value": "0x2C",
    "literal": true,
    "lines": [
-    137
+    161
    ],
    "es-117": {
     "status": "unmoved",
@@ -10382,7 +11717,8 @@
    "value": "0x38",
    "literal": true,
    "lines": [
-    129
+    112,
+    153
    ],
    "es-117": {
     "status": "unmoved",
@@ -10401,7 +11737,8 @@
    "value": "0x3C",
    "literal": true,
    "lines": [
-    134
+    118,
+    158
    ],
    "es-117": {
     "status": "unmoved",
@@ -10420,8 +11757,9 @@
    "value": "0x44",
    "literal": true,
    "lines": [
-    133,
-    260
+    118,
+    157,
+    284
    ],
    "es-117": {
     "status": "unmoved",
@@ -10440,8 +11778,9 @@
    "value": "0x50",
    "literal": true,
    "lines": [
-    133,
-    244
+    118,
+    157,
+    268
    ],
    "es-117": {
     "status": "unmoved",
@@ -10460,9 +11799,9 @@
    "value": "0x58",
    "literal": true,
    "lines": [
-    273,
-    292,
-    301
+    297,
+    316,
+    325
    ],
    "es-117": {
     "status": "unmoved",
@@ -10481,9 +11820,9 @@
    "value": "0x7C",
    "literal": true,
    "lines": [
-    266,
-    275,
-    298
+    290,
+    299,
+    322
    ],
    "es-117": {
     "status": "unmoved",
@@ -10502,7 +11841,7 @@
    "value": "0x8C",
    "literal": true,
    "lines": [
-    225
+    249
    ],
    "es-117": {
     "status": "unmoved",
@@ -10521,8 +11860,8 @@
    "value": "0x90",
    "literal": true,
    "lines": [
-    250,
-    307
+    274,
+    331
    ],
    "es-117": {
     "status": "unmoved",
@@ -10541,9 +11880,9 @@
    "value": "0x98",
    "literal": true,
    "lines": [
-    119,
-    251,
-    304
+    143,
+    275,
+    328
    ],
    "es-117": {
     "status": "unmoved",

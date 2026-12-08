@@ -11,7 +11,10 @@
 #include "linux_d3d.h"
 #include "linux_display.h"
 #include "linux_frontend.h"
+#include "linux_guest_profile.h"
+#include "linux_host.h"
 #include "linux_log.h"
+#include "linux_memory.h"
 #include "linux_overlay.h"
 #include "linux_quick.h"
 #include "linux_settings.h"
@@ -76,7 +79,7 @@ static void log_guest_window(const char* request, int w, int h) {
     if (!s_open || s_guest_window_logs >= GUEST_WINDOW_LOGS) return;
     s_guest_window_logs++;
     lx_screen_window_client(&window_w, &window_h);
-    lx_log("window", "DEBUG_SAULO guest %s %dx%d: host window unchanged at %dx%d", request, w, h, window_w, window_h);
+    lx_log("window", "guest %s %dx%d: host window unchanged at %dx%d", request, w, h, window_w, window_h);
 }
 
 lx_display_mode_t lx_screen_mode(void) { return s_mode; }
@@ -202,18 +205,31 @@ static void sample_guest_split(void) {
     fm_time(FM_T_GUEST_IMPORTS, s.ms[LX_TIME_IMPORTS]);
     fm_time(FM_T_GUEST_RELEASED, s.ms[LX_TIME_RELEASED]);
     fm_time(FM_T_GUEST_MACHINE, s.ms[LX_TIME_MACHINE_WAIT]);
+    if (s.cpu_ms >= 0.0) fm_time(FM_T_GUEST_ON_CPU, s.cpu_ms);
     fm_count(FM_GUEST_IMPORTS, s.imports);
     fm_count(FM_GUEST_CLOCK_READS, s.clock_reads);
 }
 
 static void frame_presented(int width, int height, const char* kind) {
+    const lx_gpu_ops_t* gpu = lx_d3d_gpu();
+    double now;
+    int gameplay;
     tl_frame_end();
     refresh_title();
     /* GPU timestamps go through a ring read without waiting (d3d11_renderer.c, vk_renderer.c): the log always has them. */
     fm_set_detail(1);
-    if (!s_frames) fm_set_clock_cost(lx_spine_clock_cost_ns());
+    if (!s_frames) {
+        fm_set_clock_cost(lx_spine_clock_cost_ns());
+        fm_set_deep(host_perf_detail());
+        lx_spine_import_profile_enable(fm_deep());
+    }
     sample_guest_split();
-    fm_frame_presented(perf_section_ms(0, perf_section_begin()), gameplay_frame());
+    gameplay = gameplay_frame();
+    lx_spine_import_profile_frame(gameplay);
+    now = perf_section_ms(0, perf_section_begin());
+    fm_frame_presented(now, gameplay);
+    lx_profile_frame(gameplay);
+    lx_memory_frame(now, gpu ? gpu->memory : NULL);
     if (++s_frames == 1) lx_log("Linux presentation", "first frame %dx%d %s presented", width, height, kind);
     if (lx_quick_pending()) lx_quick_pump(lx_quick_guest_ops());
     if (s_hook) {

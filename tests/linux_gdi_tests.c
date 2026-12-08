@@ -488,9 +488,159 @@ static void test_text_layer(void) {
           red, outside);
     tl_frame_end();
     CHECK(!tl_current(&v), "the next frame starts with no text");
+    {
+        const unsigned first = v.version;
+        s_game_text = 1;
+        for (int i = 0; i < CW * CH; i++) bits[i] = GREY16;
+        G32(TextOutA, 5, c.dc, 20u, 20u, put_string(g_scratch + 0x1E200, "Hi"), 2u);
+        CHECK(tl_current(&v) && v.version == first, "the same line in the next frame keeps the layer's version: nothing is uploaded again");
+        tl_frame_end();
+        for (int i = 0; i < CW * CH; i++) bits[i] = GREY16;
+        G32(TextOutA, 5, c.dc, 20u, 20u, put_string(g_scratch + 0x1E200, "Ho"), 2u);
+        CHECK(tl_current(&v) && v.version != first, "another line is a new version");
+        s_game_text = 0;
+        tl_frame_end();
+    }
     lx_gdi_set_text_layer(NULL);
     free_canvas(c);
     G32(DeleteObject, 1, aliased);
+    G32(DeleteObject, 1, font);
+}
+
+/* A box around an earlier one: its row is claimed in two runs, either side of what the earlier box has already settled. */
+static void test_text_layer_split_runs(void) {
+    enum { SW = 256, SH = 8, INK = 0x1234, BACK = 0x07E0 };
+    static uint16_t surface[SW * SH];
+    static const int k_ink[] = { 83, 99, 100, 116, 117, 189 };
+    const tl_rect_t inner = { 100, 3, 117, 4 }, outer = { 83, 3, 190, 4 };
+    int wrong = 0;
+    tl_frame_end();
+    for (int i = 0; i < SW * SH; i++) surface[i] = BACK;
+    CHECK(tl_claim((uint8_t*)surface, SW * 2, SW, SH, &inner) && tl_claim((uint8_t*)surface, SW * 2, SW, SH, &outer),
+          "both boxes are claimed");
+    for (size_t i = 0; i < sizeof k_ink / sizeof k_ink[0]; i++) surface[3 * SW + k_ink[i]] = INK;
+    tl_settle((const uint8_t*)surface);
+    for (int x = 0; x < SW; x++) {
+        int ink = 0;
+        for (size_t i = 0; i < sizeof k_ink / sizeof k_ink[0]; i++) ink |= x == k_ink[i];
+        wrong += surface[3 * SW + x] != (ink ? INK : BACK);
+    }
+    CHECK(wrong == 0, "the picture is back across both runs, at their ends too (%d wrong)", wrong);
+    tl_frame_end();
+}
+
+/* A claimed box is restored pixel by pixel whatever its width, offset or ink: the marker runs are put back eight at a time and
+ * the rest one by one, and the layer keeps exactly the ink. */
+static void test_text_layer_settle_runs(void) {
+    enum { SW = 256, SH = 64, CASES = 400 };
+    static uint16_t surface[SW * SH], original[SW * SH];
+    static uint32_t out[SW * SH], table[65536];
+    unsigned seed = 12345u;
+    int wrong_restore = 0, wrong_ink = 0, wrong_layer = 0, claimed = 0;
+    for (uint32_t p = 0; p < 65536u; p++) table[p] = p;
+    for (int c = 0; c < CASES; c++) {
+        tl_rect_t box;
+        tl_view_t v;
+        uint8_t ink[SW * SH];
+        unsigned density;
+        tl_frame_end();
+        seed = seed * 1664525u + 1013904223u;
+        box.left = (long)((seed >> 8) % 100u);
+        box.right = box.left + 1 + (long)((seed >> 16) % 120u);
+        seed = seed * 1664525u + 1013904223u;
+        box.top = (long)((seed >> 8) % 30u);
+        box.bottom = box.top + 1 + (long)((seed >> 16) % 14u);
+        density = (seed >> 24) % 5u;
+        for (int i = 0; i < SW * SH; i++) {
+            surface[i] = (uint16_t)(i * 2654435761u >> 11);
+            if (surface[i] == TL_MARKER) surface[i] ^= 1u;
+        }
+        memcpy(original, surface, sizeof surface);
+        if (!tl_claim((uint8_t*)surface, SW * 2, SW, SH, &box)) continue;
+        claimed++;
+        memset(ink, 0, sizeof ink);
+        for (long y = box.top; y < box.bottom; y++)
+            for (long x = box.left; x < box.right; x++) {
+                seed = seed * 1664525u + 1013904223u;
+                if (density && (seed >> 16) % 8u < density) {
+                    uint16_t px = (uint16_t)(seed >> 3);
+                    if (px == TL_MARKER) px ^= 1u;
+                    if (px == original[y * SW + x]) px ^= 2u;
+                    if (px == TL_MARKER) px ^= 4u;
+                    surface[y * SW + x] = px;
+                    ink[y * SW + x] = 1;
+                }
+            }
+        tl_settle((const uint8_t*)surface);
+        for (int y = 0; y < SH; y++)
+            for (int x = 0; x < SW; x++) {
+                const int inside = x >= box.left && x < box.right && y >= box.top && y < box.bottom;
+                if (inside && ink[y * SW + x]) wrong_ink += surface[y * SW + x] == original[y * SW + x];
+                else wrong_restore += surface[y * SW + x] != original[y * SW + x];
+            }
+        if (density && tl_current(&v)) {
+            const size_t w = (size_t)(v.dirty.right - v.dirty.left);
+            tl_expand(&v.dirty, table, out, w);
+            for (long y = v.dirty.top; y < v.dirty.bottom; y++)
+                for (long x = v.dirty.left; x < v.dirty.right; x++) {
+                    const uint32_t px = out[(size_t)(y - v.dirty.top) * w + (size_t)(x - v.dirty.left)];
+                    const int has = (px >> 24) != 0;
+                    if (has != (ink[y * SW + x] != 0)) wrong_layer++;
+                }
+        }
+    }
+    tl_frame_end();
+    CHECK(claimed > CASES / 2, "the settle cases claim their boxes (%d of %d)", claimed, CASES);
+    CHECK(wrong_restore == 0, "every pixel that is not ink is back as it was (%d wrong)", wrong_restore);
+    CHECK(wrong_ink == 0, "every ink pixel keeps what the draw wrote (%d wrong)", wrong_ink);
+    CHECK(wrong_layer == 0, "the layer holds exactly the ink (%d wrong)", wrong_layer);
+}
+
+static struct {
+    const uint8_t* bits;
+    int32_t box[4];
+    int calls, anywhere;
+} s_sink;
+
+static void record_draw(const uint8_t* bits, const int32_t* box) {
+    s_sink.bits = bits;
+    s_sink.calls++;
+    if (box) memcpy(s_sink.box, box, sizeof s_sink.box);
+    else s_sink.anywhere++;
+}
+
+/* A render target under the text overlay captures only what each GDI write announces: every pixel it changes is inside. */
+static void test_draw_sink(void) {
+    const uint32_t font = G32(CreateFontA, 14, 0xFFFFFFE0u, 0u, 0u, 0u, 700u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, put_string(g_scratch + 0x1E000, "Arial"));
+    canvas_t c = make_canvas(g_scratch + 0x18000);
+    const uint8_t* top = (const uint8_t*)gm_ptr_checked(c.bits, CW * CH * 2, 1);
+    uint32_t rect = g_scratch + 0x1F000;
+    const int32_t fill[4] = { 30, 40, 50, 45 };
+    ink_t k;
+    memset(&s_sink, 0, sizeof s_sink);
+    lx_gdi_set_draw_sink(record_draw);
+    G32(SelectObject, 2, c.dc, font);
+    G32(SetBkMode, 2, c.dc, 1u);
+    G32(SetTextColor, 2, c.dc, 0x0000FFu);
+    G32(OffsetWindowOrgEx, 4, c.dc, 5u, 3u, 0u);
+    CHECK(G32(TextOutA, 5, c.dc, 20u, 20u, put_string(g_scratch + 0x1E200, "Wg|"), 3u) == 1, "TextOutA with a sink");
+    k = ink_in(c, 0, 0, CW, CH);
+    CHECK(s_sink.calls == 1 && !s_sink.anywhere && s_sink.bits == top && k.ink > 10 && k.x0 >= s_sink.box[0] &&
+              k.x1 < s_sink.box[2] && k.y0 >= s_sink.box[1] && k.y1 < s_sink.box[3],
+          "TextOutA announces the surface box it draws in before drawing (ink %d,%d..%d,%d inside %d,%d..%d,%d)", k.x0, k.y0,
+          k.x1, k.y1, s_sink.box[0], s_sink.box[1], s_sink.box[2], s_sink.box[3]);
+    G32(OffsetWindowOrgEx, 4, c.dc, (uint32_t)-5, (uint32_t)-3, 0u);
+    gp_copy_out(rect, fill, sizeof fill);
+    U32(FillRect, 3, c.dc, rect, G32(GetStockObject, 1, 4u));
+    CHECK(s_sink.calls == 2 && !s_sink.anywhere && !memcmp(s_sink.box, fill, sizeof fill), "FillRect announces its rectangle");
+    G32(MoveToEx, 4, c.dc, 0u, 0u, 0u);
+    G32(LineTo, 3, c.dc, 10u, 10u);
+    CHECK(s_sink.calls == 3 && s_sink.anywhere == 1, "a line may draw anywhere on the surface");
+    G32(SetTextAlign, 2, c.dc, 6u);
+    G32(TextOutA, 5, c.dc, 200u, 100u, put_string(g_scratch + 0x1E200, "centred"), 7u);
+    CHECK(s_sink.calls == 4 && s_sink.anywhere == 2, "centred text has no box of its own");
+    lx_gdi_set_draw_sink(NULL);
+    free_canvas(c);
     G32(DeleteObject, 1, font);
 }
 
@@ -527,6 +677,48 @@ static void test_screen_dc_measures_the_text_font(void) {
     G32(DeleteObject, 1, font);
 }
 
+typedef struct {
+    unsigned n;
+    uint32_t sum;
+} coverage_t;
+
+static void sum_coverage(void* ctx, int x, int y, int c) {
+    coverage_t* k = (coverage_t*)ctx;
+    k->n++;
+    k->sum += (uint32_t)(x * 31 + y * 17 + 1) * (uint32_t)c;
+}
+
+/* A glyph is rasterised once per size: the cached coverage is the first draw's, pixel for pixel, and a full table
+ * starts over. */
+static void test_glyph_cache(void) {
+    const float scale = lx_text_scale(-24);
+    lx_text_cache_stats_t st;
+    coverage_t a = { 0, 0 }, b = { 0, 0 }, small = { 0, 0 }, again = { 0, 0 };
+    int adv1, adv2;
+    lx_text_cache_reset();
+    lx_text_unicode_glyph(scale, 'W', 10, 30, sum_coverage, &a);
+    lx_text_cache_stats(&st);
+    CHECK(a.n > 20 && st.misses == 1 && st.hits == 0 && st.bytes > 0, "a first draw rasterises (%u pixels, %llu bytes)", a.n,
+          (unsigned long long)st.bytes);
+    lx_text_unicode_glyph(scale, 'W', 10, 30, sum_coverage, &b);
+    lx_text_cache_stats(&st);
+    CHECK(b.n == a.n && b.sum == a.sum && st.hits == 1 && st.misses == 1, "a second is the cached coverage, pixel for pixel");
+    adv1 = lx_text_unicode_advance(scale, 'W');
+    adv2 = lx_text_unicode_advance(scale, 'W');
+    lx_text_cache_stats(&st);
+    CHECK(adv1 > 0 && adv1 == adv2 && st.hits == 2 && st.misses == 2, "an advance is measured once (%d)", adv1);
+    lx_text_unicode_glyph(lx_text_scale(-12), 'W', 10, 30, sum_coverage, &small);
+    lx_text_cache_stats(&st);
+    CHECK(small.n > 0 && small.n < a.n && st.misses == 3, "another size is another glyph");
+    for (int px = 8; px < 308; px++)
+        for (int cp = 'A'; cp <= 'Z'; cp++) lx_text_unicode_advance(lx_text_scale(-px), cp);
+    lx_text_cache_stats(&st);
+    CHECK(st.flushes >= 1, "a full table starts over (%llu times)", (unsigned long long)st.flushes);
+    lx_text_unicode_glyph(scale, 'W', 10, 30, sum_coverage, &again);
+    CHECK(again.n == a.n && again.sum == a.sum, "and draws the same pixels after it");
+    lx_text_cache_reset();
+}
+
 int main(void) {
     if (!harness_start()) return 2;
     make_window();
@@ -539,7 +731,11 @@ int main(void) {
     test_screen_dc_measures_the_text_font();
     test_loc_text();
     test_text_layer();
+    test_text_layer_settle_runs();
+    test_text_layer_split_runs();
+    test_draw_sink();
     test_lines();
+    test_glyph_cache();
     harness_stop();
     printf("linux_gdi_tests: %d checks, %d failures\n", g_checks, g_failures);
     return g_failures ? 1 : 0;

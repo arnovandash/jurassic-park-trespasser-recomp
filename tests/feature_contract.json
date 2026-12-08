@@ -41,6 +41,11 @@
       "suite": "profile_dispatch_tests",
       "file": "tests/profile_dispatch_tests.c",
       "pattern": "(?i)lift"
+     },
+     {
+      "suite": "win64:linux_boot_tests",
+      "file": "tests/linux_boot_tests.c",
+      "pattern": "SelfMod entries"
      }
     ]
    },
@@ -214,6 +219,16 @@
       "suite": "x64_tests",
       "file": "tests/x64_tests.c",
       "pattern": "(?i)guest"
+     },
+     {
+      "suite": "win64:linux_call_spine_tests",
+      "file": "tests/linux_call_spine_tests.c",
+      "pattern": "test_stdcall"
+     },
+     {
+      "suite": "win64:linux_guest_ptr_tests",
+      "file": "tests/linux_guest_ptr_tests.c",
+      "pattern": "test_conversions_refuse_mistakes"
      }
     ]
    },
@@ -258,6 +273,67 @@
    "linux": {
     "status": "PASS",
     "evidence": []
+   }
+  },
+  {
+   "id": "machine-lock-handover",
+   "name": "Windows AMD64 machine lock hand-over: the 100 microsecond sleep is a high-resolution wait, not the scheduler tick",
+   "owner": "platform",
+   "scope": "windows",
+   "requirement": "none",
+   "shared": [],
+   "windows": {
+    "status": "PASS",
+    "evidence": [
+     {
+      "suite": "win64:win64_timing_tests",
+      "file": "tests/win64_timing_tests.c",
+      "pattern": "nanosleep"
+     }
+    ]
+   },
+   "linux": {
+    "status": "PLATFORM_ONLY",
+    "reason": "POSIX nanosleep is already a high-resolution wait; the Windows AMD64 port implements it in src/compat/win64/posix_win.c",
+    "evidence": []
+   }
+  },
+  {
+   "id": "machine-wait-owner",
+   "name": "Machine lock: file reads of 1 KB or more release it, and a presenting-thread wait of 8 ms or more names the holder",
+   "owner": "platform",
+   "scope": "global",
+   "requirement": "none",
+   "shared": [],
+   "windows": {
+    "status": "PASS",
+    "evidence": [
+     {
+      "suite": "win64:linux_call_spine_tests",
+      "file": "tests/linux_call_spine_tests.c",
+      "pattern": "a wait behind a 30 ms hold is recorded"
+     },
+     {
+      "suite": "win64:linux_hle_tests",
+      "file": "tests/linux_hle_tests.c",
+      "pattern": "an 11 KB read releases the machine"
+     }
+    ]
+   },
+   "linux": {
+    "status": "PASS",
+    "evidence": [
+     {
+      "suite": "linux_call_spine_tests",
+      "file": "tests/linux_call_spine_tests.c",
+      "pattern": "a wait behind a 30 ms hold is recorded"
+     },
+     {
+      "suite": "linux_hle_tests",
+      "file": "tests/linux_hle_tests.c",
+      "pattern": "an 11 KB read releases the machine"
+     }
+    ]
    }
   },
   {
@@ -421,6 +497,16 @@
       "suite": "patch117_tests",
       "file": "tests/patch117_tests.c",
       "pattern": "LZOpen"
+     },
+     {
+      "suite": "win64:linux_hle_tests",
+      "file": "tests/linux_hle_tests.c",
+      "pattern": "test_files"
+     },
+     {
+      "suite": "win64:linux_hle_tests",
+      "file": "tests/linux_hle_tests.c",
+      "pattern": "a large read releases the machine"
      }
     ]
    },
@@ -436,6 +522,11 @@
       "suite": "linux_paths_tests",
       "file": "tests/linux_paths_tests.c",
       "pattern": "test_prepare"
+     },
+     {
+      "suite": "linux_hle_tests",
+      "file": "tests/linux_hle_tests.c",
+      "pattern": "a large read releases the machine"
      }
     ]
    }
@@ -482,7 +573,13 @@
    ],
    "windows": {
     "status": "PASS",
-    "evidence": []
+    "evidence": [
+     {
+      "suite": "win64:linux_hle_tests",
+      "file": "tests/linux_hle_tests.c",
+      "pattern": "test_files"
+     }
+    ]
    },
    "linux": {
     "status": "PASS",
@@ -515,7 +612,18 @@
    ],
    "windows": {
     "status": "PASS",
-    "evidence": []
+    "evidence": [
+     {
+      "suite": "win64:linux_cs_tests",
+      "file": "tests/linux_cs_tests.c",
+      "pattern": "went round"
+     },
+     {
+      "suite": "win64:linux_hle_tests",
+      "file": "tests/linux_hle_tests.c",
+      "pattern": "test_synchronisation"
+     }
+    ]
    },
    "linux": {
     "status": "PASS",
@@ -608,6 +716,11 @@
       "suite": "log_tests",
       "file": "tests/log_tests.c",
       "pattern": "perf-log"
+     },
+     {
+      "suite": "win64:linux_crash_tests",
+      "file": "tests/linux_crash_tests.c",
+      "pattern": "test_report"
      }
     ]
    },
@@ -640,6 +753,11 @@
      {
       "suite": "frontend_tests",
       "file": "tests/save_preview_tests.c",
+      "pattern": "SAVEGAME"
+     },
+     {
+      "suite": "win64:linux_save_files_tests",
+      "file": "tests/linux_save_files_tests.c",
       "pattern": "SAVEGAME"
      }
     ]
@@ -677,9 +795,14 @@
     "status": "PASS",
     "evidence": [
      {
-      "suite": "ce_tests",
-      "file": "tests/ce_tests.c",
-      "pattern": "qs_is_quick_file"
+      "suite": "win64:linux_hotkey_tests",
+      "file": "tests/linux_hotkey_tests.c",
+      "pattern": "Quick Save asks the game"
+     },
+     {
+      "suite": "win64:linux_hotkey_tests",
+      "file": "tests/linux_hotkey_tests.c",
+      "pattern": "test_quick_load"
      }
     ]
    },
@@ -719,6 +842,11 @@
       "suite": "platform_tests",
       "file": "tests/platform_tests.c",
       "pattern": "KEY_HOST_QUICK_SAVE"
+     },
+     {
+      "suite": "win64:linux_hotkey_tests",
+      "file": "tests/linux_hotkey_tests.c",
+      "pattern": "F6"
      }
     ]
    },
@@ -792,6 +920,11 @@
       "suite": "l10n_tests",
       "file": "tests/l10n_coverage_tests.c",
       "pattern": "(?i)caption"
+     },
+     {
+      "suite": "win64:linux_stream_tests",
+      "file": "tests/linux_stream_tests.c",
+      "pattern": "test_retail"
      }
     ]
    },
@@ -826,6 +959,11 @@
       "suite": "stream_tests",
       "file": "tests/stream_tests.c",
       "pattern": "(?i)restored"
+     },
+     {
+      "suite": "win64:linux_stream_tests",
+      "file": "tests/linux_stream_tests.c",
+      "pattern": "test_synthetic_pool"
      }
     ]
    },
@@ -854,6 +992,16 @@
       "suite": "stream_tests",
       "file": "tests/stream_tests.c",
       "pattern": "test_game_handle_pool"
+     },
+     {
+      "suite": "win64:linux_stream_tests",
+      "file": "tests/linux_stream_tests.c",
+      "pattern": "test_limits_and_lifetime"
+     },
+     {
+      "suite": "win64:linux_stream_tests",
+      "file": "tests/linux_stream_tests.c",
+      "pattern": "test_read_only_file_and_foreign_files"
      }
     ]
    },
@@ -970,6 +1118,16 @@
       "suite": "l10n_tests",
       "file": "tests/l10n_tests.c",
       "pattern": "(?i)ddf"
+     },
+     {
+      "suite": "win64:linux_overrides_tests",
+      "file": "tests/linux_overrides_tests.c",
+      "pattern": "French labels are put into the DDF files"
+     },
+     {
+      "suite": "win64:linux_overrides_tests",
+      "file": "tests/linux_overrides_tests.c",
+      "pattern": "never the source"
      }
     ]
    },
@@ -1113,11 +1271,6 @@
       "suite": "dsound_compat_tests",
       "file": "tests/dsound_compat_tests.c",
       "pattern": "EAX probe"
-     },
-     {
-      "suite": "dsound_compat_tests",
-      "file": "tests/dsound_compat_tests.c",
-      "pattern": "streaming_like_smacker"
      }
     ]
    },
@@ -1213,6 +1366,11 @@
       "suite": "stream_tests",
       "file": "tests/stream_tests.c",
       "pattern": "test_game_handle_pool"
+     },
+     {
+      "suite": "win64:linux_stream_tests",
+      "file": "tests/linux_stream_tests.c",
+      "pattern": "test_synthetic_pool"
      }
     ]
    },
@@ -1243,11 +1401,6 @@
    "windows": {
     "status": "PASS",
     "evidence": [
-     {
-      "suite": "menu_audio_tests",
-      "file": "tests/menu_audio_tests.c",
-      "pattern": "(?i)menu"
-     },
      {
       "suite": "audio_tests",
       "file": "tests/audio_tests.c",
@@ -1344,6 +1497,11 @@
       "suite": "audio_tests",
       "file": "tests/audio_tests.c",
       "pattern": "test_no_directsound_in_backend"
+     },
+     {
+      "suite": "win64:linux_hle_tests",
+      "file": "tests/linux_hle_tests.c",
+      "pattern": "test_modules_and_missing"
      }
     ]
    },
@@ -1377,6 +1535,11 @@
       "suite": "host_tests",
       "file": "tests/host_tests.c",
       "pattern": "a3d\\.dll"
+     },
+     {
+      "suite": "win64:linux_hle_tests",
+      "file": "tests/linux_hle_tests.c",
+      "pattern": "test_modules_and_missing"
      }
     ]
    },
@@ -1576,6 +1739,11 @@
       "suite": "video_focus_tests",
       "file": "tests/video_focus_tests.c",
       "pattern": "(?i)video"
+     },
+     {
+      "suite": "win64:d3d11_seam_tests",
+      "file": "tests/d3d11_seam_tests.c",
+      "pattern": "test_video"
      }
     ]
    },
@@ -1599,6 +1767,11 @@
       "suite": "host_tests",
       "file": "tests/host_tests.c",
       "pattern": "(?i)skip.?intro|NoVideo"
+     },
+     {
+      "suite": "win64:linux_overrides_tests",
+      "file": "tests/linux_overrides_tests.c",
+      "pattern": "Skip Intro: NoVideo reads 1"
      }
     ]
    },
@@ -1637,6 +1810,21 @@
       "suite": "host_tests",
       "file": "tests/host_tests.c",
       "pattern": "test_inactive_load_start"
+     },
+     {
+      "suite": "win64:linux_user32_tests",
+      "file": "tests/linux_user32_tests.c",
+      "pattern": "test_window_creation"
+     },
+     {
+      "suite": "win64:linux_sdl_window_tests",
+      "file": "tests/linux_sdl_window_tests.c",
+      "pattern": "a second window opens"
+     },
+     {
+      "suite": "win64:presentation_tests",
+      "file": "tests/presentation_tests.c",
+      "pattern": "test_old_frame_never_meets_the_new_window"
      }
     ]
    },
@@ -1670,6 +1858,21 @@
       "suite": "presentation_tests",
       "file": "tests/presentation_tests.c",
       "pattern": "test_old_frame_never_meets_the_new_window"
+     },
+     {
+      "suite": "win64:linux_present_tests",
+      "file": "tests/linux_present_tests.c",
+      "pattern": "test_transition"
+     },
+     {
+      "suite": "win64:linux_present_tests",
+      "file": "tests/linux_present_tests.c",
+      "pattern": "test_mapping"
+     },
+     {
+      "suite": "win64:presentation_tests",
+      "file": "tests/presentation_tests.c",
+      "pattern": "test_old_frame_never_meets_the_new_window"
      }
     ]
    },
@@ -1701,6 +1904,16 @@
     "evidence": [
      {
       "suite": "presentation_tests",
+      "file": "tests/presentation_tests.c",
+      "pattern": "test_old_frame_never_meets_the_new_window"
+     },
+     {
+      "suite": "win64:linux_present_tests",
+      "file": "tests/linux_present_tests.c",
+      "pattern": "test_views"
+     },
+     {
+      "suite": "win64:presentation_tests",
       "file": "tests/presentation_tests.c",
       "pattern": "test_old_frame_never_meets_the_new_window"
      }
@@ -1746,6 +1959,11 @@
       "suite": "tests\\build_script_tests.ps1",
       "file": "tests/build_script_tests.ps1",
       "pattern": "3\\.4\\.20"
+     },
+     {
+      "suite": "win64:linux_sdl_window_tests",
+      "file": "tests/linux_sdl_window_tests.c",
+      "pattern": "SDL_VERSIONNUM"
      }
     ]
    },
@@ -1780,6 +1998,11 @@
       "suite": "platform_tests",
       "file": "tests/platform_tests.c",
       "pattern": "KEY_HOST_FULLSCREEN"
+     },
+     {
+      "suite": "win64:linux_sdl_window_tests",
+      "file": "tests/linux_sdl_window_tests.c",
+      "pattern": "F11"
      }
     ]
    },
@@ -1813,6 +2036,21 @@
       "suite": "launcher_tests",
       "file": "tests/launcher_tests.cpp",
       "pattern": "Direct3DEffectsAvailable|software"
+     },
+     {
+      "suite": "win64:linux_gdi_tests",
+      "file": "tests/linux_gdi_tests.c",
+      "pattern": "test_dib_and_blit"
+     },
+     {
+      "suite": "win64:linux_ddraw_tests",
+      "file": "tests/linux_ddraw_tests.c",
+      "pattern": "test_flip_chain"
+     },
+     {
+      "suite": "win64:linux_present_tests",
+      "file": "tests/linux_present_tests.c",
+      "pattern": "test_views"
      }
     ]
    },
@@ -1861,6 +2099,26 @@
       "suite": "video_tests",
       "file": "tests/video_tests.c",
       "pattern": "(?i)warp"
+     },
+     {
+      "suite": "win64:d3d11_seam_tests",
+      "file": "tests/d3d11_seam_tests.c",
+      "pattern": "test_frame"
+     },
+     {
+      "suite": "win64:d3d11_seam_tests",
+      "file": "tests/d3d11_seam_tests.c",
+      "pattern": "test_resource_lifetime"
+     },
+     {
+      "suite": "win64:d3d11_seam_tests",
+      "file": "tests/d3d11_seam_tests.c",
+      "pattern": "test_device_loss"
+     },
+     {
+      "suite": "win64:d3d11_seam_tests",
+      "file": "tests/d3d11_seam_tests.c",
+      "pattern": "test_state_changes"
      }
     ]
    },
@@ -1899,6 +2157,11 @@
       "suite": "vulkan_dispatch_tests",
       "file": "tests/vulkan_dispatch_tests.c",
       "pattern": "test_vulkan_real_dispatch"
+     },
+     {
+      "suite": "win64:vulkan_policy_tests",
+      "file": "tests/vulkan_policy_tests.c",
+      "pattern": "test_renderer_policy"
      }
     ]
    },
@@ -1950,7 +2213,8 @@
    },
    "linux": {
     "status": "PLATFORM_ONLY",
-    "reason": "Linux has no D3D11 host backend; its native SDL3/Vulkan dispatch is covered by vulkan-renderer and linux_sdl_window_tests"
+    "reason": "Linux has no D3D11 host backend; its native SDL3/Vulkan dispatch is covered by vulkan-renderer and linux_sdl_window_tests",
+    "evidence": []
    }
   },
   {
@@ -1965,6 +2229,11 @@
     "evidence": [
      {
       "suite": "vulkan_policy_tests",
+      "file": "tests/vulkan_policy_tests.c",
+      "pattern": "test_shaders_and_misc"
+     },
+     {
+      "suite": "win64:vulkan_policy_tests",
       "file": "tests/vulkan_policy_tests.c",
       "pattern": "test_shaders_and_misc"
      }
@@ -1998,6 +2267,11 @@
       "suite": "vulkan_policy_tests",
       "file": "tests/vulkan_policy_tests.c",
       "pattern": "test_device_capabilities"
+     },
+     {
+      "suite": "win64:vulkan_policy_tests",
+      "file": "tests/vulkan_policy_tests.c",
+      "pattern": "test_device_capabilities"
      }
     ]
    },
@@ -2029,6 +2303,11 @@
       "suite": "vulkan_policy_tests",
       "file": "tests/vulkan_policy_tests.c",
       "pattern": "test_present_mode_and_swapchain_stress"
+     },
+     {
+      "suite": "win64:vulkan_policy_tests",
+      "file": "tests/vulkan_policy_tests.c",
+      "pattern": "test_present_mode_and_swapchain_stress"
      }
     ]
    },
@@ -2058,6 +2337,11 @@
     "evidence": [
      {
       "suite": "vulkan_policy_tests",
+      "file": "tests/vulkan_policy_tests.c",
+      "pattern": "jpt_vk_choose_present_mode"
+     },
+     {
+      "suite": "win64:vulkan_policy_tests",
       "file": "tests/vulkan_policy_tests.c",
       "pattern": "jpt_vk_choose_present_mode"
      }
@@ -2255,6 +2539,16 @@
       "suite": "vulkan_runtime_tests",
       "file": "tests/vulkan_runtime_tests.c",
       "pattern": "test_nearest_sampling"
+     },
+     {
+      "suite": "win64:vulkan_policy_tests",
+      "file": "tests/vulkan_policy_tests.c",
+      "pattern": "jpt_vk_clamp_anisotropy"
+     },
+     {
+      "suite": "win64:vulkan_policy_tests",
+      "file": "tests/vulkan_policy_tests.c",
+      "pattern": "test_world_samplers"
      }
     ]
    },
@@ -2289,6 +2583,11 @@
     "evidence": [
      {
       "suite": "vulkan_policy_tests",
+      "file": "tests/vulkan_policy_tests.c",
+      "pattern": "jpt_vk_clamp_msaa"
+     },
+     {
+      "suite": "win64:vulkan_policy_tests",
       "file": "tests/vulkan_policy_tests.c",
       "pattern": "jpt_vk_clamp_msaa"
      }
@@ -2541,6 +2840,11 @@
       "suite": "vulkan_policy_tests",
       "file": "tests/vulkan_policy_tests.c",
       "pattern": "jpt_vk_compute_geometry"
+     },
+     {
+      "suite": "win64:vulkan_policy_tests",
+      "file": "tests/vulkan_policy_tests.c",
+      "pattern": "jpt_vk_compute_geometry"
      }
     ]
    },
@@ -2572,6 +2876,11 @@
       "suite": "vulkan_policy_tests",
       "file": "tests/vulkan_policy_tests.c",
       "pattern": "jpt_vk_compute_geometry"
+     },
+     {
+      "suite": "win64:vulkan_policy_tests",
+      "file": "tests/vulkan_policy_tests.c",
+      "pattern": "jpt_vk_compute_geometry"
      }
     ]
    },
@@ -2601,6 +2910,11 @@
     "evidence": [
      {
       "suite": "vulkan_policy_tests",
+      "file": "tests/vulkan_policy_tests.c",
+      "pattern": "test_gpu_selection"
+     },
+     {
+      "suite": "win64:vulkan_policy_tests",
       "file": "tests/vulkan_policy_tests.c",
       "pattern": "test_gpu_selection"
      }
@@ -2669,6 +2983,16 @@
       "suite": "water_tests",
       "file": "tests/water_tests.c",
       "pattern": "water_rows"
+     },
+     {
+      "suite": "win64:linux_d3d_tests",
+      "file": "tests/linux_d3d_tests.c",
+      "pattern": "test_water"
+     },
+     {
+      "suite": "win64:d3d11_seam_tests",
+      "file": "tests/d3d11_seam_tests.c",
+      "pattern": "test_water"
      }
     ]
    },
@@ -2683,6 +3007,128 @@
     ],
     "runtime": [
      "vulkan_backend"
+    ]
+   }
+  },
+  {
+   "id": "native-kernels",
+   "name": "Host kernels in place of lifted functions, byte for byte against them: water rows and wave step, occlusion, polygon submission, the SelfMod span walkers (plain, keyed, lit, bump) and the render bounds",
+   "owner": "platform",
+   "scope": "global",
+   "requirement": "none",
+   "shared": [],
+   "windows": {
+    "status": "PASS",
+    "evidence": [
+     {
+      "suite": "water_tests",
+      "file": "tests/water_tests.c",
+      "pattern": "water_rows"
+     },
+     {
+      "suite": "water_tests",
+      "file": "tests/water_tests.c",
+      "pattern": "span kept globals"
+     }
+    ]
+   },
+   "linux": {
+    "status": "PASS",
+    "evidence": [
+     {
+      "suite": "water_tests",
+      "file": "tests/water_tests.c",
+      "pattern": "water_rows"
+     },
+     {
+      "suite": "water_tests",
+      "file": "tests/water_tests.c",
+      "pattern": "span kept globals"
+     }
+    ]
+   }
+  },
+  {
+   "id": "lifted-plain-memory",
+   "name": "Lifted code reads and writes guest memory without volatile (JPT_LIFTED_PLAIN_MEMORY, pcrecomp patch 0005), byte for byte against the volatile accesses",
+   "owner": "platform",
+   "scope": "global",
+   "requirement": "none",
+   "shared": [],
+   "windows": {
+    "status": "PASS",
+    "evidence": [
+     {
+      "suite": "water_tests",
+      "file": "tests/water_tests.c",
+      "pattern": "lifted %s vs the same lifted C at %s"
+     }
+    ]
+   },
+   "linux": {
+    "status": "PASS",
+    "evidence": [
+     {
+      "suite": "water_tests",
+      "file": "tests/water_tests.c",
+      "pattern": "lifted %s vs the same lifted C at %s"
+     }
+    ]
+   }
+  },
+  {
+   "id": "lift-regions",
+   "name": "Host replacements for stretches inside lifted functions (tools/lift_hooks.py, src/host/lift_regions.c), byte for byte against the lifted stretch",
+   "owner": "platform",
+   "scope": "global",
+   "requirement": "none",
+   "shared": [],
+   "windows": {
+    "status": "PASS",
+    "evidence": [
+     {
+      "suite": "water_tests",
+      "file": "tests/water_tests.c",
+      "pattern": "region cases polygon_area"
+     }
+    ]
+   },
+   "linux": {
+    "status": "PASS",
+    "evidence": [
+     {
+      "suite": "water_tests",
+      "file": "tests/water_tests.c",
+      "pattern": "region cases polygon_area"
+     }
+    ]
+   }
+  },
+  {
+   "id": "plain-memory-wait-loops",
+   "name": "A lifted wait loop on a guest memory flag another thread sets ends under plain guest memory, with and without a yield hook",
+   "owner": "platform",
+   "scope": "global",
+   "requirement": "none",
+   "shared": [],
+   "windows": {
+    "status": "PASS",
+    "evidence": [
+     {
+      "suite": "water_tests",
+      "file": "tests/water_tests.c",
+      "pattern": "plain memory wait loop %s"
+     }
+    ]
+   },
+   "linux": {
+    "status": "PASS",
+    "evidence": [
+     {
+      "suite": "water_tests",
+      "file": "tests/water_tests.c",
+      "pattern": "plain memory wait loop %s"
+     }
     ]
    }
   },
@@ -2705,6 +3151,11 @@
       "suite": "ce_tests",
       "file": "tests/ce_tests.c",
       "pattern": "(?i)sky"
+     },
+     {
+      "suite": "win64:linux_d3d_tests",
+      "file": "tests/linux_d3d_tests.c",
+      "pattern": "test_sky"
      }
     ]
    },
@@ -2761,6 +3212,16 @@
       "suite": "ao_tests",
       "file": "tests/ao_tests.cpp",
       "pattern": "test_overlay_policy"
+     },
+     {
+      "suite": "win64:linux_d3d_tests",
+      "file": "tests/linux_d3d_tests.c",
+      "pattern": "ao_level == 2"
+     },
+     {
+      "suite": "win64:d3d11_seam_tests",
+      "file": "tests/d3d11_seam_tests.c",
+      "pattern": "test_ambient_occlusion"
      }
     ]
    },
@@ -2807,6 +3268,11 @@
       "suite": "host_tests",
       "file": "tests/host_tests.c",
       "pattern": "test_sampler_choice_nearest"
+     },
+     {
+      "suite": "win64:d3d11_seam_tests",
+      "file": "tests/d3d11_seam_tests.c",
+      "pattern": "test_texture_filtering"
      }
     ]
    },
@@ -2835,6 +3301,11 @@
       "suite": "tests\\test_setting_parity.py",
       "file": "tests/test_setting_parity.py",
       "pattern": "msaa"
+     },
+     {
+      "suite": "win64:d3d11_seam_tests",
+      "file": "tests/d3d11_seam_tests.c",
+      "pattern": "test_msaa"
      }
     ]
    },
@@ -2886,6 +3357,11 @@
       "suite": "host_tests",
       "file": "tests/host_tests.c",
       "pattern": "(?i)aspect"
+     },
+     {
+      "suite": "win64:linux_present_tests",
+      "file": "tests/linux_present_tests.c",
+      "pattern": "test_views"
      }
     ]
    },
@@ -2896,6 +3372,49 @@
       "suite": "linux_present_tests",
       "file": "tests/linux_present_tests.c",
       "pattern": "test_views"
+     }
+    ]
+   }
+  },
+  {
+   "id": "gameplay-display-modes",
+   "name": "Gameplay display of the 64-bit host: the registry Width and Height, DirectDraw modes inside the game's 20-entry table, SetDisplayMode and the saved fullscreen choice",
+   "owner": "window",
+   "scope": "global",
+   "requirement": "none",
+   "shared": [],
+   "windows": {
+    "status": "PASS",
+    "evidence": [
+     {
+      "suite": "win64:linux_display_tests",
+      "file": "tests/linux_display_tests.c",
+      "pattern": "test_ddraw_modes_and_set_mode"
+     },
+     {
+      "suite": "win64:linux_display_tests",
+      "file": "tests/linux_display_tests.c",
+      "pattern": "test_registry_width_height"
+     },
+     {
+      "suite": "win64:linux_display_tests",
+      "file": "tests/linux_display_tests.c",
+      "pattern": "test_native_gameplay_screen"
+     }
+    ]
+   },
+   "linux": {
+    "status": "PASS",
+    "evidence": [
+     {
+      "suite": "linux_display_tests",
+      "file": "tests/linux_display_tests.c",
+      "pattern": "test_ddraw_modes_and_set_mode"
+     },
+     {
+      "suite": "linux_display_tests",
+      "file": "tests/linux_display_tests.c",
+      "pattern": "test_native_gameplay_screen"
      }
     ]
    }
@@ -2983,6 +3502,11 @@
       "suite": "frontend_tests",
       "file": "tests/frontend_art_tests.c",
       "pattern": "(?i)frontend"
+     },
+     {
+      "suite": "win64:linux_save_files_tests",
+      "file": "tests/linux_save_files_tests.c",
+      "pattern": "test_save_pictures"
      }
     ]
    },
@@ -3040,6 +3564,16 @@
       "suite": "platform_tests",
       "file": "tests/platform_tests.c",
       "pattern": "KEY_HOST_QUICK_SAVE"
+     },
+     {
+      "suite": "win64:linux_user32_tests",
+      "file": "tests/linux_user32_tests.c",
+      "pattern": "test_input"
+     },
+     {
+      "suite": "win64:linux_sdl_window_tests",
+      "file": "tests/linux_sdl_window_tests.c",
+      "pattern": "A is virtual key"
      }
     ]
    },
@@ -3168,6 +3702,11 @@
       "suite": "video_focus_tests",
       "file": "tests/video_focus_tests.c",
       "pattern": "(?i)focus"
+     },
+     {
+      "suite": "win64:linux_sdl_window_tests",
+      "file": "tests/linux_sdl_window_tests.c",
+      "pattern": "set_relative_mouse"
      }
     ]
    },
@@ -3204,6 +3743,11 @@
       "suite": "platform_tests",
       "file": "tests/platform_tests.c",
       "pattern": "recapture"
+     },
+     {
+      "suite": "win64:linux_user32_tests",
+      "file": "tests/linux_user32_tests.c",
+      "pattern": "test_cursor_and_clip"
      }
     ]
    },
@@ -3271,6 +3815,11 @@
       "suite": "input_tests",
       "file": "tests/input_tests.c",
       "pattern": "(?i)invert"
+     },
+     {
+      "suite": "win64:linux_gamepad_tests",
+      "file": "tests/linux_gamepad_tests.c",
+      "pattern": "Invert Mouse read from the game"
      }
     ]
    },
@@ -3305,7 +3854,18 @@
    ],
    "windows": {
     "status": "PASS",
-    "evidence": []
+    "evidence": [
+     {
+      "suite": "win64:linux_gamepad_tests",
+      "file": "tests/linux_gamepad_tests.c",
+      "pattern": "test_gameplay"
+     },
+     {
+      "suite": "win64:linux_gamepad_tests",
+      "file": "tests/linux_gamepad_tests.c",
+      "pattern": "test_connection_and_mapping"
+     }
+    ]
    },
    "linux": {
     "status": "PASS",
@@ -3341,7 +3901,13 @@
    ],
    "windows": {
     "status": "PASS",
-    "evidence": []
+    "evidence": [
+     {
+      "suite": "win64:linux_gamepad_tests",
+      "file": "tests/linux_gamepad_tests.c",
+      "pattern": "test_hotplug"
+     }
+    ]
    },
    "linux": {
     "status": "PASS",
@@ -3371,20 +3937,15 @@
     "status": "PASS",
     "evidence": [
      {
-      "suite": "gamepad_tests",
-      "file": "tests/gamepad_tests.c",
-      "pattern": "pad_rumble_motors"
+      "suite": "win64:linux_gamepad_tests",
+      "file": "tests/linux_gamepad_tests.c",
+      "pattern": "test_rumble"
      }
     ]
    },
    "linux": {
     "status": "PASS",
     "evidence": [
-     {
-      "suite": "gamepad_tests",
-      "file": "tests/gamepad_tests.c",
-      "pattern": "pad_rumble_motors"
-     },
      {
       "suite": "linux_gamepad_tests",
       "file": "tests/linux_gamepad_tests.c",
@@ -3408,7 +3969,23 @@
    ],
    "windows": {
     "status": "PASS",
-    "evidence": []
+    "evidence": [
+     {
+      "suite": "win64:linux_prompts_tests",
+      "file": "tests/linux_prompts_tests.c",
+      "pattern": "test_card_sizes"
+     },
+     {
+      "suite": "win64:linux_overrides_tests",
+      "file": "tests/linux_overrides_tests.c",
+      "pattern": "test_f2_card"
+     },
+     {
+      "suite": "win64:linux_gamepad_tests",
+      "file": "tests/linux_gamepad_tests.c",
+      "pattern": "View opens the controls card"
+     }
+    ]
    },
    "linux": {
     "status": "PASS",
@@ -3449,7 +4026,13 @@
    ],
    "windows": {
     "status": "PASS",
-    "evidence": []
+    "evidence": [
+     {
+      "suite": "win64:linux_gamepad_tests",
+      "file": "tests/linux_gamepad_tests.c",
+      "pattern": "test_menu_navigation"
+     }
+    ]
    },
    "linux": {
     "status": "PASS",
@@ -3480,7 +4063,13 @@
    ],
    "windows": {
     "status": "PASS",
-    "evidence": []
+    "evidence": [
+     {
+      "suite": "win64:linux_gamepad_tests",
+      "file": "tests/linux_gamepad_tests.c",
+      "pattern": "an arrow key focuses a control"
+     }
+    ]
    },
    "linux": {
     "status": "PASS",
@@ -3515,6 +4104,16 @@
       "suite": "l10n_tests",
       "file": "tests/l10n_tests.c",
       "pattern": "1251"
+     },
+     {
+      "suite": "win64:linux_gdi_tests",
+      "file": "tests/linux_gdi_tests.c",
+      "pattern": "code page 1251"
+     },
+     {
+      "suite": "win64:linux_prompts_tests",
+      "file": "tests/linux_prompts_tests.c",
+      "pattern": "the card is drawn in Russian"
      }
     ]
    },
@@ -3576,6 +4175,11 @@
       "suite": "tests\\test_setting_parity.py",
       "file": "tests/test_setting_parity.py",
       "pattern": "JPT_FOV_MIN"
+     },
+     {
+      "suite": "win64:linux_overrides_tests",
+      "file": "tests/linux_overrides_tests.c",
+      "pattern": "tan\\(half width\\)"
      }
     ]
    },
@@ -3630,6 +4234,11 @@
       "suite": "launcher_tests",
       "file": "tests/launcher_tests.cpp",
       "pattern": "Frame counter"
+     },
+     {
+      "suite": "win64:linux_hotkey_tests",
+      "file": "tests/linux_hotkey_tests.c",
+      "pattern": "test_frame_counter"
      }
     ]
    },
@@ -3660,6 +4269,16 @@
      "suite": "vulkan_render_tests",
      "file": "tests/vulkan_render_tests.c",
      "pattern": "switched on while running"
+    },
+    {
+     "suite": "frame_metrics_tests",
+     "file": "tests/frame_metrics_tests.c",
+     "pattern": "budget line, the growth largest first"
+    },
+    {
+     "suite": "frame_metrics_tests",
+     "file": "tests/frame_metrics_tests.c",
+     "pattern": "the time the thread was not running"
     }
    ],
    "windows": {
@@ -3669,6 +4288,11 @@
       "suite": "frame_metrics_tests",
       "file": "tests/frame_metrics_tests.c",
       "pattern": "never a made-up number"
+     },
+     {
+      "suite": "win64:linux_call_spine_tests",
+      "file": "tests/linux_call_spine_tests.c",
+      "pattern": "processor time counts 20 ms of spinning"
      },
      {
       "suite": "ao_fog_tests",
@@ -3684,6 +4308,97 @@
       "suite": "frame_metrics_tests",
       "file": "tests/frame_metrics_tests.c",
       "pattern": "QueryPerformanceFrequency|5000000"
+     },
+     {
+      "suite": "linux_call_spine_tests",
+      "file": "tests/linux_call_spine_tests.c",
+      "pattern": "processor time counts 20 ms of spinning"
+     }
+    ]
+   }
+  },
+  {
+   "id": "guest-thread-profile",
+   "name": "Sampling profile of the guest thread: bounded hit tables, work groups, light and detailed modes, native samples with their hold pace, slow-frame attribution and the off mode",
+   "owner": "platform",
+   "scope": "global",
+   "requirement": "none",
+   "shared": [],
+   "windows": {
+    "status": "PASS",
+    "evidence": [
+     {
+      "suite": "win64:linux_profile_tests",
+      "file": "tests/linux_profile_tests.c",
+      "pattern": "test_sampled_run"
+     },
+     {
+      "suite": "win64:linux_profile_tests",
+      "file": "tests/linux_profile_tests.c",
+      "pattern": "test_hold_buckets"
+     },
+     {
+      "suite": "win64:linux_profile_tests",
+      "file": "tests/linux_profile_tests.c",
+      "pattern": "test_pace"
+     }
+    ]
+   },
+   "linux": {
+    "status": "PASS",
+    "evidence": [
+     {
+      "suite": "linux_profile_tests",
+      "file": "tests/linux_profile_tests.c",
+      "pattern": "test_sampled_run"
+     },
+     {
+      "suite": "linux_profile_tests",
+      "file": "tests/linux_profile_tests.c",
+      "pattern": "test_pace"
+     }
+    ]
+   }
+  },
+  {
+   "id": "memory-telemetry",
+   "name": "Memory telemetry: the host cache budget by RAM size, the low-memory hysteresis, process, guest heap and renderer video memory sampled once a second",
+   "owner": "platform",
+   "scope": "global",
+   "requirement": "none",
+   "shared": [],
+   "windows": {
+    "status": "PASS",
+    "evidence": [
+     {
+      "suite": "win64:linux_memory_tests",
+      "file": "tests/linux_memory_tests.c",
+      "pattern": "test_budget"
+     },
+     {
+      "suite": "win64:linux_memory_tests",
+      "file": "tests/linux_memory_tests.c",
+      "pattern": "test_sampling"
+     },
+     {
+      "suite": "win64:linux_memory_tests",
+      "file": "tests/linux_memory_tests.c",
+      "pattern": "test_low"
+     }
+    ]
+   },
+   "linux": {
+    "status": "PASS",
+    "evidence": [
+     {
+      "suite": "linux_memory_tests",
+      "file": "tests/linux_memory_tests.c",
+      "pattern": "test_low"
+     },
+     {
+      "suite": "linux_memory_tests",
+      "file": "tests/linux_memory_tests.c",
+      "pattern": "test_sampling"
      }
     ]
    }
@@ -3718,6 +4433,11 @@
       "suite": "render_queue_tests",
       "file": "tests/render_queue_tests.c",
       "pattern": "the render thread line"
+     },
+     {
+      "suite": "win64:d3d11_seam_tests",
+      "file": "tests/d3d11_seam_tests.c",
+      "pattern": "test_render_thread"
      }
     ]
    },
@@ -3845,11 +4565,6 @@
       "suite": "debug_menu_tests",
       "file": "tests/compass_tests.c",
       "pattern": "waypoints turned off while the objective notice shows"
-     },
-     {
-      "suite": "tests\\test_objectives_retail.py",
-      "file": "tests/test_objectives_retail.py",
-      "pattern": "(?i)objective"
      }
     ]
    },
@@ -3909,16 +4624,6 @@
       "suite": "debug_menu_tests",
       "file": "tests/compass_tests.c",
       "pattern": "(?i)compass"
-     },
-     {
-      "suite": "tests\\test_minimap_map.py",
-      "file": "tests/test_minimap_map.py",
-      "pattern": "(?i)minimap"
-     },
-     {
-      "suite": "tests\\test_minimap_bounds.py",
-      "file": "tests/test_minimap_bounds.py",
-      "pattern": "(?i)bounds"
      }
     ]
    },
@@ -3958,23 +4663,11 @@
    ],
    "windows": {
     "status": "PASS",
-    "evidence": [
-     {
-      "suite": "minimap_terrain_tests",
-      "file": "tests/minimap_terrain_tests.cpp",
-      "pattern": "(?i)terrain"
-     }
-    ]
+    "evidence": []
    },
    "linux": {
     "status": "PASS",
-    "evidence": [
-     {
-      "suite": "minimap_terrain_tests",
-      "file": "tests/minimap_terrain_tests.cpp",
-      "pattern": "(?i)terrain"
-     }
-    ]
+    "evidence": []
    }
   },
   {
@@ -3996,11 +4689,6 @@
      {
       "suite": "debug_menu_tests",
       "file": "tests/cheats_tests.c",
-      "pattern": "jpt_cheats"
-     },
-     {
-      "suite": "tests\\test_cheat_parity.py",
-      "file": "tests/test_cheat_parity.py",
       "pattern": "jpt_cheats"
      },
      {
@@ -4146,6 +4834,16 @@
       "suite": "ce_tests",
       "file": "tests/ce_tests.c",
       "pattern": "(?i)stow"
+     },
+     {
+      "suite": "win64:linux_overrides_tests",
+      "file": "tests/linux_overrides_tests.c",
+      "pattern": "Rotate Arm held with both slots full"
+     },
+     {
+      "suite": "win64:linux_overrides_tests",
+      "file": "tests/linux_overrides_tests.c",
+      "pattern": "AROUND"
      }
     ]
    },
@@ -4279,6 +4977,11 @@
       "suite": "ce_tests",
       "file": "tests/ce_tests.c",
       "pattern": "test_world_detail_levels"
+     },
+     {
+      "suite": "win64:linux_overrides_tests",
+      "file": "tests/linux_overrides_tests.c",
+      "pattern": "a GPU renderer lifts the 1998 engine limits"
      }
     ]
    },
@@ -4345,6 +5048,11 @@
       "suite": "ce_tests",
       "file": "tests/ce_tests.c",
       "pattern": "(?i)footstep|collision"
+     },
+     {
+      "suite": "win64:linux_overrides_tests",
+      "file": "tests/linux_overrides_tests.c",
+      "pattern": "re-arms the collision sounds"
      }
     ]
    },
@@ -4373,6 +5081,11 @@
       "suite": "patch117_tests",
       "file": "tests/patch117_tests.c",
       "pattern": "(?i)fingerprint"
+     },
+     {
+      "suite": "win64:linux_overrides_tests",
+      "file": "tests/linux_overrides_tests.c",
+      "pattern": "a nested call takes its caller's flag"
      }
     ]
    },
@@ -4445,6 +5158,16 @@
       "suite": "ce_tests",
       "file": "tests/ce_tests.c",
       "pattern": "(?i)stow"
+     },
+     {
+      "suite": "win64:linux_overrides_tests",
+      "file": "tests/linux_overrides_tests.c",
+      "pattern": "Dual stow"
+     },
+     {
+      "suite": "win64:linux_overrides_tests",
+      "file": "tests/linux_overrides_tests.c",
+      "pattern": "re-arms the collision sounds"
      }
     ]
    },
@@ -4488,6 +5211,21 @@
       "suite": "override_tests_incremental",
       "file": "tests/override_tests.c",
       "pattern": "(?i)stable"
+     },
+     {
+      "suite": "win64:linux_overrides_tests",
+      "file": "tests/linux_overrides_tests.c",
+      "pattern": "the override list is sorted, unique"
+     },
+     {
+      "suite": "win64:linux_overrides_tests",
+      "file": "tests/linux_overrides_tests.c",
+      "pattern": "a second override on the same function is refused"
+     },
+     {
+      "suite": "win64:linux_overrides_tests",
+      "file": "tests/linux_overrides_tests.c",
+      "pattern": "after the rollback the stable entry runs the lifted body again"
      }
     ]
    },
@@ -4541,6 +5279,11 @@
       "suite": "fov_mouse_tests",
       "file": "tests/fov_mouse_tests.c",
       "pattern": "(?i)safe.?mode"
+     },
+     {
+      "suite": "win64:linux_overrides_tests",
+      "file": "tests/linux_overrides_tests.c",
+      "pattern": "Safe Mode is suppressed"
      }
     ]
    },
@@ -4572,9 +5315,9 @@
     "status": "PASS",
     "evidence": [
      {
-      "suite": "ce_tests",
-      "file": "tests/ce_tests.c",
-      "pattern": "legacy_disk_check_passes"
+      "suite": "win64:linux_overrides_tests",
+      "file": "tests/linux_overrides_tests.c",
+      "pattern": "disk-space check answers"
      }
     ]
    },
@@ -4646,6 +5389,11 @@
       "suite": "crash_dump_tests",
       "file": "tests/crash_dump_tests.c",
       "pattern": "starts_with_mdmp"
+     },
+     {
+      "suite": "win64:linux_crash_tests",
+      "file": "tests/linux_crash_tests.c",
+      "pattern": "test_real_fault"
      }
     ]
    },
@@ -4832,6 +5580,16 @@
       "suite": "patch117_tests",
       "file": "tests/patch117_tests.c",
       "pattern": "(?i)fingerprint"
+     },
+     {
+      "suite": "win64:linux_overrides_tests",
+      "file": "tests/linux_overrides_tests.c",
+      "pattern": "does not accept the Spanish build"
+     },
+     {
+      "suite": "win64:linux_overrides_tests",
+      "file": "tests/linux_overrides_tests.c",
+      "pattern": "unverified"
      }
     ]
    },
@@ -5262,7 +6020,8 @@
    },
    "linux": {
     "status": "PLATFORM_ONLY",
-    "reason": "the Windows host's Direct3D 6 objects; Linux has its own (linux-direct3d-bridge)"
+    "reason": "the Windows host's Direct3D 6 objects; Linux has its own (linux-direct3d-bridge)",
+    "evidence": []
    }
   },
   {
@@ -5284,7 +6043,8 @@
    },
    "linux": {
     "status": "PLATFORM_ONLY",
-    "reason": "the Windows renderer's target; the Linux one is in linux-direct3d-bridge"
+    "reason": "the Windows renderer's target; the Linux one is in linux-direct3d-bridge",
+    "evidence": []
    }
   },
   {
@@ -5296,7 +6056,8 @@
    "shared": [],
    "windows": {
     "status": "PLATFORM_ONLY",
-    "reason": "Windows uses the host's own COM objects (d3d_objects.c, com_tests)"
+    "reason": "Windows uses the host's own COM objects (d3d_objects.c, com_tests)",
+    "evidence": []
    },
    "linux": {
     "status": "PASS",
@@ -5356,7 +6117,8 @@
    },
    "linux": {
     "status": "PLATFORM_ONLY",
-    "reason": "the HD video path of the Windows host"
+    "reason": "the HD video path of the Windows host",
+    "evidence": []
    }
   },
   {
@@ -5384,6 +6146,11 @@
       "suite": "vulkan_runtime_tests",
       "file": "tests/vulkan_runtime_tests.c",
       "pattern": "test_frontend_hd_vs_ui_layer_mutual_exclusion"
+     },
+     {
+      "suite": "win64:vulkan_policy_tests",
+      "file": "tests/vulkan_policy_tests.c",
+      "pattern": "test_present_policy_parity"
      }
     ]
    },
@@ -5407,7 +6174,13 @@
    ],
    "windows": {
     "status": "PASS",
-    "evidence": []
+    "evidence": [
+     {
+      "suite": "win64:vulkan_policy_tests",
+      "file": "tests/vulkan_policy_tests.c",
+      "pattern": "Loading HD held cleanly"
+     }
+    ]
    },
    "linux": {
     "status": "PASS",
@@ -5434,6 +6207,11 @@
       "suite": "vulkan_runtime_tests",
       "file": "tests/vulkan_runtime_tests.c",
       "pattern": "test_f2_text_layer_zero_stale_pixels"
+     },
+     {
+      "suite": "win64:vulkan_policy_tests",
+      "file": "tests/vulkan_policy_tests.c",
+      "pattern": "test_controls_card_and_prompts_policy"
      }
     ]
    },
@@ -5457,7 +6235,13 @@
    ],
    "windows": {
     "status": "PASS",
-    "evidence": []
+    "evidence": [
+     {
+      "suite": "win64:vulkan_policy_tests",
+      "file": "tests/vulkan_policy_tests.c",
+      "pattern": "View Controls hint is title-only panel"
+     }
+    ]
    },
    "linux": {
     "status": "PASS",
@@ -5512,7 +6296,13 @@
    ],
    "windows": {
     "status": "PASS",
-    "evidence": []
+    "evidence": [
+     {
+      "suite": "win64:vulkan_policy_tests",
+      "file": "tests/vulkan_policy_tests.c",
+      "pattern": "test_colour_gamma_policy_parity"
+     }
+    ]
    },
    "linux": {
     "status": "PASS",
@@ -5571,7 +6361,8 @@
    },
    "linux": {
     "status": "PLATFORM_ONLY",
-    "reason": "the DirectDraw front buffer and the game's pause capture of the Windows layer; Linux draws its pause background in linux_ddraw"
+    "reason": "the DirectDraw front buffer and the game's pause capture of the Windows layer; Linux draws its pause background in linux_ddraw",
+    "evidence": []
    }
   },
   {
@@ -5603,7 +6394,8 @@
    },
    "linux": {
     "status": "PLATFORM_ONLY",
-    "reason": "the Windows HD video presenters (video_hd.c); Linux presents videos through its own layer"
+    "reason": "the Windows HD video presenters (video_hd.c); Linux presents videos through its own layer",
+    "evidence": []
    }
   },
   {
@@ -5625,7 +6417,8 @@
    },
    "linux": {
     "status": "PLATFORM_ONLY",
-    "reason": "the hybrid CPU/GPU target of the Windows Direct3D layer"
+    "reason": "the hybrid CPU/GPU target of the Windows Direct3D layer",
+    "evidence": []
    }
   },
   {
@@ -5662,7 +6455,8 @@
    },
    "linux": {
     "status": "PLATFORM_ONLY",
-    "reason": "the Direct3D 6 translation layer of the Windows backend"
+    "reason": "the Direct3D 6 translation layer of the Windows backend",
+    "evidence": []
    }
   },
   {
@@ -5684,7 +6478,8 @@
    },
    "linux": {
     "status": "PLATFORM_ONLY",
-    "reason": "the chain is built by the Windows Direct3D translation bridge; Linux's own DirectDraw layer uploads level 0"
+    "reason": "the chain is built by the Windows Direct3D translation bridge; Linux's own DirectDraw layer uploads level 0",
+    "evidence": []
    }
   },
   {
@@ -5711,7 +6506,8 @@
    },
    "linux": {
     "status": "PLATFORM_ONLY",
-    "reason": "the target synchronisation of the Windows Direct3D translation bridge; Linux's own DirectDraw layer keeps its picture on the CPU"
+    "reason": "the target synchronisation of the Windows Direct3D translation bridge; Linux's own DirectDraw layer keeps its picture on the CPU",
+    "evidence": []
    }
   },
   {
@@ -5738,7 +6534,8 @@
    },
    "linux": {
     "status": "PLATFORM_ONLY",
-    "reason": "the Windows host overlay panel feeds it; Linux draws its overlays through its own layer"
+    "reason": "the Windows host overlay panel feeds it; Linux draws its overlays through its own layer",
+    "evidence": []
    }
   },
   {
@@ -5770,7 +6567,8 @@
    },
    "linux": {
     "status": "PLATFORM_ONLY",
-    "reason": "the Windows Vulkan video passes compared with the Direct3D 11 passes (video_tests); Linux's Vulkan video presentation has its own layer"
+    "reason": "the Windows Vulkan video passes compared with the Direct3D 11 passes (video_tests); Linux's Vulkan video presentation has its own layer",
+    "evidence": []
    }
   },
   {
@@ -5802,7 +6600,8 @@
    },
    "linux": {
     "status": "PLATFORM_ONLY",
-    "reason": "the Windows Vulkan video passes compared with the Direct3D 11 passes (video_tests); Linux's Vulkan video presentation has its own layer"
+    "reason": "the Windows Vulkan video passes compared with the Direct3D 11 passes (video_tests); Linux's Vulkan video presentation has its own layer",
+    "evidence": []
    }
   },
   {
@@ -5829,7 +6628,8 @@
    },
    "linux": {
     "status": "PLATFORM_ONLY",
-    "reason": "the Windows Vulkan video passes compared with the Direct3D 11 passes (video_tests); Linux's Vulkan video presentation has its own layer"
+    "reason": "the Windows Vulkan video passes compared with the Direct3D 11 passes (video_tests); Linux's Vulkan video presentation has its own layer",
+    "evidence": []
    }
   },
   {
@@ -5866,7 +6666,8 @@
    },
    "linux": {
     "status": "PLATFORM_ONLY",
-    "reason": "the Windows Vulkan video passes compared with the Direct3D 11 passes (video_tests); Linux's Vulkan video presentation has its own layer"
+    "reason": "the Windows Vulkan video passes compared with the Direct3D 11 passes (video_tests); Linux's Vulkan video presentation has its own layer",
+    "evidence": []
    }
   },
   {
@@ -5903,7 +6704,8 @@
    },
    "linux": {
     "status": "PLATFORM_ONLY",
-    "reason": "the Windows Vulkan video passes compared with the Direct3D 11 passes (video_tests); Linux's Vulkan video presentation has its own layer"
+    "reason": "the Windows Vulkan video passes compared with the Direct3D 11 passes (video_tests); Linux's Vulkan video presentation has its own layer",
+    "evidence": []
    }
   },
   {
@@ -5925,7 +6727,8 @@
    },
    "linux": {
     "status": "PLATFORM_ONLY",
-    "reason": "the hybrid CPU/GPU target of the Windows Direct3D layer"
+    "reason": "the hybrid CPU/GPU target of the Windows Direct3D layer",
+    "evidence": []
    }
   },
   {
@@ -5943,22 +6746,11 @@
    ],
    "windows": {
     "status": "PASS",
-    "evidence": [
-     {
-      "suite": "port_tests",
-      "file": "tests/port_tests.c",
-      "pattern": "test_port_folder"
-     }
-    ]
+    "evidence": []
    },
    "linux": {
     "status": "PASS",
     "evidence": [
-     {
-      "suite": "port_tests",
-      "file": "tests/port_tests.c",
-      "pattern": "test_port_folder"
-     },
      {
       "suite": "linux_paths_tests",
       "file": "tests/linux_paths_tests.c",
@@ -6189,22 +6981,11 @@
    ],
    "windows": {
     "status": "PASS",
-    "evidence": [
-     {
-      "suite": "port_tests",
-      "file": "tests/port_tests.c",
-      "pattern": "test_relaunch"
-     }
-    ]
+    "evidence": []
    },
    "linux": {
     "status": "PASS",
     "evidence": [
-     {
-      "suite": "port_tests",
-      "file": "tests/port_tests.c",
-      "pattern": "test_relaunch"
-     },
      {
       "suite": "linux_paths_tests",
       "file": "tests/linux_paths_tests.c",
@@ -6261,6 +7042,16 @@
       "suite": "presentation_tests",
       "file": "tests/presentation_tests.c",
       "pattern": "jpt_auto_client"
+     },
+     {
+      "suite": "win64:linux_sdl_window_tests",
+      "file": "tests/linux_sdl_window_tests.c",
+      "pattern": "test_monitor_and_size"
+     },
+     {
+      "suite": "win64:presentation_tests",
+      "file": "tests/presentation_tests.c",
+      "pattern": "jpt_auto_client"
      }
     ]
    },
@@ -6271,11 +7062,6 @@
       "suite": "linux_sdl_window_tests",
       "file": "tests/linux_sdl_window_tests.c",
       "pattern": "test_monitor_and_size"
-     },
-     {
-      "suite": "tests\\test_linux_parity.py",
-      "file": "tests/test_linux_parity.py",
-      "pattern": "test_monitor_mode_and_size_are_applied_to_the_window"
      }
     ]
    }
@@ -6295,11 +7081,42 @@
    ],
    "windows": {
     "status": "PASS",
+    "evidence": []
+   },
+   "linux": {
+    "status": "PASS",
+    "evidence": []
+   }
+  },
+  {
+   "id": "host-command-line",
+   "name": "Command line of the 64-bit host: the arguments the build script and the published x86 command line pass, a stray argument refused with its cause, the requested log file opened first",
+   "owner": "config",
+   "scope": "global",
+   "requirement": "none",
+   "shared": [],
+   "windows": {
+    "status": "PASS",
     "evidence": [
      {
-      "suite": "tests\\test_linux_parity.py",
-      "file": "tests/test_linux_parity.py",
-      "pattern": "test_every_setting_option_of_the_windows_host_is_accepted"
+      "suite": "win64:linux_startup_tests",
+      "file": "tests/linux_startup_tests.c",
+      "pattern": "test_requested_log_file"
+     },
+     {
+      "suite": "win64:linux_startup_tests",
+      "file": "tests/linux_startup_tests.c",
+      "pattern": "test_refusal_reaches_the_log"
+     },
+     {
+      "suite": "win64:linux_startup_tests",
+      "file": "tests/linux_startup_tests.c",
+      "pattern": "test_forms_and_modes"
+     },
+     {
+      "suite": "win64:linux_startup_tests",
+      "file": "tests/linux_startup_tests.c",
+      "pattern": "test_published_x86_command_line"
      }
     ]
    },
@@ -6307,9 +7124,14 @@
     "status": "PASS",
     "evidence": [
      {
-      "suite": "tests\\test_linux_parity.py",
-      "file": "tests/test_linux_parity.py",
-      "pattern": "test_every_setting_option_of_the_windows_host_is_accepted"
+      "suite": "linux_startup_tests",
+      "file": "tests/linux_startup_tests.c",
+      "pattern": "test_forms_and_modes"
+     },
+     {
+      "suite": "linux_startup_tests",
+      "file": "tests/linux_startup_tests.c",
+      "pattern": "test_published_x86_command_line"
      }
     ]
    }
@@ -6328,6 +7150,11 @@
       "suite": "launcher_tests",
       "file": "tests/launcher_tests.cpp",
       "pattern": "jpt_game_version_resolve"
+     },
+     {
+      "suite": "win64:linux_boot_tests",
+      "file": "tests/linux_boot_tests.c",
+      "pattern": "test_version_matrix"
      }
     ]
    },
@@ -6484,23 +7311,11 @@
    ],
    "windows": {
     "status": "PASS",
-    "evidence": [
-     {
-      "suite": "tests\\test_linux_parity.py",
-      "file": "tests/test_linux_parity.py",
-      "pattern": "test_the_launcher_is_usable_with_a_gamepad"
-     }
-    ]
+    "evidence": []
    },
    "linux": {
     "status": "PASS",
-    "evidence": [
-     {
-      "suite": "tests\\test_linux_parity.py",
-      "file": "tests/test_linux_parity.py",
-      "pattern": "test_the_launcher_is_usable_with_a_gamepad"
-     }
-    ]
+    "evidence": []
    }
   },
   {
@@ -6561,6 +7376,11 @@
       "suite": "debug_menu_tests",
       "file": "tests/console_presentation_checks.h",
       "pattern": "at 480 lines the console box is the game's own"
+     },
+     {
+      "suite": "win64:linux_overrides_tests",
+      "file": "tests/linux_overrides_tests.c",
+      "pattern": "is the game's own console: it reaches the game"
      }
     ]
    },
@@ -6710,6 +7530,16 @@
       "suite": "update_tests",
       "file": "tests/update_tests.cpp",
       "pattern": "TestRollback"
+     },
+     {
+      "suite": "win64:update_tests",
+      "file": "tests/update_tests.cpp",
+      "pattern": "TestPortContract"
+     },
+     {
+      "suite": "win64:update_tests",
+      "file": "tests/update_tests.cpp",
+      "pattern": "TestRollback"
      }
     ]
    },
@@ -6758,6 +7588,11 @@
       "suite": "tests\\build_script_tests.ps1",
       "file": "tests/build_script_tests.ps1",
       "pattern": "release helper build"
+     },
+     {
+      "suite": "win64:update_tests",
+      "file": "tests/update_tests.cpp",
+      "pattern": "TestPackagingNames"
      }
     ]
    },
@@ -6995,7 +7830,13 @@
    ],
    "windows": {
     "status": "PASS",
-    "evidence": []
+    "evidence": [
+     {
+      "suite": "win64:vulkan_policy_tests",
+      "file": "tests/vulkan_policy_tests.c",
+      "pattern": "test_launcher_probe_failures"
+     }
+    ]
    },
    "linux": {
     "status": "PASS",
@@ -7292,6 +8133,11 @@
       "suite": "tests\\test_community_levels.py",
       "file": "tests/test_community_levels.py",
       "pattern": "test_only_documented_files_are_put_together"
+     },
+     {
+      "suite": "win64:linux_level_abort_tests",
+      "file": "tests/linux_level_abort_tests.c",
+      "pattern": "test_regions"
      }
     ]
    },

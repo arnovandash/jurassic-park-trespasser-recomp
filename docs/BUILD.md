@@ -65,13 +65,13 @@ from before this layout stay in `logs\`.
 
 | Option | Effect |
 |---|---|
-| `-Run` | after a successful build, start `trespasser_recomp.exe --run` and wait for it |
+| `-Run` | after a successful build, start `trespasser_recomp.exe --run --perf-log` and wait for it (the performance telemetry is part of this development flow only) |
 | `-VerboseRuntime` | with `-Run`, show the runtime output in the terminal too |
 | `-Arch x86` | build the 32-bit reference host instead of the 64-bit program (`-Arch x64`, the default) |
 | `-Clean` | delete this configuration's build folder first; `game\`, `lifts\` and `logs\` are kept |
 | `-Config Release` | build the shipped Windows program in `build\cmake\clangcl-x64-release` (`-Arch x86`: `clangcl-x86-release`) |
 | `-Toolchain auto` / `msvc` / `clang-cl` | the 64-bit program always uses clang-cl + lld-link. With `-Arch x86`: `auto` uses clang-cl for Release and MSVC for RelWithDebInfo, `msvc` keeps an MSVC build for diagnosis, `clang-cl` is refused with another `-Config` than Release |
-| `-GenOpt` | advanced: optimisation of the lifted C (compiler flags only, it never regenerates the C, but changing it recompiles all of it). Default: what the build folder already uses, else `/clang:-O1` for RelWithDebInfo and `/clang:-O2` for Release (`-Arch x86`: `/Od` and `/O2`) |
+| `-GenOpt` | advanced: optimisation of the lifted C (compiler flags only, it never regenerates the C, but changing it recompiles all of it). Default: what the build folder already uses, else `/clang:-O2`; a folder still on the former `/clang:-O1` default moves to `/clang:-O2` (`-Arch x86`: `/Od` for RelWithDebInfo, `/O2` for Release) |
 | `-Trace` | `-Arch x86` only: build with `RECOMP_TRACE` (`--calltrace`, `--firsthit`) |
 | `-BuildDir`, `-Jobs N` | another build folder (`-Clean` only removes folders under `build\`); parallel compile jobs |
 | `-GameArgs a,b,...` | with `-Run`, passed to `trespasser_recomp.exe` in order after `--run --log-file`, for example `-GameArgs "--renderer","d3d11"` |
@@ -85,6 +85,22 @@ cmake --build build\cmake\clangcl-x64 --target trespasser_recomp -j 4
 ```
 
 The stages can also be run by hand: `py -3 tools\fetch_pcrecomp.py`, `py -3 tools\lifts.py verify`.
+
+The lifted code reads and writes guest memory with plain loads and stores (pcrecomp patch 0005). For a
+performance comparison, `-DJPT_LIFTED_PLAIN_MEMORY=OFF` in a separate build folder keeps pcrecomp's volatile accesses.
+
+Listing a region in `src/host/lift_region_list.h` (or a hook in `lift_hook_list.h`) changes every lift. A region needs
+its first and end address in each guest map (`py -3 tools\guest_map.py es-117 ptbr-117 --write`, then
+`py -3 tools\gen_guest_va.py`). Regenerate each lift with
+`.\tools\generate-lift.ps1 -Profile <en-116, es-117 or ptbr-117> -Source <that build's executable>`, then run
+`py -3 tools\lifts.py verify`.
+
+Optional x64 switches, all off by default: `-DJPT_LIFTED_BACKEDGE_BARRIER=ON` (every lifted back edge is a compiler
+barrier under plain guest memory; needs patches/pcrecomp/0006), `-DJPT_LIFTED_LTO=ON` (Release: ThinLTO also for the lifted
+sources), and `-DJPT_PGO=generate` / `-DJPT_PGO=use -DJPT_PGO_PROFILE=<file.profdata>`; `.\tools\pgo.ps1 -Step Commands`
+lists the instrumented build, collection and merge steps. `water_tests` follows `JPT_LIFTED_LTO` and `JPT_PGO`, which is how
+the whole flow is checked without the game. In RelWithDebInfo the host code is compiled at `/Ob2` and the lifted C at
+`/Ob1` (`-DJPT_LIFTED_INLINE=/Ob2` changes the latter).
 
 ### Release toolchain
 
@@ -177,8 +193,8 @@ game's own `1` (WinMain's success value) is reported as 0; see "Exit codes" in `
 `.\tools\test.ps1` runs all of them (and the Python and PowerShell suites, the contract checks and the repository
 gates), then the Linux gate in WSL (`tools/test-linux.sh`, found and called through `wslpath`), then the Windows/Linux feature
 parity, with one summary and a progress line with an ETA; `-List` shows each suite and what it covers, `-Filter <text>` runs a few. It compiles the test
-programs incrementally and nothing else: no game, launcher, package or release is built. The commands below are what it
-runs, for running one suite by hand.
+programs incrementally and nothing else: no game, launcher, package or release is built; with `-Filter`, both platforms
+compile only what the selected suites read. The commands below are what it runs, for running one suite by hand.
 
 Small programs check the host without a window, a GPU device, the game or audio; they are not
 part of the default build:

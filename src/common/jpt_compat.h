@@ -11,6 +11,9 @@
 #define _strnicmp strncasecmp
 #define _strdup strdup
 #define _snprintf snprintf
+#ifndef __forceinline
+#define __forceinline inline __attribute__((always_inline))
+#endif
 #elif defined(JPT_HOST64)
 /* The POSIX functions of the 64-bit host, on Windows AMD64 (src/compat/win64). */
 #include "jpt_posix.h"

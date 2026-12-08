@@ -146,6 +146,22 @@ static void test_heap(void) {
     CHECK(gm_ptr_checked(big, 0x100000, 1) != NULL);
     gm_heap_free(big);
     CHECK(gm_ptr_checked(big, 4, 0) == NULL);
+    {
+        gm_usage_t before, during, after;
+        uint32_t grown;
+        gm_usage(&before);
+        big = gm_heap_alloc(40000, 0);
+        gm_usage(&during);
+        CHECK(big && during.heap_blocks == before.heap_blocks + 1 && during.heap_bytes == before.heap_bytes + 40960);
+        CHECK(during.regions == before.regions + 1 && during.reserved == before.reserved + GM_GRANULARITY);
+        CHECK(during.heap_peak >= during.heap_bytes);
+        grown = gm_heap_realloc(big, 60000, 0);
+        CHECK(grown && gm_heap_size(grown) == 60000);
+        CHECK(gm_ptr_checked(grown, 60000, 1) != NULL); /* past the 40 KB committed, within the 64 KB reserved */
+        gm_heap_free(grown);
+        gm_usage(&after);
+        CHECK(after.heap_blocks == before.heap_blocks && after.heap_bytes == before.heap_bytes && after.regions == before.regions);
+    }
     CHECK(!gm_heap_ok(0x20000010u));
     CHECK(!gm_heap_ok(0));
     {

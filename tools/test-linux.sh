@@ -122,10 +122,20 @@ if [ "${JPT_FFMPEG_REQUIRE_LGPL:-0}" = 1 ]; then
   export JPT_CMAKE_ARGS="${JPT_CMAKE_ARGS:-} -DJPT_FFMPEG_REQUIRE_LGPL=ON"
 fi
 
+if [ "$build" = 1 ] && [ ${#filter[@]} -gt 0 ]; then
+  # A filtered run compiles only what its rows read, never the whole tree.
+  if ! needed=$(python3 -I "$repo/tools/linux_gate.py" --build-dir "$build_dir" --targets "${filter[@]}"); then
+    emit "BUILD|FAIL|0|the targets of the filter could not be listed"
+    exit 2
+  fi
+  [ -n "$needed" ] || build=0
+fi
+
 if [ "$build" = 1 ]; then
   started=$(date +%s)
   extra=()
   [ "$sanitize" = 1 ] && extra=(--sanitize)
+  for target in ${needed:-}; do extra+=(--target "$target"); done
   if output=$(bash "$repo/tools/build-linux.sh" --tests --config "$config" --cc "$cc" --build-dir "$build_dir" "${jobs[@]}" "${extra[@]}" 2>&1); then
     emit "BUILD|PASS|$(( $(date +%s) - started ))|$(echo "$output" | grep -E '^build-linux: OK' | head -1)"
   else

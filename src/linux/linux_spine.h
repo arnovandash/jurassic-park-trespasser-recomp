@@ -67,6 +67,8 @@ uint32_t lx_thread_tib(const lx_thread_t* t);
 typedef struct {
     lx_thread_t* thread;
     int time_mode;
+    long long since;
+    uint32_t import_va;
 } lx_blocking_t;
 void lx_blocking_begin(lx_blocking_t* b);
 void lx_blocking_end(lx_blocking_t* b);
@@ -97,11 +99,44 @@ unsigned lx_reached_imports(const uint32_t** vas);
 typedef enum { LX_TIME_LIFTED, LX_TIME_IMPORTS, LX_TIME_RELEASED, LX_TIME_MACHINE_WAIT, LX_TIME_MODES } lx_time_mode_t;
 typedef struct {
     double ms[LX_TIME_MODES];
+    double cpu_ms; /* the thread's own processor time over the same interval; negative when unknown (the first take) */
     unsigned long long imports, clock_reads;
 } lx_time_split_t;
 /* Since the last call on this thread; starts the next interval. */
 void lx_spine_take_time_split(lx_time_split_t* out);
-/* Nanoseconds of one clock read, measured once. */
+/* The presenting guest thread's imports by inclusive wall time (waits and guest callbacks included, nested imports counted in
+ * both), per scope: 0 the session, 1 gameplay. Collected only after lx_spine_import_profile_enable(1) on that thread. */
+typedef struct {
+    const char* name;
+    unsigned long long calls;
+    double ms;
+} lx_import_cost_t;
+void lx_spine_import_profile_enable(int on);
+/* The scope's most expensive imports, most expensive first; returns how many were written. */
+unsigned lx_spine_import_costs(int scope, lx_import_cost_t* out, unsigned max);
+/* Called once per presented frame by the profiled thread. */
+void lx_spine_import_profile_frame(int gameplay);
+/* One line each for gameplay and the session, with the profile's own measured cost. */
+void lx_spine_log_import_profile(void);
+/* Nanoseconds of one clock read of the split (the time stamp counter when invariant), measured once. */
 double lx_spine_clock_cost_ns(void);
+/* Nanoseconds per split clock tick, as last measured (1 without an invariant time stamp counter). */
+double lx_spine_ns_per_tick(void);
+
+/* The presenting thread's latest wait of 8 ms or more for the machine and, when one holder kept it that long, how long and
+ * where (the import it was in, 0 for lifted code, and the last lifted function). Read with the machine held. */
+typedef struct {
+    unsigned long long waits;
+    double wait_ms, hold_ms;
+    uint32_t import_va, func;
+} lx_long_wait_t;
+void lx_spine_last_long_wait(lx_long_wait_t* out);
+
+/* For the sampling profiler, read from another thread while the guest runs: the guest thread holding the machine (NULL:
+ * none), the thunk of the import it is in (0: lifted code, a guest callback of an import included) and the lifted
+ * dispatch tables. */
+const lx_thread_t* lx_spine_holder(void);
+uint32_t lx_spine_import_in(void);
+unsigned lx_spine_tables(lx_table_t* out, unsigned cap);
 
 #endif

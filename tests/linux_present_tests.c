@@ -6,6 +6,7 @@
 #include <string.h>
 
 #include "debug_menu_layout.h"
+#include "debug_menu_panel.h"
 #include "jpt_config.h"
 #include "jpt_display.h"
 #include "jpt_window_fit.h"
@@ -16,6 +17,8 @@
 #include "linux_window.h"
 #include "minimap.h"
 #include "video_layout.h"
+#include "vk_policy.h"
+#include "vk_renderer.h"
 
 static int g_checks, g_failures;
 
@@ -228,11 +231,81 @@ static void test_gpu_panel(void) {
           "the counter alone leaves no CPU layer to fill and upload: the renderer draws it");
     lx_overlay_notice("Quick Save", 2100);
     CHECK(lx_overlay_layer(320, 240, 1.0f, NULL, 2100) && lx_overlay_panel_due(), "a notice still comes on the CPU layer beside it");
+    {
+        dmp_gpu_draw_t gd;
+        memset(&gd, 0, sizeof gd);
+        CHECK(lx_overlay_build_panel_gpu(&gd, 320, 240) == 1 && gd.cmd_count > 0 && gd.vertex_count > 0 && gd.texture_count > 0 &&
+                  gd.target_w == 320 && gd.target_h == 240 && gd.display_size[0] == 320.0f && gd.display_size[1] == 240.0f,
+              "the pending panel comes as draw lists at the layer's size (%u commands)", gd.cmd_count);
+    }
     lx_overlay_set_gpu_panel(0);
     CHECK(!lx_overlay_panel_due(), "a renderer that goes away takes the pending panel with it");
+    {
+        dmp_gpu_draw_t gd;
+        CHECK(!lx_overlay_build_panel_gpu(&gd, 320, 240), "and no draw lists are built for it");
+    }
     CHECK(lx_overlay_layer(320, 240, 1.0f, NULL, 9000) && !lx_overlay_panel_due(), "without one the counter is drawn on the CPU layer");
     lx_overlay_configure(0);
     lx_overlay_reset();
+}
+
+/* Where a GPU renderer draws the host's Dear ImGui overlay and lays its CPU layers: the picture's view in the window (the rectangle
+ * linux_vulkan.c view_rect hands over), not the renderer's own picture rectangle. 4:3 and 16:9 screens, 2D frames and gameplay,
+ * stretched and letterboxed, windowed and fullscreen sizes, 100, 150 and 225% display scale (1280x720 logical), a resize. */
+static void test_gpu_ui_area(void) {
+    static const int windows[][2] = { { 1280, 720 },  { 1920, 1080 }, { 2880, 1620 }, { 1024, 768 }, { 1536, 1152 },
+                                      { 2304, 1728 }, { 2560, 1440 }, { 1280, 800 },  { 3840, 2160 } };
+    static const int guests[][2] = { { 640, 480 }, { 1280, 720 }, { 1024, 768 }, { 1920, 1080 } };
+    const float origin[2] = { 0.0f, 0.0f };
+    int cases = 0, bad_area = 0, bad_clip = 0, bad_projection = 0;
+    jpt_render_rect_t a;
+    for (size_t wi = 0; wi < sizeof windows / sizeof windows[0]; wi++)
+        for (size_t gi = 0; gi < sizeof guests / sizeof guests[0]; gi++)
+            for (int stretch = 0; stretch < 2; stretch++) {
+                const int ww = windows[wi][0], wh = windows[wi][1];
+                const lx_view_t v = lx_present_view(ww, wh, guests[gi][0], guests[gi][1], stretch);
+                const float norm[4] = { (float)v.x / (float)ww, (float)v.y / (float)wh, (float)(v.x + v.w) / (float)ww,
+                                        (float)(v.y + v.h) / (float)wh };
+                const float all[4] = { 0.0f, 0.0f, (float)v.w, (float)v.h }, left[4] = { 0.0f, 0.0f, (float)v.w / 2.0f, (float)v.h };
+                const float size[2] = { (float)v.w, (float)v.h };
+                float scale[2], translate[2];
+                int32_t sc[4];
+                cases++;
+                jpt_vk_window_area(norm, (uint32_t)ww, (uint32_t)wh, &a);
+                bad_area += a.x != v.x || a.y != v.y || (int)a.w != v.w || (int)a.h != v.h;
+                bad_clip += !jpt_vk_ui_scissor(all, (uint32_t)v.w, (uint32_t)v.h, a.x, a.y, a.w, a.h, sc) || sc[0] != v.x ||
+                            sc[1] != v.y || sc[2] != v.w || sc[3] != v.h;
+                bad_clip += !jpt_vk_ui_scissor(left, (uint32_t)v.w, (uint32_t)v.h, a.x, a.y, a.w, a.h, sc) || sc[0] != v.x ||
+                            sc[2] < v.w / 2 || sc[2] > v.w / 2 + 1 || sc[3] != v.h;
+                jpt_vk_ui_projection(origin, size, scale, translate);
+                bad_projection += fabsf(translate[0] + 1.0f) > 1e-6f || fabsf(translate[1] + 1.0f) > 1e-6f ||
+                                  fabsf(size[0] * scale[0] + translate[0] - 1.0f) > 1e-5f ||
+                                  fabsf(size[1] * scale[1] + translate[1] - 1.0f) > 1e-5f;
+            }
+    CHECK(cases == 72 && bad_area == 0, "the UI lands on the view in every case (%d of %d differ)", bad_area, cases);
+    CHECK(bad_clip == 0, "a command's clip rectangle stays inside the view, scaled from the layer's pixels (%d wrong)", bad_clip);
+    CHECK(bad_projection == 0, "the layer's corners are the view's corners (%d wrong)", bad_projection);
+    {
+        const lx_view_t v = lx_present_view(2560, 1440, 640, 480, 0);
+        const float norm[4] = { (float)v.x / 2560.0f, 0.0f, (float)(v.x + v.w) / 2560.0f, 1.0f };
+        jpt_vk_frame_geometry_t geom;
+        jpt_vk_window_area(norm, 2560, 1440, &a);
+        CHECK(a.x == 320 && a.w == 1920 && a.y == 0 && a.h == 1440, "a 4:3 frame letterboxed in 1440p: the UI covers 320..2240 only");
+        jpt_vk_compute_geometry(640, 480, 1920, 1440, 2560, 1440, 0, &geom);
+        CHECK(geom.present_rect.x == 320 && geom.present_rect.w == 1920,
+              "the renderer's picture rectangle is that view already, so a view-relative rectangle inside it would shrink twice");
+        jpt_vk_window_area(norm, 1920, 1080, &a);
+        CHECK(a.x == 240 && a.w == 1440 && a.h == 1080, "the same rectangle follows a resized window (%d,%d %ux%u)", a.x, a.y, a.w, a.h);
+    }
+    {
+        const float reversed[4] = { 0.8f, 0.0f, 0.2f, 1.0f }, outside[4] = { -0.5f, -1.0f, 2.0f, 3.0f };
+        jpt_vk_window_area(NULL, 640, 480, &a);
+        CHECK(!a.w && !a.h, "no rectangle, no area");
+        jpt_vk_window_area(reversed, 640, 480, &a);
+        CHECK(!a.w && !a.h, "an inverted rectangle draws nothing");
+        jpt_vk_window_area(outside, 640, 480, &a);
+        CHECK(a.x == 0 && a.y == 0 && a.w == 640 && a.h == 480, "a rectangle past the window is held to it");
+    }
 }
 
 /* The HD video on a 64-bit host: one swap chain carries both pictures, so a present of the game's own picture under a covering
@@ -329,6 +402,7 @@ int main(void) {
     test_transition();
     test_native_overlay();
     test_gpu_panel();
+    test_gpu_ui_area();
     test_video_session();
     test_window_request();
     test_load_hold();

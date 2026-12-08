@@ -28,6 +28,13 @@ typedef struct {
     unsigned long long submitted, deduplicated, rejected, run_on_workers, run_inline, cancelled, waits;
     unsigned queue_high_water;
     double worker_busy_ms, wait_ms;
+    /* Per worker: jobs run and time busy; idle is wall_ms minus busy. */
+    unsigned long long worker_jobs[JPT_WP_MAX_THREADS];
+    double worker_ms[JPT_WP_MAX_THREADS];
+    /* Jobs the submitter ran itself: their time. Queued to started (all jobs that ran) and the longest job. */
+    double inline_ms, start_wait_ms, start_wait_max_ms, job_max_ms;
+    /* Since the pool started. */
+    double wall_ms;
 } jpt_wp_stats_t;
 
 /* Workers for this many logical processors: the guest, render and audio threads keep a core each. */

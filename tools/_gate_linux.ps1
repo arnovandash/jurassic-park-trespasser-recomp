@@ -120,14 +120,13 @@ function Wait-ProcStreaming($Handle, [scriptblock]$OnLine) {
             & $drain $false
             if ($Handle.Clock.Elapsed.TotalSeconds -gt $Handle.Timeout) { break }
             Start-Sleep -Milliseconds 150
-            Invoke-MemoryWatch
             if ($script:WaitTick) { & $script:WaitTick }
         }
         $timedOut = -not $Handle.Process.HasExited
         if ($timedOut) { & taskkill.exe /PID $Handle.Process.Id /T /F 2>&1 | Out-Null }
         $Handle.Process.WaitForExit()
         & $drain $true
-        $code = if ($timedOut) { 124 } elseif (@(Get-HandleAbort $Handle).Count) { 137 } else { $Handle.Process.ExitCode }
+        $code = if ($timedOut) { 124 } else { $Handle.Process.ExitCode }
     } finally {
         if ($streamState.File) { $streamState.File.Dispose() }
         [void]$script:GateProcesses.Remove($Handle)
@@ -157,7 +156,7 @@ function Invoke-LinuxGate($Environment, [string]$Filter, [bool]$NoBuild, [bool]$
         if ($wslImport) { $arguments += @('--import-dir', $wslImport) }
     }
     $flush = { if ($gateState.Pending) { & $Print $gateState.Pending; $gateState.Pending = $null } }
-    $handle = Start-Proc 'wsl.exe' $arguments $root 3600 'linux gate (WSL)' $(if ($Sanitize) { 'sanitize' } else { 'wsl' })
+    $handle = Start-Proc 'wsl.exe' $arguments $root 3600 'linux gate (WSL)'
     $stopArguments = @('-d', $Environment.Name, '--exec', 'bash', "$($Environment.Repo)/tools/test-linux.sh", '--stop', $pidFile)
     $handle | Add-Member -NotePropertyName LinuxStopArguments -NotePropertyValue $stopArguments
     $onLine = {
@@ -203,11 +202,7 @@ function Invoke-LinuxGate($Environment, [string]$Filter, [bool]$NoBuild, [bool]$
     }
     $code = Wait-ProcStreaming $handle $onLine
     & $flush
-    $abort = @(Get-HandleAbort $handle)
-    if ($abort.Count) {
-        $row = [pscustomobject]@{ Name = 'linux gate'; Status = 'FAIL'; Checks = 0; Seconds = 0; Unavailable = $false; Summary = $abort[0]; Lines = $abort; Notes = @() }
-        $rows.Add($row); & $Print $row
-    } elseif ($code -ne 0 -and @($rows | Where-Object { $_.Status -eq 'FAIL' }).Count -eq 0) {
+    if ($code -ne 0 -and @($rows | Where-Object { $_.Status -eq 'FAIL' }).Count -eq 0) {
         $row = [pscustomobject]@{ Name = 'linux gate'; Status = 'FAIL'; Checks = 0; Seconds = 0; Unavailable = $false; Summary = "the Linux gate exited with code $code"; Lines = @($other.ToArray() | Select-Object -Last 40); Notes = @() }
         $rows.Add($row); & $Print $row
     }

@@ -54,6 +54,7 @@ SHADERS = [
     ("WATER_MASK_FRAG", "water_mask.frag", "frag"),
     ("GEOMETRY_VERT", "geometry.vert", "vert"),
     ("GEOMETRY_FRAG", "geometry.frag", "frag"),
+    ("TL_SHADED_VERT", "tl_shaded.vert", "vert"),
 ]
 
 # The same sources built again with a define: (enum, source, stage, define). Their modules need the device features the

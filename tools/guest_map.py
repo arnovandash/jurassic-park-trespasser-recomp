@@ -30,7 +30,8 @@ from pathlib import Path
 
 from common import ANALYSIS_DIR, CONFIG_DIR, GUEST_MAPS_DIR, PCRECOMP_DIR, PROFILES_DIR, ROOT, TARGET, sha256_of
 
-ADDRESS = re.compile(r"(?:0x|sub_|lift_hook_|GUEST_OVERRIDE\(|LIFT_HOOK\()([0-9A-Fa-f]{6,8})[uUlL]*\b")
+ADDRESS = re.compile(r"(?:0x|sub_|lift_hook_|GUEST_OVERRIDE\(|LIFT_HOOK\(|LIFT_REGION\(|(?<=LIFT_REGION\([0-9A-F]{8}, ))"
+                     r"([0-9A-Fa-f]{6,8})[uUlL]*\b")
 GUEST_LO, GUEST_HI = 0x401000, 0x750000
 MAPS = ANALYSIS_DIR / "maps"
 
@@ -50,11 +51,24 @@ def read_pe(path):
     return b, base, size, sections
 
 
+def installed_exe(profile_id):
+    folder = ROOT / "game" / "versions" / profile_id
+    for name in ("trespass.exe", "guest.img"):
+        if (folder / name).exists():
+            return folder / name
+    return None
+
+
+def engine_exe():
+    installed = ROOT / "game" / TARGET["installed_name"]
+    return installed if installed.exists() else profile_exe("en-116")
+
+
 def profile_exe(profile_id):
-    from_version = ROOT / "game" / "versions" / profile_id / "trespass.exe"
-    if from_version.exists():
-        return from_version
-    sys.exit(f"{from_version} is missing: import the {profile_id} disc with the launcher, or pass --exe")
+    found = installed_exe(profile_id)
+    if found:
+        return found
+    sys.exit(f"no trespass.exe or guest.img in game/versions/{profile_id}: import its disc with the launcher, or pass --exe")
 
 
 class Image:
@@ -402,7 +416,7 @@ class Mapper:
 
 
 COMMENT = re.compile(r"/\*.*?\*/|//[^\n]*", re.S)
-COLOUR_FILES = {"src/host/pad_glyphs.c", "src/host/guest_profile.c"}
+COLOUR_FILES = {"src/host/pad_glyphs.c", "src/host/guest_profile.c", "src/host/guest_subsystems.h"}
 
 
 def excluded_literals():
@@ -450,10 +464,7 @@ def main():
     ap.add_argument("--write", action="store_true")
     ap.add_argument("--exe", type=Path)
     args = ap.parse_args()
-    engine = ROOT / "game" / TARGET["installed_name"]
-    if not engine.exists():
-        engine = ROOT / "game" / "versions" / "en-116" / "trespass.exe"
-    base = load_image(engine)
+    base = load_image(engine_exe())
     refs = host_addresses()
     for profile in args.profiles:
         exe = args.exe or profile_exe(profile)

@@ -173,9 +173,15 @@ typedef struct {
     int apply_gamma;         /* 0 = copy.frag, 1 = present.frag (gamma LUT) */
     int point_filter;        /* 0 = linear clamp, 1 = nearest clamp */
     const float* norm_rect;  /* NULL = full [0,0,1,1] */
+    int window_rect;         /* norm_rect is in the whole window, not in the picture's rect */
 } jpt_vk_layer_opts_t;
 
 jpt_vk_renderer_t* jpt_vk_renderer_create(const jpt_vk_renderer_desc_t* desc, char* err, size_t err_cap);
+/* Draws whose state is shaded take vertices with vertex_shade.h words; materials below count never change. */
+int jpt_vk_renderer_shade_ready(const jpt_vk_renderer_t* r);
+void jpt_vk_renderer_shade_materials(jpt_vk_renderer_t* r, const uint32_t (*materials)[4], uint32_t count);
+/* 1024 entries and 4 constants (vertex_shade_fog_params_t) a table; tables below count never change. */
+void jpt_vk_renderer_shade_fog(jpt_vk_renderer_t* r, const float* tables, const float* params, uint32_t count);
 void jpt_vk_renderer_destroy(jpt_vk_renderer_t* r);
 
 const jpt_vk_context_t* jpt_vk_renderer_context(const jpt_vk_renderer_t* r);
@@ -236,6 +242,10 @@ void jpt_vk_renderer_set_ao_params(jpt_vk_renderer_t* r, int level, float tan_ha
 jpt_vk_draw_result_t jpt_vk_renderer_draw(jpt_vk_renderer_t* r, const jpt_render_state_t* state, jpt_render_prim_t prim,
                                           const jpt_render_vertex_t* verts, uint32_t vert_count,
                                           const uint16_t* indices16, const uint32_t* indices32, uint32_t index_count);
+/* As jpt_vk_renderer_draw for vertices in guest pixels: x and y scale to the target as they are copied into the ring. */
+jpt_vk_draw_result_t jpt_vk_renderer_draw_scaled(jpt_vk_renderer_t* r, const jpt_render_state_t* state, jpt_render_prim_t prim,
+                                                 const jpt_render_vertex_t* verts, uint32_t vert_count, const uint16_t* indices16,
+                                                 uint32_t index_count, float scale_x, float scale_y);
 
 /* 2D / Overlay / Frontend HD / Loading HD / Video RGBA layer submission */
 void jpt_vk_renderer_submit_layer_rgba(jpt_vk_renderer_t* r, jpt_render_layer_t layer, const uint8_t* rgba,
@@ -276,6 +286,7 @@ typedef struct {
     uint32_t cmd_count;
     const jpt_vk_ui_texture_t* textures;
     uint32_t texture_count;
+    const float* area; /* where display_size lands: x0, y0, x1, y1 in [0..1] of the whole window; NULL: the picture's rect */
 } jpt_vk_ui_draw_t;
 
 int jpt_vk_renderer_submit_ui(jpt_vk_renderer_t* r, const jpt_vk_ui_draw_t* draw);

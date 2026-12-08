@@ -3,3 +3,5 @@
 0002-native32-runtime-dispatch-table.patch
 0003-native32-hold-range.patch
 0004-clang-cl-warnings.patch
+0005-recomp32-plain-guest-memory.patch
+0006-recomp32-backedge-barrier.patch

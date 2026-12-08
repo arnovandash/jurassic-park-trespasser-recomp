@@ -7,6 +7,7 @@
 
 #include "guest_memory.h"
 #include "guest_ptr.h"
+#include "jpt_render_queue.h"
 #include "jpt_sync.h"
 #include "linux_fake_guest.h"
 #include "linux_hle.h"
@@ -254,6 +255,42 @@ static void test_time_split(void) {
     CHECK(split.clock_reads >= 4 && lx_spine_clock_cost_ns() > 0.0, "the profiler counts its own clock reads (%llu)", split.clock_reads);
     lx_spine_take_time_split(&split);
     CHECK(split.imports == 0 && split.ms[LX_TIME_RELEASED] < 15.0, "taking the split starts a new one");
+    CHECK(run_call(&c) == LX_OK, "the blocking import returns again");
+    {
+        const int64_t until = jpt_rq_now_ns() + 20000000;
+        while (jpt_rq_now_ns() < until) {}
+    }
+    lx_spine_take_time_split(&split);
+    CHECK(split.cpu_ms >= 10.0 && split.cpu_ms < 15.0 + split.ms[LX_TIME_RELEASED],
+          "the thread's processor time counts 20 ms of spinning, not the 20 ms sleep (%.2f ms, released %.2f ms)", split.cpu_ms,
+          split.ms[LX_TIME_RELEASED]);
+}
+
+/* The per-import profile counts what the presenting thread called, per scope, and stops counting when switched off. */
+static void test_import_profile(void) {
+    call_t c;
+    lx_import_cost_t top[4];
+    unsigned n;
+    memset(&c, 0, sizeof c);
+    c.va = FAKE_BLOCKING;
+    c.argc = 1;
+    c.args[0] = 0x52u;
+    lx_spine_import_profile_enable(1);
+    lx_spine_import_profile_frame(0);
+    CHECK(run_call(&c) == LX_OK, "the blocking import returns for the profile");
+    lx_spine_import_profile_frame(1);
+    CHECK(run_call(&c) == LX_OK, "and in a gameplay frame");
+    n = lx_spine_import_costs(0, top, 4);
+    CHECK(n >= 1 && top[0].name && !strcmp(top[0].name, "test!block") && top[0].calls == 2 && top[0].ms >= 25.0,
+          "the session has the blocking import twice, inclusive of its sleeps (%u: %s, %llu calls, %.2f ms)", n,
+          n && top[0].name ? top[0].name : "?", n ? top[0].calls : 0ull, n ? top[0].ms : 0.0);
+    n = lx_spine_import_costs(1, top, 4);
+    CHECK(n >= 1 && top[0].calls == 1 && top[0].ms >= 12.0, "gameplay has only the call made in its frame (%u: %llu calls)", n,
+          n ? top[0].calls : 0ull);
+    lx_spine_import_profile_enable(0);
+    CHECK(run_call(&c) == LX_OK, "the import runs with the profile off");
+    n = lx_spine_import_costs(0, top, 4);
+    CHECK(n >= 1 && top[0].calls == 2, "and is not counted (%llu calls)", n ? top[0].calls : 0ull);
 }
 
 typedef struct {
@@ -295,6 +332,35 @@ static void test_guest_threads(void) {
     lx_thread_attach(s_thread);
 }
 
+static volatile int s_holder_ready;
+
+static uint32_t holder_main(void* arg) {
+    lx_thread_t* t = lx_thread_new(256 * 1024);
+    (void)arg;
+    lx_thread_attach(t);
+    __atomic_store_n(&s_holder_ready, 1, __ATOMIC_SEQ_CST);
+    jpt_sleep_ms(30);
+    lx_thread_detach();
+    lx_thread_free(t);
+    return 0;
+}
+
+/* A presenting thread that waits 8 ms or more for the machine records who held it and for how long. */
+static void test_long_wait_is_named(void) {
+    lx_long_wait_t before, after;
+    jpt_thread_t* holder;
+    lx_spine_last_long_wait(&before);
+    lx_thread_detach();
+    holder = jpt_thread_create(holder_main, NULL);
+    for (int i = 0; i < 2000 && !__atomic_load_n(&s_holder_ready, __ATOMIC_SEQ_CST); i++) jpt_sleep_ms(1);
+    lx_thread_attach(s_thread);
+    lx_spine_last_long_wait(&after);
+    jpt_wait(jpt_thread_waitable(holder), 20000);
+    jpt_thread_destroy(holder);
+    CHECK(after.waits == before.waits + 1 && after.wait_ms >= 15.0, "a wait behind a 30 ms hold is recorded (%llu waits, %.2f ms)", after.waits, after.wait_ms);
+    CHECK(after.hold_ms >= 15.0 && after.import_va == 0, "and the holder's hold is named (%.2f ms, import 0x%08X)", after.hold_ms, after.import_va);
+}
+
 int main(void) {
     lx_table_t table;
     static lx_entry_t entries[32];
@@ -325,7 +391,9 @@ int main(void) {
     test_nested_calls();
     test_faults_are_results();
     test_time_split();
+    test_import_profile();
     test_guest_threads();
+    test_long_wait_is_named();
     lx_thread_detach();
     lx_thread_free(s_thread);
     hle_shutdown();

@@ -3,6 +3,7 @@
 #include <errno.h>
 #include <string.h>
 #include <sys/mman.h>
+#include <time.h>
 #include <unistd.h>
 
 #include "host_os.h"
@@ -92,16 +93,26 @@ int hos_decommit(uint8_t* at, size_t size) {
 int hos_protect(uint8_t* at, size_t size, int prot) { return hos_commit(at, size, prot); }
 
 int hos_accessible(const uint8_t* at, size_t len, int writable) {
+    const uint8_t need = (uint8_t)(writable ? HOS_PROT_RW : HOS_PROT_R);
     size_t first, last;
+    uint8_t low = 0xFF;
     if (!s_base || at < s_base || (size_t)(at - s_base) + (len ? len : 1) > s_size) return 0;
     first = (size_t)(at - s_base) / PAGE;
     last = ((size_t)(at - s_base) + (len ? len : 1) - 1) / PAGE;
-    for (; first <= last; first++)
-        if (s_state[first] < (writable ? HOS_PROT_RW : HOS_PROT_R)) return 0;
-    return 1;
+    if (first == last) return s_state[first] >= need;
+    /* No early exit, so the minimum is taken a vector of pages at a time. */
+    for (size_t i = first; i <= last; i++) low = s_state[i] < low ? s_state[i] : low;
+    return low >= need;
 }
 
 void hos_harden_dll_search(void) {}
 
 void hos_show_startup_error(const char* message) { (void)message; }
+
+int hos_thread_cpu(uint64_t* value) {
+    struct timespec ts;
+    if (clock_gettime(CLOCK_THREAD_CPUTIME_ID, &ts) != 0) return HOS_CPU_NONE;
+    *value = (uint64_t)ts.tv_sec * 1000000000u + (uint64_t)ts.tv_nsec;
+    return HOS_CPU_NS;
+}
 #endif

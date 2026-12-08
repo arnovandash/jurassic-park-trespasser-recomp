@@ -3921,6 +3921,24 @@ static void test_engine_texture_layout(void) {
     CHECK(l.regular == 0 && l.low_water_85 == 0 && l.high_water_95 == 0);
     l = engine_texture_layout(ENGINE_TEXTURE_MB_MODERN, 0x7FFFFFFFu, 1);
     CHECK(l.regular > 3 * engine_texture_layout(ENGINE_TEXTURE_MB_ORIGINAL, 0x7FFFFFFFu, 0).regular);
+    /* The JPT_TEXTURE_BUDGET_MB experiment: every candidate divides without a wrap, and above the 256 MB the 64-bit host
+     * reports while its renderer cannot tell its budget (linux_ddraw.c GetAvailableVidMem) the engine holds that size. */
+    {
+        static const unsigned candidates[] = { 96, 128, 192, 256, 384, 512 };
+        const engine_texture_layout_t reported = engine_texture_layout(256, 0x10000000u, 1);
+        for (unsigned i = 0; i < sizeof candidates / sizeof candidates[0]; i++) {
+            char text[8];
+            snprintf(text, sizeof text, "%u", candidates[i]);
+            l = engine_texture_layout(candidates[i], 0x10000000u, 1);
+            CHECK(engine_texture_budget_request(text) == candidates[i]);
+            CHECK(l.accepted && !l.overflow && l.image_cache == (int32_t)(ENGINE_IMAGE_CACHE_KB_MAX * 1024u) &&
+                  l.high_water_95 > l.low_water_85 && l.low_water_85 > 0);
+            CHECK(candidates[i] <= 256 ? l.total == (int32_t)((candidates[i] << 20) - 0x1C0000) : l.total == reported.total);
+        }
+        CHECK(!engine_texture_budget_request(NULL) && !engine_texture_budget_request("") && !engine_texture_budget_request("100") &&
+              !engine_texture_budget_request("1024") && !engine_texture_budget_request("128MB") &&
+              !engine_texture_budget_request("-96") && !engine_texture_budget_request("99999999999"));
+    }
     /* Less video memory than the budget: the engine takes the smaller. */
     CHECK(engine_texture_layout(ENGINE_TEXTURE_MB_MODERN, 16u << 20, 1).total == (16 << 20) - 0x120000);
     CHECK(engine_texture_layout(ENGINE_TEXTURE_MB_MODERN, 0xFFFFFFFFu, 1).total ==

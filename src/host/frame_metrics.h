@@ -53,6 +53,20 @@ typedef enum {
     FM_FIRST_USE_BUILDS,    /* pipelines created at their first draw in a frame (a stall the prewarm missed) */
     FM_GUEST_IMPORTS,       /* 64-bit host: imports the presenting guest thread called */
     FM_GUEST_CLOCK_READS,   /* 64-bit host: clock reads its time split took */
+    FM_TARGET_FILLED_PIXELS,  /* 64-bit host: CPU-copy pixels of a render target set by a capture or synthesis */
+    FM_TARGET_SCANNED_PIXELS, /* 64-bit host: CPU-copy pixels compared to find what the CPU drew */
+    FM_TARGET_FILL_SKIPPED_PIXELS, /* 64-bit host: capture pixels left alone, the copy and reference already held the mark */
+    FM_TARGET_PARALLEL_SCANS,      /* 64-bit host: compares split into row bands on the resource workers */
+    FM_GPU_TEXTURES_CREATED,  /* 64-bit host: renderer textures of every kind; the hits and misses are the guest's surfaces */
+    FM_FILE_READS,            /* 64-bit host: the guest's ReadFile calls */
+    FM_FILE_READ_BYTES,
+    FM_TARGET_PARALLEL_FILLS,      /* 64-bit host: captures split into tile-row bands on the resource workers */
+    FM_CPU_POLYGON_PIXELS,         /* 64-bit host: box pixels of the CPU polygons drawn into a screen raster */
+    FM_UPLOADS_NEW,                /* 64-bit host: texture uploads that created the GPU texture */
+    FM_UPLOADS_FULL,               /* 64-bit host: whole-texture re-uploads (change of format, key, palette or stale) */
+    FM_UPLOADS_PARTIAL,            /* 64-bit host: dirty-rectangle updates */
+    FM_UPLOADS_DEMOTED,            /* 64-bit host: textures turned dynamic (mips dropped) by repeated uploads */
+    FM_TEXTURE_BANDED_UPLOADS,     /* 64-bit host: texture conversions and mip chains split into row bands on the workers */
     FM_COUNTERS
 } fm_counter_t;
 
@@ -78,12 +92,16 @@ typedef enum {
     FM_T_GUEST_IMPORTS,    /* host work inside its imports, the guest callbacks they make excluded */
     FM_T_GUEST_RELEASED,   /* the machine let go: sleeps, waits, yields */
     FM_T_GUEST_MACHINE,    /* waiting to take the machine back */
+    FM_T_GUEST_ON_CPU,     /* of the four above, the time the thread was running on a processor */
     FM_T_FLIP_TARGET,      /* 64-bit host Flip: the target's CPU and GPU pixels reconciled */
     FM_T_FLIP_FRONTEND,    /* the HD frontend and loading screen layers */
     FM_T_FLIP_HOST_LAYER,  /* the host overlay layer drawn on the CPU */
     FM_T_FLIP_PANEL,       /* the HUD and menus recorded for the GPU */
     FM_T_FLIP_PRESENT,     /* the renderer's frame: composition, effects, recording, submission, pacing */
     FM_T_FIRST_USE_BUILD,/* time in first-use pipeline creation inside frames */
+    FM_T_RASTER_LOCK,    /* 64-bit host: the CPU polygon Lock path of the guest thread */
+    FM_T_DRAW_RECORD,    /* recorded DrawPrimitive calls: the record (one in eight timed, scaled) */
+    FM_T_DRAW_REPLAY,    /* the replay of the recorded draws, wherever the flush ran */
     FM_TIMERS
 } fm_timer_t;
 
@@ -102,6 +120,11 @@ enum { FM_CLOSED_OVERLAY = 1u, FM_CLOSED_WINDOW = 2u };
 #define FM_BIN_MS 0.1
 #define FM_BINS 2000u
 
+/* The GPU timeline of a frame between timestamps: the scene's draws, the water composition, the copy of the picture into
+ * the window's frame (gamma), ambient occlusion with the geometry overlay, and the window pass (panel, frontend,
+ * overlays, bars). Gaps where the GPU waited for the CPU fall inside the stage that was open. */
+typedef enum { FM_GPU_SCENE, FM_GPU_WATER, FM_GPU_COMPOSE, FM_GPU_AO, FM_GPU_WINDOW, FM_GPU_STAGES } fm_gpu_stage_t;
+
 typedef struct {
     unsigned long long frames, rendered, stalls, gpu_samples;
     double seconds, fps, rendered_fps;
@@ -119,7 +142,8 @@ typedef struct {
     /* GPU execution: time the GPU spent on the frame's command buffers. GPU elapsed: the GPU timeline from the frame's
      * first timestamp to its last, any wait for the CPU in between included. */
     double gpu_ms, gpu_max_ms, gpu_elapsed_ms, gpu_elapsed_max_ms;
-    unsigned long long gpu_elapsed_samples;
+    unsigned long long gpu_elapsed_samples, gpu_stage_samples;
+    double gpu_stage_ms[FM_GPU_STAGES];
     double per_frame[FM_COUNTERS];
     double timer_ms[FM_TIMERS];
 } fm_summary_t;
@@ -129,12 +153,21 @@ void fm_reset(void);
 /* Detail (GPU timestamps, backend CPU timers) is collected only while the performance overlay or --perf-log asks for it. */
 void fm_set_detail(int on);
 int fm_detail(void);
+/* Deep telemetry: sampled stage timers inside hot host paths (draws, imports). Off unless --perf-log asks and JPT_PERF_DETAIL is not off. */
+void fm_set_deep(int on);
+int fm_deep(void);
 
 void fm_count(fm_counter_t c, uint64_t n);
 void fm_time(fm_timer_t t, double ms);
 /* GPU frame times read back asynchronously, for an earlier frame. */
 void fm_gpu_sample(double ms);
 void fm_gpu_elapsed_sample(double ms);
+/* ms[FM_GPU_STAGES]: the stages of one frame's GPU timeline; a stage without a timestamp is 0. */
+void fm_gpu_stage_sample(const double* ms);
+/* The same from the Vulkan renderers' timestamp sums over `samples` frames: the scene, everything after the scene (post), its
+ * ambient occlusion and the window layers with the present. The composition stage is what remains of post; Vulkan does not
+ * time the water composition apart from the scene. */
+void fm_gpu_stage_sample_sums(double scene_ms, double post_ms, double ao_ms, double window_ms, double samples);
 /* The present call that is about to make a frame visible: how long the CPU waited in it. */
 void fm_note_present(double ms);
 void fm_frame_rendered(void);
@@ -169,14 +202,61 @@ int fm_format_resources(const fm_summary_t* s, unsigned workers, char* out, size
 int fm_format_guest(const fm_summary_t* s, double clock_ns, char* out, size_t cap);
 /* The 64-bit host's Flip split into its stages; 0 where nothing timed them. */
 int fm_format_flip(const fm_summary_t* s, char* out, size_t cap);
+/* The GPU timeline split by stage; 0 where no frame carried stage timestamps. */
+int fm_format_gpu_stages(const fm_summary_t* s, char* out, size_t cap);
 /* The cost of one clock read the guest line charges to profiling. */
 void fm_set_clock_cost(double ns);
 /* The worker count fm_log_summary prints with the resources line. */
 void fm_set_resource_workers(unsigned threads);
 
 typedef void (*fm_log_fn)(const char* line);
-/* The session and gameplay lines for the normal log. */
+/* The session and gameplay lines for the normal log, then the gameplay pacing and its slowest frames. */
 void fm_log_summary(fm_log_fn log);
+
+#define FM_PACING_LIMITS 6
+#define FM_PACING_SPANS 3
+#define FM_SLOW_FRAME_MS 33.33
+#define FM_SLOW_KEEP 8u
+extern const double fm_pacing_limit_ms[FM_PACING_LIMITS];
+extern const unsigned fm_pacing_span_s[FM_PACING_SPANS];
+
+typedef struct {
+    double at_s, interval_ms, cpu_ms, present_ms, memory_available_mb;
+    double queue_wait_ms, pacing_wait_ms, swap_wait_ms; /* what the guest thread waited for inside the interval */
+    int memory_low;
+    double timers[FM_TIMERS];
+    uint64_t counters[FM_COUNTERS];
+} fm_slow_frame_t;
+
+/* The frames of the gameplay scope inside or over the 60 FPS budget (fm_pacing_limit_ms[0]): their counts, summed
+ * intervals, timers and counters, so the two classes can be compared per frame. */
+#define FM_BUDGET_MS 16.67
+typedef struct {
+    unsigned long long frames;
+    double interval_ms, timers[FM_TIMERS];
+    uint64_t counters[FM_COUNTERS];
+} fm_budget_class_t;
+
+/* The gameplay scope's frame pacing. A profiler that counts every gameplay frame sees frames + warmup_frames + stall_frames. */
+typedef struct {
+    unsigned long long frames, warmup_frames, stall_frames, over[FM_PACING_LIMITS];
+    unsigned long long slow_frames, memory_low_frames, slow_memory_low;
+    /* The mean frame time of the slowest unbroken gameplay run of at least fm_pacing_span_s seconds and when it ended,
+     * in session seconds; 0 while no run was that long. */
+    double worst_ms[FM_PACING_SPANS], worst_end_s[FM_PACING_SPANS];
+    unsigned kept;
+    fm_slow_frame_t slow[FM_SLOW_KEEP]; /* the slowest frames over FM_SLOW_FRAME_MS, slowest first */
+    fm_budget_class_t within_budget, over_budget;
+} fm_pacing_t;
+
+void fm_pacing(fm_pacing_t* out);
+/* The host's latest memory sample, which the slow frames carry. */
+void fm_note_memory(int low, double available_mb);
+int fm_format_pacing(const fm_pacing_t* p, char* out, size_t cap);
+void fm_format_slow_frame(const fm_slow_frame_t* f, unsigned rank, char* out, size_t cap);
+/* What the frames over FM_BUDGET_MS spent more than the frames inside it, by timer and counter, largest growth first;
+ * 0 (nothing written) while no gameplay frame was over the budget. */
+int fm_format_budget(const fm_pacing_t* p, char* out, size_t cap);
 
 /* Which slot of a timestamp query ring a frame may use. Results are collected only once ready, so a frame whose slot is
  * still in flight goes untimed instead of waiting. */

@@ -44,9 +44,12 @@ static void yield(uint32_t eax, uint32_t ecx, uint32_t edx, uint32_t ebx, uint32
     recomp_yield_hook();
 }
 
-static __forceinline void backedge(uint32_t eax, uint32_t ecx, uint32_t edx, uint32_t ebx, uint32_t esp, uint32_t ebp,
-                                   uint32_t esi, uint32_t edi) {
-    if (++g_backedges >= RECOMP_YIELD_EVERY && recomp_yield_hook) yield(eax, ecx, edx, ebx, esp, ebp, esi, edi);
+/* 1 when the machine was yielded. */
+static __forceinline int backedge(uint32_t eax, uint32_t ecx, uint32_t edx, uint32_t ebx, uint32_t esp, uint32_t ebp,
+                                  uint32_t esi, uint32_t edi) {
+    if (++g_backedges < RECOMP_YIELD_EVERY || !recomp_yield_hook) return 0;
+    yield(eax, ecx, edx, ebx, esp, ebp, esi, edi);
+    return 1;
 }
 
 /* The x87 sequence at 0x00630DFD in its order: two products summed, the third added, then d and the epsilon, each
@@ -69,11 +72,13 @@ static __forceinline uint32_t plane_side_bits(uint32_t plane, uint32_t point) {
  * point behind each of its planes (the float's sign bit set). */
 void occlusion_test(void) {
     uint32_t esp0, sp, eax, ebx, ecx, edx, esi, edi, ebp, entry_ebx, entry_ebp, entry_esi, entry_edi;
-    int planes_run = 0;
+    int planes_run = 0, yielded = 0;
     if (g_alias_entry && occlusion_test_lifted) {
         occlusion_test_lifted();
         return;
     }
+    const uint32_t entry_eax = g_eax, entry_ecx = g_ecx, entry_edx = g_edx, points = rd32(g_esp + 8);
+    const __typeof__(g_backedges) entry_backedges = g_backedges;
     g_cur_func = OCCLUSION_TEST_VA;
     esp0 = g_esp;
     sp = esp0 - 0x1C;
@@ -114,13 +119,14 @@ void occlusion_test(void) {
                 eax = rd32(eax + 0x2C);
                 for (;;) {
                     uint32_t bits = plane_side_bits(eax, ecx);
+                    if ((bits & 0x7FFFFFFFu) > 0x7F800000u && !yielded && occlusion_test_lifted) goto nan_side;
                     planes_run = 1;
                     wr32(esp0 - 8, bits);
                     ebx = bits >> 31;
                     if (!ebx) goto fails;
                     esi++;
                     eax += 0x10;
-                    backedge(eax, ecx, edx, ebx, sp, ebp, esi, edi);
+                    yielded |= backedge(eax, ecx, edx, ebx, sp, ebp, esi, edi);
                     if (esi >= edi) break;
                 }
                 eax = rd32(esp0 - 4);
@@ -130,7 +136,7 @@ void occlusion_test(void) {
             edx += 0xC;
             wr32(esp0 + 8, ecx);
             if (ecx >= esi) goto occluded;
-            backedge(eax, ecx, edx, ebx, sp, ebp, esi, edi);
+            yielded |= backedge(eax, ecx, edx, ebx, sp, ebp, esi, edi);
         }
     fails:
         eax = rd32(esp0 - 0xC) + 1;
@@ -138,7 +144,7 @@ void occlusion_test(void) {
         edx = rd32(ecx);
         wr32(esp0 - 0xC, eax);
         if (eax >= edx) goto visible;
-        backedge(eax, ecx, edx, ebx, sp, ebp, esi, edi);
+        yielded |= backedge(eax, ecx, edx, ebx, sp, ebp, esi, edi);
     }
 
 occluded:
@@ -164,4 +170,20 @@ done:
     g_flag_b = 0xC;
     g_flag_cf = (esp0 - 0xC) + 0xC < esp0 - 0xC;
     g_esp = esp0 + 4;
+    return;
+
+    /* A NaN's sign decides the answer and follows the operand order a compiler picked: the lifted body starts over, from the
+     * entry state. Only while nothing was yielded: until then nothing outside this frame has seen the call. */
+nan_side:
+    wr32(esp0 + 8, points);
+    g_eax = entry_eax;
+    g_ecx = entry_ecx;
+    g_edx = entry_edx;
+    g_ebx = entry_ebx;
+    g_ebp = entry_ebp;
+    g_esi = entry_esi;
+    g_edi = entry_edi;
+    g_esp = esp0;
+    g_backedges = entry_backedges;
+    occlusion_test_lifted();
 }

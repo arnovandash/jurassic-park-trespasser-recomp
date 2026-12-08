@@ -630,7 +630,8 @@
   {
    "files": [
     "ui_canvas.c",
-    "cpu_polygons.c"
+    "cpu_polygons.c",
+    "gpu_polygons.c"
    ],
    "names": [
     "RASTER_SURFACE"
@@ -644,7 +645,8 @@
     "cpu_polygons.c",
     "game_text.c",
     "tutorial_prompts.c",
-    "overlay_text.c"
+    "overlay_text.c",
+    "gpu_polygons.c"
    ],
    "names": [
     "RASTER_DISPLAY_W",
@@ -1106,7 +1108,8 @@
     "RASTER_VERTEX_SIZE"
    ],
    "files": [
-    "cpu_polygons.c"
+    "cpu_polygons.c",
+    "gpu_polygons.c"
    ],
    "set": "RasterVertex",
    "kind": "size"
@@ -1259,7 +1262,8 @@
    ],
    "files": [
     "cpu_polygons.c",
-    "planar_gradient.c"
+    "planar_gradient.c",
+    "gpu_polygons.c"
    ],
    "class": "CScreenRenderDWI"
   },
@@ -1835,6 +1839,77 @@
     "level_actions.c"
    ],
    "class": "CInstance"
+  },
+  {
+   "names": [
+    "@*"
+   ],
+   "files": [
+    "gpu_polygons.c"
+   ],
+   "set": "GpuSpans",
+   "kind": "code"
+  },
+  {
+   "names": [
+    "@*",
+    "SCAN_BYTES",
+    "TRI_BYTES",
+    "INC_BYTES"
+   ],
+   "files": [
+    "span_kernels.c"
+   ],
+   "set": "SpanKernelSites",
+   "kind": "code"
+  },
+  {
+   "names": [
+    "FRAME_BELOW"
+   ],
+   "files": [
+    "render_bounds.c"
+   ],
+   "set": "RenderBounds",
+   "kind": "code"
+  },
+  {
+   "names": [
+    "@*"
+   ],
+   "files": [
+    "geometry_kernels.c"
+   ],
+   "set": "GeometryKernelSites"
+  },
+  {
+   "names": [
+    "@*"
+   ],
+   "files": [
+    "lift_regions.c"
+   ],
+   "set": "LiftRegionSites"
+  },
+  {
+   "names": [
+    "TL_STRIDE"
+   ],
+   "files": [
+    "lift_regions.c"
+   ],
+   "category": "TYPE_LAYOUT",
+   "reason": "the size of a D3DTLVERTEX, which Direct3D fixes"
+  },
+  {
+   "names": [
+    "POLYGON_SIZE"
+   ],
+   "files": [
+    "polygon_partition.c"
+   ],
+   "set": "PartitionSites",
+   "kind": "size"
   }
  ],
  "sets": {
@@ -2199,6 +2274,47 @@
     "0050FF90",
     "005100A0",
     "00510240"
+   ]
+  },
+  "GpuSpans": {
+   "functions": [
+    "0063D020",
+    "006402F0"
+   ]
+  },
+  "SpanKernelSites": {
+   "functions": [
+    "0063DC60",
+    "0063DA50",
+    "0063F360",
+    "0063F5E0",
+    "00640FE0"
+   ]
+  },
+  "RenderBounds": {
+   "functions": [
+    "0053A4A0"
+   ]
+  },
+  "GeometryKernelSites": {
+   "functions": [
+    "0048F760",
+    "0049FC80",
+    "00633720"
+   ]
+  },
+  "LiftRegionSites": {
+   "functions": [
+    "0055902E",
+    "0055B8E9",
+    "0055C917",
+    "0055CAAB",
+    "0055DB55"
+   ]
+  },
+  "PartitionSites": {
+   "functions": [
+    "0055DD20"
    ]
   }
  }

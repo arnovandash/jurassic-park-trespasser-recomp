@@ -3,7 +3,7 @@
 # starts the program, a window, a sound or the launcher. One log per run in build/logs/linux_build_NNN.log.
 #
 #   tools/build-linux.sh [--config RelWithDebInfo|Debug|Release] [--cc gcc|clang] [--no-lifted] [--tests] [--clean]
-#                        [--jobs N] [--build-dir DIR] [--sanitize]
+#                        [--jobs N] [--build-dir DIR] [--sanitize] [--target NAME]...
 # JPT_CMAKE_ARGS adds arguments to the configure step (for example -DFFMPEG_ROOT=<prefix> when FFmpeg is not installed system-wide).
 #
 # The executable is build/linux-work/bin/trespasser_recomp (or DIR/bin): a work product, never the artifact to run. The artifact is
@@ -21,12 +21,14 @@ sanitize=0
 jobs=$(nproc 2>/dev/null || echo 4)
 build_dir=$repo/build/linux-work
 
+only=()
 while [ $# -gt 0 ]; do
   case $1 in
     --config) config=$2; shift 2 ;;
     --cc) cc=$2; shift 2 ;;
     --no-lifted) lifted=OFF; shift ;;
     --tests) tests=1; shift ;;
+    --target) only+=("$2"); shift 2 ;;
     --clean) clean=1; shift ;;
     --sanitize) sanitize=1; shift ;;
     --jobs) jobs=$2; shift 2 ;;
@@ -106,6 +108,7 @@ sanitize_args=()
 targets=(trespasser_recomp)
 [ "$lifted" = ON ] && targets+=(jpt_lifted_linux)
 [ "$tests" = 1 ] && targets+=(jpt_linux_tests)
+[ ${#only[@]} -gt 0 ] && targets=("${only[@]}")
 
 {
   # shellcheck disable=SC2086

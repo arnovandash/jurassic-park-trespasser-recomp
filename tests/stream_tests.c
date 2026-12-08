@@ -763,6 +763,7 @@ static void test_memory_file(void) {
     memcpy(bytes, k_text, 10);
     file = stream_vfile_open_memory(bytes, 10);
     CHECK(file && stream_vfile_size(file) == 10 && stream_vfile_live() == live + 1);
+    CHECK(stream_vfile_is_memory(file));
     CHECK(stream_vfile_read(file, read, sizeof read, &got) && got == 10 && !memcmp(read, k_text, 10));
     CHECK(stream_vfile_read(file, read, 4, &got) && got == 0);
     CHECK(stream_vfile_seek(file, 8, 0, &position) && stream_vfile_read(file, read, 4, &got) && got == 2 && !memcmp(read, "89", 2));

@@ -47,6 +47,8 @@ static uint32_t s_rgba565[65536];
 static int s_rgba565_ready;
 static uint32_t* s_text_pixels;
 static size_t s_text_cap;
+static unsigned s_text_version;
+static tl_rect_t s_text_dirty;
 
 /* The game's text of this frame as the panel's software layer (debug_menu_win.c take_software_text_layer). */
 static int take_text_layer(dmp_text_layer_t* out) {
@@ -66,9 +68,14 @@ static int take_text_layer(dmp_text_layer_t* out) {
         uint32_t* grown = (uint32_t*)realloc(s_text_pixels, tw * th * sizeof *grown);
         if (!grown) return 0;
         s_text_pixels = grown;
+        s_text_version = 0;
         s_text_cap = tw * th;
     }
-    tl_expand(&v.dirty, s_rgba565, s_text_pixels, tw);
+    if (v.version != s_text_version || memcmp(&v.dirty, &s_text_dirty, sizeof v.dirty)) {
+        tl_expand(&v.dirty, s_rgba565, s_text_pixels, tw);
+        s_text_version = v.version;
+        s_text_dirty = v.dirty;
+    }
     out->texture = s_text_pixels;
     out->legacy_w = (int)v.w;
     out->legacy_h = (int)v.h;
@@ -77,6 +84,7 @@ static int take_text_layer(dmp_text_layer_t* out) {
     out->right = (int)v.dirty.right;
     out->bottom = (int)v.dirty.bottom;
     out->software_rgba = 1;
+    out->version = v.version;
     return 1;
 }
 
@@ -94,6 +102,17 @@ static void layer_frame(dmp_frame_t* f, int width, int height, float dpi_scale, 
     }
     debug_menu_fill_frame(f);
     if (!s_font_set) dmp_set_fallback_font_memory(lx_font_data, (size_t)lx_font_data_size), s_font_set = 1;
+}
+
+int lx_panel_build_gpu(struct dmp_gpu_draw_s* out, int width, int height, float dpi_scale, const float* scene,
+                       const char* counter) {
+    dmp_frame_t f;
+    dmp_text_layer_t text;
+    memset(&text, 0, sizeof text);
+    layer_frame(&f, width, height, dpi_scale, scene);
+    if (f.hud && take_text_layer(&text)) f.text_layer = &text;
+    if (counter && counter[0]) f.counter = counter;
+    return dmp_build_gpu(out, width, height, &f);
 }
 
 int lx_panel_draw_layer(uint8_t* rgba, int width, int height, float dpi_scale, const float* scene, const char* counter) {
@@ -132,4 +151,5 @@ void lx_panel_release(void) {
     free(s_text_pixels);
     s_text_pixels = NULL;
     s_text_cap = 0;
+    s_text_version = 0;
 }

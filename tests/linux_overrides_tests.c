@@ -146,7 +146,7 @@ static void run_on_guest(body_fn fn) {
 
 static void test_tables(void) {
     CHECK(override_registry_valid(&lift116_registry), "the override list is sorted, unique and every stable entry points at its lifted body");
-    CHECK(lx_lift116_override_count() == 83, "83 overrides are listed (%u)", lx_lift116_override_count());
+    CHECK(lx_lift116_override_count() == 90, "90 overrides are listed (%u)", lx_lift116_override_count());
     CHECK(lx_lift116_hook_count() == 31, "31 lift hooks are listed (%u)", lx_lift116_hook_count());
     CHECK(lift116_registry.count == lx_lift116_override_count(), "the registry holds the whole list");
 }
@@ -159,8 +159,24 @@ static const uint32_t k_shared[] = {
     0x00502970, 0x0051FD90, 0x0060FC10, 0x005F80B0, 0x005F8A20, 0x005F8B10, 0x00614F50, 0x004128A0,
     0x00477A40, 0x00477E00, 0x00478A30, 0x00492200, 0x005072D0, 0x00506270, 0x00506C00, 0x00506EB0, 0x00514FE0, 0x00543830,
     0x00547710, 0x005477E0,
-    0x0060E3F0, 0x00638670, 0x00630D90, 0x00559240, /* guest_kernels_install, with every renderer as on x86 */
+    0x0048F760, 0x0060E3F0, 0x00630D90, 0x00559240, /* guest_kernels_install, with every renderer */
+#if !defined(JPT_LIFTED_X87_LOCAL)
+    0x00638670, /* the wave step's kernel, slower than the lifted step with the x87 values in locals */
+#endif
 };
+
+/* Installed by lx_features_start since the native x64 host: the UI canvas (sub_00403520 .. sub_00417410), the menu selection
+   volume, the gameplay text font, the render polygon bounds, occlusion pass and sort kernels. */
+static const uint32_t k_host_features[] = {
+    0x00403520, 0x0040C780, 0x00417300, 0x00417380, 0x00417410, 0x00414D50, 0x0050E750, 0x0050E830, 0x0050EAF0, 0x0053A4A0, 0x0055DD20,
+    0x0052B250, 0x0052B340, 0x0052B3B0,
+};
+
+static int is_listed(const uint32_t* list, size_t count, uint32_t va) {
+    for (size_t i = 0; i < count; i++)
+        if (list[i] == va) return 1;
+    return 0;
+}
 
 static int gpu_yes(void) { return 1; }
 static unsigned gpu_generation(void) { return 0; }
@@ -228,13 +244,21 @@ static void test_install(void) {
         CHECK(ok, "the shared override of sub_%08X is installed", k_shared[i]);
         n += (unsigned)ok;
     }
-    CHECK(c.installed == n && c.required_refused == 0 && c.refused == 0, "%u installed, exactly the shared set (%u), no refusal (%u)", c.installed, n, c.refused);
+    unsigned host = 0;
+    for (unsigned i = 0; i < sizeof k_host_features / sizeof k_host_features[0]; i++) {
+        int ok = installed(k_host_features[i]);
+        CHECK(ok, "the host feature override of sub_%08X is installed", k_host_features[i]);
+        host += (unsigned)ok;
+    }
+    CHECK(c.installed == n + host && c.required_refused == 0 && c.refused == 0,
+          "%u installed, exactly the shared set (%u) and the host features (%u), no refusal (%u)", c.installed, n, host, c.refused);
     CHECK(c.installed + c.unused == c.listed, "what is not installed is unused, not failed (%u + %u of %u)", c.installed, c.unused, c.listed);
     for (unsigned i = 0; i < lift116_registry.count; i++) {
-        int shared = 0;
+        const uint32_t va = lift116_registry.entries[i].va;
         if (lift116_registry.entries[i].state != OVERRIDE_INSTALLED) continue;
-        for (unsigned j = 0; j < sizeof k_shared / sizeof k_shared[0]; j++) shared |= k_shared[j] == lift116_registry.entries[i].va;
-        CHECK(shared, "the installed override of sub_%08X belongs to the shared set", lift116_registry.entries[i].va);
+        CHECK(is_listed(k_shared, sizeof k_shared / sizeof k_shared[0], va) ||
+                  is_listed(k_host_features, sizeof k_host_features / sizeof k_host_features[0], va),
+              "the installed override of sub_%08X belongs to the shared set or the host features", va);
     }
     for (unsigned i = 0; i < lift116_registry.count; i++)
         CHECK(lift116_registry.entries[i].state != OVERRIDE_FAILED, "sub_%08X did not fail", lift116_registry.entries[i].va);
@@ -306,6 +330,9 @@ static void test_direct3d_hooks_of_every_lift(void) {
         }
 }
 
+static int s_skip_probe_calls;
+static void skip_probe(void) { s_skip_probe_calls++; }
+
 static void test_settings_choose(void) {
     jpt_config_t cfg;
     install_config(&cfg);
@@ -315,7 +342,8 @@ static void test_settings_choose(void) {
     cfg.skip_intro = 0;
     CHECK(lx_features_start(&cfg, "game", "en-116", NULL, NULL), "features start with the settings off");
     CHECK(!installed(0x004610D0), "Dual stow off: the stow handler stays the game's");
-    CHECK(!installed(0x00418AE0), "Skip Intro off: Play stays the game's");
+    CHECK(installed(0x00418AE0), "the HD video owns Play whatever Skip Intro says");
+    CHECK(skip_intro_try("menu	passintro", 0, skip_probe) == 0 && !s_skip_probe_calls, "Skip Intro off: the opening is not skipped");
     CHECK(installed(0x0040DA00) && installed(0x0051FD90) && installed(0x004F3FB0), "the always-on features are installed");
     lx_features_stop();
 }
@@ -1004,7 +1032,7 @@ static void body_polygon_submit(void) {
 }
 
 /* One fan through the override the x64 host installs at 0x00559240 (polygon_submit.c): the kernel reaches the lift's
- * _alloca_probe and lighting-table functions through GSUB and the device's methods through the guest vtable. */
+ * lighting-table function (and _alloca_probe from a page up) through GSUB and the device's methods through the guest vtable. */
 static void build_polygon(uint32_t region) {
     const uint32_t vertices = region + 0x200, a = region + 0x300, b = region + 0x340, mat = region + 0x400, fog = region + 0x600;
     s_poly_self = region;
@@ -1064,8 +1092,8 @@ static void test_kernel_lift_calls(void) {
         reset_calls();
         run_on_guest(body_polygon_submit);
         CHECK(!called(0x00559240), "the kernel drew the polygon itself, not the lifted fallback");
-        CHECK(s_alloca_calls == 1 && s_alloca_bytes == (((POLY_VERTICES << 5) + 3u) & ~3u),
-              "the kernel reserved the vertex buffer through the lift's _alloca_probe (%u calls, %u bytes)", s_alloca_calls, s_alloca_bytes);
+        CHECK(s_alloca_calls == 0, "the kernel reserved the %u-byte vertex buffer as the lift's _alloca_probe does below a page, without calling it "
+              "(%u calls)", ((POLY_VERTICES << 5) + 3u) & ~3u, s_alloca_calls);
         CHECK(s_lighting_calls == 1, "a material without its lighting table gets one through the lift's function (%u)", s_lighting_calls);
         CHECK(s_dev.stage_states == 1 && s_dev.address == 1, "wrap address mode sent once (%u, %u)", s_dev.stage_states, s_dev.address);
         CHECK(s_dev.render_states == 2 && s_dev.fog == 1 && s_dev.shade == 2, "fog and Gouraud shading sent (%u)", s_dev.render_states);

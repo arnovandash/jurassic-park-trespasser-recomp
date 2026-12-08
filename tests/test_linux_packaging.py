@@ -420,6 +420,20 @@ class Docs(unittest.TestCase):
         self.assertIn("Linux AppImage", user_data)
 
 
+class FilteredBuild(unittest.TestCase):
+    def test_a_filtered_run_builds_only_the_targets_of_its_rows(self):
+        import linux_gate
+        config = json.loads((ROOT / "tests" / "linux_suites.json").read_text(encoding="utf-8"))
+        needed = lambda text: linux_gate.build_targets(linux_gate.plan(config, ROOT, text))
+        self.assertEqual(needed("water_tests"), ["water_tests"])
+        self.assertEqual(needed("test_layout.py"), [])
+        script = (ROOT / "tools" / "test-linux.sh").read_text(encoding="utf-8")
+        self.assertIn('--targets "${filter[@]}"', script)
+        self.assertIn('extra+=(--target "$target")', script)
+        build = (ROOT / "tools" / "build-linux.sh").read_text(encoding="utf-8")
+        self.assertIn('targets=("${only[@]}")', build)
+
+
 class Executed(unittest.TestCase):
     """The checks that need a shell. They run in the Linux gate; on Windows they are skipped, never counted as a pass."""
 

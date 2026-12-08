@@ -59,18 +59,18 @@
 
 .PARAMETER Sanitize
   Runs only the Linux-specific suites of an AddressSanitizer + UndefinedBehaviorSanitizer build (a separate tree, slower); a
-  partial run, never part of the default. High-memory: one suite and one compiler at a time, gate limits of 20% and 25% of the RAM.
+  partial run, never part of the default. One suite and one compiler at a time.
 
 .PARAMETER TestJobs
   The most test processes at once (default 1; JPT_TEST_JOBS when this is not given). Above 1, only the suites marked Background run
-  beside the current one, never a heavy suite. The memory limits below still hold.
+  beside the current one, never a heavy suite.
 
 .PARAMETER BuildJobs
   The compilers at once for the Windows test targets, the Linux build and its FFmpeg and OpenSSL bootstraps (default 1;
-  JPT_BUILD_JOBS when this is not given). The memory limits below still hold.
+  JPT_BUILD_JOBS when this is not given).
 
 .PARAMETER LowMemory
-  Legacy alias, the same behavior as the default: every run is already the low-memory one. Accepted and ignored.
+  Legacy switch kept so existing command lines still run. Accepted and ignored: the gate has no memory limit.
 
 .PARAMETER Sequential
   Diagnostic: one suite at a time in strict list order whatever -TestJobs says; the Linux suites one at a time.
@@ -78,30 +78,22 @@
 .PARAMETER Resume
   Goes on after the last suite of the previous run that passed in list order (build\test-history\last-run.json), only when the
   git HEAD, the tracked changes, the untracked files, the game data, the parameters and the suite list are all the same; otherwise
-  it refuses and says why. The suite that failed or was stopped for memory runs again, as does working tree unchanged, the
+  it refuses and says why. The suite that failed runs again, as does working tree unchanged, the
   build steps and the whole Linux half. Without -Resume a run always starts from the first suite.
 
 .NOTES
-  Every run is memory-limited and works on a busy desktop, one stage at a time. The gate protects the machine by the RAM of its
-  own process tree (this PowerShell, cmd, ninja, cl, link, cmake, python, node, wsl.exe, the test programs and everything below
-  them; never other applications), watched about every 0.75 s:
-    hard limit       30% of the RAM: the stage (only its own process tree) is stopped and FAILS (MEMORY LIMIT EXCEEDED)
-    soft limit       25% of the RAM: no second stage starts beside a running one
-    warning below    2 GB free: LOW SYSTEM MEMORY is reported; nothing waits or stops for it
-    start floor      0.5 GB free: no new stage starts (CRITICAL SYSTEM MEMORY is reported while one runs, which goes on); with
-                     nothing running for 30 s there the gate stops (EMERGENCY SYSTEM MEMORY TOO LOW TO START NEXT STAGE)
-  Stage estimates (light 0.25, normal 0.75, heavy 1.5, build 2.0, wsl 2.0, sanitize 2.5 GB, or a suite's measured peak from the
-  history) are diagnostics; a serial stage never waits for them. The WSL VM's growth while a WSL stage runs counts for that stage when no other wsl.exe
-  is running. One test process and one compiler at a time by default, the Windows half before the Linux half. Durations are kept in build\test-history\timings.json (ignored by git) for the ETA;
-  JPT_TEST_ANIMATE=0 or 1 forces plain or animated progress.
+  The gate never holds back, stops or skips a stage for the RAM in use. Every process has a finite time limit, and an
+  interrupted run ends only the process trees it started, the Linux side of a WSL stage included. One test process and one
+  compiler at a time by default, the Windows half before the Linux half. Durations are kept in build\test-history\timings.json
+  (ignored by git) for the ETA; JPT_TEST_ANIMATE=0 or 1 forces plain or animated progress.
 
 .EXAMPLE
   .\tools\test.ps1
-  The whole gate under the memory limits, one suite and one compiler at a time.
+  The whole gate, one suite and one compiler at a time.
 
 .EXAMPLE
   .\tools\test.ps1 -TestJobs 2 -BuildJobs 2
-  More jobs by hand; the memory limits still hold.
+  More jobs by hand.
 #>
 [CmdletBinding()]
 param(
@@ -129,7 +121,6 @@ param(
 . (Join-Path $PSScriptRoot '_common.ps1')
 . (Join-Path $PSScriptRoot '_progress.ps1')
 . (Join-Path $PSScriptRoot '_test_history.ps1')
-. (Join-Path $PSScriptRoot '_memory_guard.ps1')
 . (Join-Path $PSScriptRoot '_test_runner.ps1')
 $callerEnvironment = Get-ProcessEnvironment
 $root = $script:RepoRoot
@@ -238,6 +229,7 @@ Add-Python $s @(
     , @('test_guest_module_lift.py', 'lifted guest DLL (MSVCIRT): config and manifest facts, sorted prefixed table, every jump target a lifted entry, no symbol collision, every code export and every code address held in its data lifted, no TLS, no forwarders')
     , @('test_selfmod_lift.py', 'lifted SelfMod: range, 46 entries equal to the executable, dispatch coverage of every lifted caller, cross-range calls, 44 patch sites as guest loads, nothing unlifted')
     , @('test_guest_dep_entries.py', 'ud2 entry traps over the dispatch tables of all three lifts: every entry in .text, the entries left untrapped pinned and shown reachable only from lifted code in each guest image')
+    , @('test_perf_counters.py', 'every guest section the frame metrics sample has a commit site in a source the 64-bit host builds; DrawPolygon and the CPU polygon Lock are timed once per call')
     , @('test_linux_artifact.py', 'the Linux artifact: deterministic source fingerprint, self-check against sources and contract, atomic staging that keeps the last validated binary, one canonical path')
     , @('test_linux_native_rules.py', 'Linux host source rules: no native x86 execution or executable mapping, no guest address used as a host pointer')
     , @('test_override_installs.py', 'every literal override install is a listed stable entry')
@@ -269,33 +261,37 @@ Add-Exes $s @(
 $s = 'Windows AMD64 host'
 foreach ($row in @(
         , @('linux_call_spine_tests', 'the call spine: guest calls, imports, SelfMod dispatch, machine lock', 20)
+        , @('linux_profile_tests', 'the sampling profile of the guest thread: bounded hit tables, Build 116 work groups, sampled runs of lifted code, an import and a blocking wait in the light and detailed modes, native inclusive samples, the hold pace and buckets, slow frames, the off mode', 62)
+        , @('linux_memory_tests', 'memory telemetry: the host cache budget by RAM size, the low-memory hysteresis, this process, the guest heap and a stand-in renderer video memory, once-a-second sampling', 29)
         , @('linux_guest_ptr_tests', 'guest pointers and strings at the window''s edges', 15)
         , @('linux_cs_tests', 'guest critical sections', 2)
         , @('linux_user32_tests', 'user32 HLE: windows, messages, dialogs', 80)
         , @('linux_gdi_tests', 'gdi32 HLE', 70)
         , @('linux_prompts_tests', 'the controls card, its hint and inline key glyphs drawn through the game''s text overlay, at every size and translated', 40)
-        , @('linux_ddraw_tests', 'DirectDraw HLE over guest memory', 70)
+        , @('linux_ddraw_tests', 'DirectDraw HLE over guest memory, gamma ramps with the presenters'' rounded channel widening', 70)
         , @('linux_display_tests', 'gameplay display of the 64-bit host: registry Width/Height, DirectDraw modes within the game''s 20-entry table, SetDisplayMode', 40)
         , @('presentation_tests', 'display plan and window presentation shared with the x86 host: box, gameplay screen, Hor+, mode list, mouse mapping', 100)
         , @('linux_crash_tests', 'the fatal fault report, from a real access violation in a child process', 14)
         , @('linux_boot_tests', 'headless boot of every installed version; the game''s font constructor and word wrap probed on each (DATA UNAVAILABLE without the game)', 0)
         , @('linux_stream_tests', 'file streams and the audio stream pool', 300)
         , @('linux_level_abort_tests', 'a level that cannot be loaded safely stops the game', 21)
-        , @('linux_d3d_tests', 'Direct3D HLE to the renderer interface, texhw packages', 500)
-        , @('linux_present_tests', 'where the guest''s frame and the host''s view-sized overlay land in the window, the HUD and menus handed to the GPU renderer, the window size request and its fit on 1080p, 1440p and 4K, guest mode changes that leave the window, the loading hold, and the HD video kept over the game''s own presents and laid out again when the window changes', 73)
-        , @('d3d11_seam_tests', 'Direct3D 11 behind the 64-bit host''s GPU operations on WARP with an offscreen target (no window): draws, overlays, presentation, sky, water, ASSAO, MSAA, filtering, textures, device loss, restarts, render thread, video pixels on the swap chain', 339)
+        , @('linux_d3d_tests', 'Direct3D HLE to the renderer interface, guest-vertex and in-place D3DTLVERTEX draws, batched draws (recorded and replayed together: same triangles, state order, texture lifetime, limits), parked textures, banded capture fills on the resource workers, batching in the game''s boot order (renderer chosen after the request, lost, replaced) with its refusal and flush counters, scenes joined across EndScene/BeginScene, growing batch buffers, Lock/Unlock/Load/_msize replaying the draws only for a surface they use, large scenes replayed at EndScene, a second device, texhw packages', 680)
+        , @('linux_present_tests', 'where the guest''s frame and the host''s view-sized overlay land in the window, the HUD and menus handed to the GPU renderer as Dear ImGui draw lists, where the GPU draws them (the view, for 4:3/16:9, 2D and gameplay, stretch and letterbox, windowed and fullscreen, 100/150/225% scale, resize), the window size request and its fit on 1080p, 1440p and 4K, guest mode changes that leave the window, the loading hold, and the HD video kept over the game''s own presents and laid out again when the window changes', 84)
+        , @('d3d11_seam_tests', 'Direct3D 11 behind the 64-bit host''s GPU operations on WARP with an offscreen target (no window): draws, overlays, presentation, sky, water, ASSAO, MSAA, filtering, textures, device loss, restarts, render thread, video pixels on the swap chain, the cost of a draw after other code used the caches', 350)
+        , @('texture_simd_tests', 'vectorised mip downsample (opaque and binary alpha) and coverage count against the per-texel reference; mip chains in row bands on the resource workers against one thread, with upload preparation timings', 60)
         , @('win64_timing_tests', 'Windows AMD64 sleep of the machine lock hand-over: a high-resolution wait, not the scheduler tick', 1)
         , @('linux_overrides_tests', 'the shared overrides and kernels over stub lifts: install sets, call forms, threads; polygon submission through the override with the lift''s GSUB callees bound and a thunk Direct3D device', 130)
         , @('linux_gamepad_tests', 'SDL3 gamepad layer over a fake backend: mapping, gameplay, menus, video skip through PeekMessageA (A, B, Start; held, unfocused, held into the next menu), hotplug, rumble', 70)
         , @('linux_hotkey_tests', 'host hotkeys and settings', 37)
         , @('linux_sdl_window_tests', 'SDL3 window backend on the dummy video driver: created hidden, fitted to the usable area, then shown; fullscreen and F11 restore the windowed rectangle', 37)
         , @('linux_startup_tests', 'the command line build.ps1 passes, a stray argument refused with its cause, the requested log file opened before the arguments are parsed', 25)
-        , @('linux_hle_tests', 'kernel32 and msvcrt HLE, UTF-8 paths with spaces and Cyrillic', 76)
+        , @('linux_hle_tests', 'kernel32 and msvcrt HLE, the native _ftol import thunk, UTF-8 paths with spaces and Cyrillic', 76)
         , @('linux_save_files_tests', 'saves and their pictures, x86 .jpg pictures included', 39)
         , @('update_tests', 'auto update of the AMD64 build: the 32-bit release upgrades to it, an x86 package is never installed over it', 250)
         , @('vulkan_policy_tests', 'renderer selection: the setting asked for and the renderer that draws, both in the session log', 400))) {
     Add-Suite $s 'exe' "win64:$($row[0])" $row[1] @{ MinChecks = $row[2]; Arch = 'x64'; Exe = $row[0] }
 }
+Add-Suite $s 'exe' 'win64:water_tests' 'the x64 host kernels the game runs (SelfMod span walkers, polygon submission, occlusion pass, polygon sort, render bounds, the TL vertex loops of the lift regions) against the lifted functions, byte for byte' @{ MinChecks = 0; Arch = 'x64'; Exe = 'water_tests'; QuickArguments = @('--quick') }
 
 $s = 'Input and controls'
 Add-Exes $s @(
@@ -330,9 +326,9 @@ Add-Exes $s @(
     , @('ce_gpu_tests', 'water refraction, deferred composition pixels and enhanced sky on a WARP device', 50)
     , @('video_tests', 'HD video presentation and GPU passes on a WARP device', 300)
     , @('video_focus_tests', 'video focus and pause policy', 20)
-    , @('water_tests', 'host water, occlusion, polygon and bump kernels against the lifted functions, byte for byte', 0, @{ QuickArguments = @('--quick') })
+    , @('water_tests', 'host water, occlusion, polygon, bump and SelfMod span kernels, the render bounds, occlusion pass and polygon sort against the lifted functions, byte for byte', 0, @{ QuickArguments = @('--quick') })
     , @('frontend_tests', 'HD front end, original-art menus, loading screens, save pictures, DDF text, retail level previews', 21000)
-    , @('frame_metrics_tests', 'frame pacing and renderer work: percentiles, 1% and 0.1% lows, CPU, present wait and late GPU samples, windows, gameplay warm-up and stalls, the last frame''s gameplay state for slow-frame accounting, Vulkan swap-chain waits kept out of CPU time, counters, log and overlay text, F6 modes', 40)
+    , @('frame_metrics_tests', 'frame pacing and renderer work: percentiles, 1% and 0.1% lows, CPU, present wait and late GPU samples, windows, gameplay warm-up and stalls, the last frame''s gameplay state for slow-frame accounting, Vulkan swap-chain waits kept out of CPU time, counters, log and overlay text, F6 modes, gameplay pacing (limits, sustained windows, slowest frames)', 40)
     , @('render_queue_tests', 'render thread queue: order, immutable packets, frame limit and backpressure, wraparound, stress, shutdown, worker failure, synchronous fallback, barriers by reason; frame rate limit, frame pacing and render thread metrics', 60)
     , @('resource_tests', 'resource workers: pool lifetime, deduplication, bounds, cancellation, inline runs, start and stop; shader and pipeline cache file validation; resources line (no texture jobs, recorded data unavailable without command lists); threaded metrics and queue high water', 35)
 )
@@ -446,7 +442,7 @@ $s = 'Vulkan renderer'
 Add-Exes $s @(, @('geometry_bridge_tests', 'native geometry bridge: retail profile layouts, checked guest reads, world and projection transforms, and diagnostic packet lifetime', 20))
 Add-Exes $s @(
     , @('vulkan_policy_tests', 'Vulkan 1.2 policy: renderer/auto backend, GPU selection & stable IDs, capability fallbacks, present mode, swapchain stress, pipeline key canonicalization, barriers, geometry, SPIR-V bundle', 40)
-    , @('vulkan_render_tests', 'Vulkan 1.2 headless offscreen parity fixtures: textures, alpha test, alpha blend, fog, Z-overlap, deferred water coverage and one composition after interfering draws at 1x/4x/8x, 60 water batches, launcher setting on and off, target recreation, enhanced sky, AO valid from its first frame, synthetic sea, foam and screen fade cube (every frame read from the first, no occlusion from the foam or the cube, 1x/4x/8x, immediate and threaded, renderer recreated, no validation errors where a validation layer is installed), readback, the last presented frame kept for the pause, GPU time of frames that submitted early, 0-leak resource lifetime', 20)
+    , @('vulkan_render_tests', 'Vulkan 1.2 headless offscreen parity fixtures: textures, guest-pixel vertices scaled as they are copied, alpha test, alpha blend, fog, Z-overlap, deferred water coverage and one composition after interfering draws at 1x/4x/8x, 60 water batches, launcher setting on and off, target recreation, enhanced sky, AO valid from its first frame, synthetic sea, foam and screen fade cube (every frame read from the first, no occlusion from the foam or the cube, 1x/4x/8x, immediate and threaded, renderer recreated, no validation errors where a validation layer is installed), readback, the last presented frame kept for the pause, GPU time of frames that submitted early, 0-leak resource lifetime', 20)
     , @('vulkan_dispatch_tests', 'Windows runtime Vulkan backend factory dispatch: requested/chosen/active semantics, explicit Vulkan no-silent-fallback, D3D11 guard, Vulkan/D3D11/Software/Auto vtable wiring', 10)
     , @('vulkan_runtime_tests', 'Windows Vulkan backend driven with the game''s Direct3D 6 sequence into an offscreen target: textures, texture-blend parity with the Direct3D reference, viewport, cull, depth, fog, dirty tracking, software polygons composited and read back, the pause background kept from the last presented frame, GPU perspective and bump polygons pixel for pixel, generated mipmap chains, the CPU time accounting and the backend overhead per draw; draws without textures, pipelines or draw calls fail', 40)
     , @('video_vulkan_tests', 'Vulkan video passes against the Direct3D 11 passes on shared synthetic frames (the images video_tests wrote): conversion and palette, smoothing, deblocking, newgame line reconstruction, stray row, side glow and the final Catmull-Rom filter, each within two levels and each failing without its stage; no validation errors', 40)
@@ -475,17 +471,17 @@ Add-Suite $s 'check' 'repository hygiene' 'no markers in strings, local paths, c
 Add-Suite $s 'check' 'git diff --check' 'no whitespace errors or conflict markers in changes, staged or not, nor in new files' @{ Run = 'Test-GitWhitespace' }
 Add-Suite $s 'check' 'working tree unchanged' 'no tracked, staged or untracked file changed, and game\ and user_data untouched' @{ Run = 'Test-TreeUnchanged'; Always = $true }
 
-# Memory class for the scheduler. Heavy: a GPU, WARP or Vulkan device, large images, compilers in WSL or nested gates. Checks run
-# inside this process and are light; everything else is normal.
+# Weight class for the scheduler: a heavy suite never runs beside another. Heavy: a GPU, WARP or Vulkan device, large images,
+# compilers in WSL or nested gates. Checks run inside this process and are light; everything else is normal.
 $heavySuites = 'host_tests', 'frontend_tests', 'debug_menu_tests', 'launcher_tests', 'ao_tests', 'ao_fog_tests', 'ce_gpu_tests',
     'video_tests', 'video_vulkan_tests', 'script_draw_tests', 'vulkan_policy_tests', 'vulkan_render_tests', 'vulkan_runtime_tests',
     'renderer_benchmark_d3d11_tests', 'renderer_benchmark_vulkan_tests', 'win64:d3d11_seam_tests', 'linux audio probe',
     'tests\gate_tests.ps1'
 foreach ($suite in $suites) {
-    $suite.Options['Memory'] = if ($heavySuites -contains $suite.Name) { 'heavy' } elseif ($suite.Kind -eq 'check') { 'light' } else { 'normal' }
+    $suite.Options['Weight'] = if ($heavySuites -contains $suite.Name) { 'heavy' } elseif ($suite.Kind -eq 'check') { 'light' } else { 'normal' }
 }
 
-$excludedTargets = @{}
+$excludedTargets = @{ 'jpt_linux_tests' = 'aggregate target of the AMD64 and Linux builds: it builds every test target, none of them is its own suite' }
 $helperTestFiles = @{
     'tests\renderer_workload.h' = 'command stream shared by renderer_benchmark_d3d11_tests and renderer_benchmark_vulkan_tests'
     'tests\video_fixtures.h' = 'synthetic video frames shared by video_tests and video_vulkan_tests'
@@ -508,7 +504,11 @@ $helperTestFiles = @{
     'tests\script_world.h' = 'shared model world of the script API suites (the engine side of jpt_script_engine.h): script_bindings_tests and script_instance_tests'
     'tests\texhw_fixture.h' = 'shared generator of synthetic texhw pictures: texhw_tests'
     'tests\console_presentation_checks.h' = 'console box, LOC text metrics and console backing checks shared by debug_menu_tests and linux_panel_tests'
+    'tests\geometry_cases.h' = 'the mesh point transform cases against the lifted function: water_tests'
+    'tests\vertex_shade_cases.h' = 'shared shaded vertices and the colours the processor computes from them: d3d11_seam_tests, vulkan_render_tests and linux_d3d_tests'
     'tests\overlay_fixture.h' = 'shared synthetic sea, foam and fade pictures and an inward-facing cube: ao_fog_tests and vulkan_render_tests'
+    'tests\linux_fake_text.h' = 'fake game text of the host overlay suites, implemented by tests\linux_fake_text.c: linux_gamepad_tests, linux_overrides_tests and linux_prompts_tests'
+    'tests\linux_profile_guest.h' = 'fake guest of linux_profile_tests, implemented by tests\linux_profile_guest.c, a source of that target'
 }
 $toolRole = @{
     'tools\_common.ps1' = 'helper dot-sourced by the tool scripts'
@@ -516,8 +516,7 @@ $toolRole = @{
     'tools\_gate_linux.ps1' = 'the Linux half of this script: WSL discovery, the Linux gate run and the feature parity; dot-sourced'
     'tools\_progress.ps1' = 'progress line, ETA and timing report of this script; dot-sourced, tested by tests\gate_tests.ps1'
     'tools\_test_history.ps1' = 'the local duration history of this script (build\test-history); dot-sourced, tested by tests\gate_tests.ps1'
-    'tools\_memory_guard.ps1' = 'the memory limits of this script: process tree sampling, stage estimates, critical and warning floors, soft and hard limits; dot-sourced, tested by tests\gate_tests.ps1'
-    'tools\_test_runner.ps1' = 'processes, job policy and the memory-aware suite scheduler of this script; dot-sourced, tested by tests\gate_tests.ps1'
+    'tools\_test_runner.ps1' = 'processes, job policy and the suite scheduler of this script; dot-sourced, tested by tests\gate_tests.ps1'
     'tools\linux_gate.py' = 'the Linux gate runner: run in WSL by tools/test-linux.sh'
     'tools\linux_probe.sh' = 'what a WSL distribution offers the Linux gate: run in WSL by this script'
     'tools\build.ps1' = 'builds the game: never run by the gate; checked statically by tests\build_script_tests.ps1'
@@ -552,6 +551,8 @@ $toolRole = @{
     'tools\stream_fix_pack.cpp' = 'developer tool target, not a test'
     'tools\translation_pack.cpp' = 'developer tool target, not a test'
     'tools\extract_lifted.cmake' = 'build helper'
+    'tools\extract_region.cmake' = 'build helper of the lift region differential tests (cmake/JptLinux.cmake)'
+    'tools\pgo.ps1' = 'maintainer: prints the profile-guided build steps and merges collected profiles; builds and starts nothing, never run by the gate'
     'tools\linux_audio_probe.sh' = 'run in WSL by the linux audio probe check'
     'tools\build-linux.sh' = 'builds the Linux executable: Linux only, never run by this gate'
     'tools\source_fingerprint.py' = 'the deterministic source fingerprint embedded in the Linux executable; run by the Linux gate, checked by tests\test_linux_artifact.py'
@@ -593,6 +594,7 @@ $toolRole = @{
     'tools\linux_suite_scan.py' = 'maintainer: which suites compile on Linux'
     'tools\lift_module.py' = 'maintainer: lifts the guest DLLs of config/guest_modules.json; run by tools/run_lift.py, checked by tests\test_guest_module_lift.py'
     'tools\lift_selfmod.py' = 'maintainer: lifts the SelfMod section; run by tools/run_lift.py, checked by tests\test_selfmod_lift.py'
+    'tools\kernel_unicorn.py' = 'development only, never run by the gate or packaged: Unicorn differential check of the host kernels against the original code of the game image, fed by water_tests --export; needs unicorn, pefile and an installed version'
 }
 
 function Group-InOrder([object[]]$Items) {
@@ -657,6 +659,22 @@ function Get-MsvcProblem {
 function Get-TestTargetsOfCMake {
     $text = [IO.File]::ReadAllText((Join-Path $root 'CMakeLists.txt'))
     return @([regex]::Matches($text, 'add_executable\(\s*([A-Za-z0-9_]+_tests)\b') | ForEach-Object { $_.Groups[1].Value } | Sort-Object -Unique)
+}
+
+# The AMD64 host's targets are declared by cmake\JptLinux.cmake, through jpt_linux_test() and jpt_windows_test().
+function Get-X64TestTargetsOfCMake {
+    $path = Join-Path $root 'cmake\JptLinux.cmake'
+    if (-not (Test-Path -LiteralPath $path)) { return @() }
+    $text = [IO.File]::ReadAllText($path)
+    return @([regex]::Matches($text, '(?m)^\s*(?:jpt_linux_test|jpt_windows_test|add_executable)\(\s*([A-Za-z0-9_]+_tests)\b') | ForEach-Object { $_.Groups[1].Value } | Sort-Object -Unique)
+}
+
+function Get-NinjaTestTargets([string]$Folder, [ref]$Note) {
+    if (-not (Test-Path -LiteralPath (Join-Path $Folder 'build.ninja'))) { return $null }
+    if (-not (Get-Command ninja -ErrorAction SilentlyContinue)) { $Note.Value = 'skipped: ninja is not on PATH, so only the targets named in the CMake files were compared'; return $null }
+    $listed = Invoke-Process 'ninja' @('-C', $Folder, '-t', 'targets', 'all') $root 120
+    if ($listed.Code -ne 0) { return $null }
+    return @($listed.Lines | ForEach-Object { if ($_ -match '^(?!cmake_)([A-Za-z0-9_]*_tests[A-Za-z0-9_]*):') { $Matches[1] } } | Sort-Object -Unique)
 }
 
 # --- checks ------------------------------------------------------------------------------------------------------
@@ -784,9 +802,16 @@ function Get-BytesSha256([byte[]]$Bytes) {
 
 # Files up to 8 MB are compared by content; larger ones by size and modification time, and reported as unverified.
 function Get-FileSignature([string]$Path) {
-    $item = Get-Item -LiteralPath $Path -Force -ErrorAction SilentlyContinue
-    if (-not $item) { return 'missing' }
-    if ($item.Length -le 8MB) { return "$($item.Length) bytes, sha256 $((Get-Sha256 $Path).Substring(0, 16))" }
+    $item = New-Object System.IO.FileInfo $Path
+    if (-not $item.Exists) { return 'missing' }
+    if ($item.Length -le 8MB) {
+        $sha = [System.Security.Cryptography.SHA256]::Create()
+        try {
+            $stream = [System.IO.File]::Open($Path, 'Open', 'Read', 'ReadWrite')
+            try { $hash = ([BitConverter]::ToString($sha.ComputeHash($stream)) -replace '-', '').ToLowerInvariant() } finally { $stream.Dispose() }
+        } finally { $sha.Dispose() }
+        return "$($item.Length) bytes, sha256 $($hash.Substring(0, 16))"
+    }
     return "$($item.Length) bytes, large file, modified $($item.LastWriteTimeUtc.Ticks)"
 }
 
@@ -857,24 +882,32 @@ function Test-TreeUnchanged {
 
 function Test-Coverage {
     $problems = New-Object System.Collections.Generic.List[string]
-    $runTargets = @($allSuites | Where-Object { $_.Kind -eq 'exe' } | ForEach-Object { $_.Name })
-    $known = @(Get-TestTargetsOfCMake)
+    $exeSuites = @($allSuites | Where-Object { $_.Kind -eq 'exe' })
+    $runTargets = @($exeSuites | ForEach-Object { Get-SuiteExe $_ } | Sort-Object -Unique)
+    $x86Known = @(Get-TestTargetsOfCMake)
+    $x64Known = @(Get-X64TestTargetsOfCMake)
     $notes = @()
-    $ninjaListed = $false
-    if (Test-Path -LiteralPath (Join-Path $buildDir 'build.ninja')) {
-        $ninja = Get-Command ninja -ErrorAction SilentlyContinue
-        if ($ninja) {
-            $listed = Invoke-Process 'ninja' @('-C', $buildDir, '-t', 'targets', 'all') $root 120
-            if ($listed.Code -eq 0) {
-                $ninjaListed = $true
-                $known = @($known + @($listed.Lines | ForEach-Object { if ($_ -match '^(?!cmake_)([A-Za-z0-9_]*_tests[A-Za-z0-9_]*):') { $Matches[1] } }) | Sort-Object -Unique)
-            }
-        } else { $notes += 'skipped: ninja is not on PATH, so only the targets named in CMakeLists.txt were compared' }
-    } else { $notes += 'skipped: the build folder is not configured, so only the targets named in CMakeLists.txt were compared' }
-    foreach ($target in $known) {
+    $note = ''
+    $x86Listed = Get-NinjaTestTargets $buildDir ([ref]$note)
+    if ($note) { $notes += $note; $note = '' }
+    $x64Listed = Get-NinjaTestTargets $buildDir64 ([ref]$note)
+    if ($x86Listed) { $x86Known = @($x86Known + $x86Listed | Sort-Object -Unique) }
+    if ($x64Listed) { $x64Known = @($x64Known + $x64Listed | Sort-Object -Unique) }
+    if (-not $x86Listed -and -not $note) { $notes += 'skipped: the x86 build folder is not configured, so only the targets named in CMakeLists.txt were compared' }
+    $known = @($x86Known + $x64Known | Sort-Object -Unique)
+    $linuxNames = @(Get-LinuxSuiteNames)
+    foreach ($target in $x86Known) {
         if ($runTargets -notcontains $target -and -not $excludedTargets.ContainsKey($target)) { $problems.Add("test target $target is not run by tools\test.ps1 (add it, or exclude it with a reason)") }
     }
-    if ($ninjaListed) { foreach ($name in $runTargets) { if ($known -notcontains $name) { $problems.Add("suite $name names no CMake test target") } } }
+    foreach ($target in $x64Known) {
+        if ($runTargets -notcontains $target -and $linuxNames -notcontains $target -and -not $excludedTargets.ContainsKey($target)) { $problems.Add("AMD64 test target $target is neither run by tools\test.ps1 nor classified in tests\linux_suites.json") }
+    }
+    foreach ($suite in $exeSuites) {
+        $exe = Get-SuiteExe $suite
+        if ($suite.Options['Arch'] -eq 'x64') {
+            if ($x64Known -notcontains $exe) { $problems.Add("suite $($suite.Name) names no AMD64 CMake test target ($exe, declared in cmake\JptLinux.cmake)") }
+        } elseif ($x86Listed -and $x86Known -notcontains $exe) { $problems.Add("suite $($suite.Name) names no CMake test target") }
+    }
     $cmake = [IO.File]::ReadAllText((Join-Path $root 'CMakeLists.txt'))
     foreach ($module in @(Get-ChildItem -LiteralPath (Join-Path $root 'cmake') -Filter '*.cmake' -File -ErrorAction SilentlyContinue)) { $cmake += "`n" + [IO.File]::ReadAllText($module.FullName) }
     $listedNames = @($allSuites | ForEach-Object { $_.Name })
@@ -900,11 +933,11 @@ function Test-Coverage {
         if ($toolSuiteScripts -contains $relative -or $listedNames -contains $relative -or $toolRole.ContainsKey($relative)) { continue }
         $problems.Add("$relative is neither run by tools\test.ps1 nor listed with its role")
     }
-    foreach ($name in $heavySuites) { if ($listedNames -notcontains $name) { $problems.Add("the heavy memory class names $name, which is no suite") } }
+    foreach ($name in $heavySuites) { if ($listedNames -notcontains $name) { $problems.Add("the heavy weight class names $name, which is no suite") } }
     foreach ($text in @($cmake -split "\r?\n" | Where-Object { $_ -match '_tests' -and $_ -match '/wd\d+' })) { $problems.Add("a test target masks warnings: $($text.Trim())") }
     if ($problems.Count) { return New-Result 1 @($problems) }
     $excluded = @($known | Where-Object { $excludedTargets.ContainsKey($_) })
-    $summary = "$($known.Count - $excluded.Count) test targets, $(@($allSuites | Where-Object { $_.Kind -in 'python', 'script' -and $_.Name -like 'tests\*' }).Count) test scripts and every tool classified; all run"
+    $summary = "$($known.Count - $excluded.Count) test targets ($($x86Known.Count) x86, $($x64Known.Count) AMD64), $(@($allSuites | Where-Object { $_.Kind -in 'python', 'script' -and $_.Name -like 'tests\*' }).Count) test scripts and every tool classified; all run"
     return New-Result 0 (@($summary) + $notes + ($excluded | ForEach-Object { "excluded $_ : $($excludedTargets[$_])" }))
 }
 
@@ -927,7 +960,7 @@ function Test-LinuxAudioProbe {
     $script = @(& $clean (Invoke-Process 'wsl.exe' @('wslpath', '-a', ((Join-Path $root 'tools\linux_audio_probe.sh') -replace '\\', '/')) $root 60).Lines)
     $repo = @(& $clean (Invoke-Process 'wsl.exe' @('wslpath', '-a', ($root -replace '\\', '/')) $root 60).Lines)
     if ($script.Count -ne 1 -or $repo.Count -ne 1) { return New-Result 1 @('linux audio probe: wslpath did not answer') }
-    $run = Invoke-Process 'wsl.exe' @('--', 'bash', $script[0], $repo[0], "$($script:Policy.BuildJobs)") $root 1500 'linux audio probe' 'wsl'
+    $run = Invoke-Process 'wsl.exe' @('--', 'bash', $script[0], $repo[0], "$($script:Policy.BuildJobs)") $root 1500 'linux audio probe'
     $lines = @(& $clean $run.Lines)
     if ($run.Code -ne 0) { return [pscustomobject]@{ Code = 1; Lines = $lines; Command = $run.Command } }
     $summary = @($lines | Where-Object { $_ -match '^linux audio probe: ' })
@@ -1094,7 +1127,7 @@ function Invoke-Configure([string]$Folder, [string]$Arch) {
         @('-S', $root, '-B', $Folder, '-G', 'Ninja', '-DCMAKE_BUILD_TYPE=RelWithDebInfo', '-DCMAKE_C_COMPILER=cl', '-DCMAKE_CXX_COMPILER=cl',
             '-DTRESPASSER_GEN_OPT=/Od', '-DTRESPASSER_TRACE=OFF')
     }
-    return Invoke-Process 'cmake' $arguments $root 1800 "cmake configure $Arch" 'build'
+    return Invoke-Process 'cmake' $arguments $root 1800 "cmake configure $Arch"
 }
 
 function Build-TestTargets([string]$Folder, [string]$Arch, [string[]]$Targets) {
@@ -1112,7 +1145,7 @@ function Build-TestTargets([string]$Folder, [string]$Arch, [string[]]$Targets) {
         $configure = Invoke-Configure $Folder $Arch
         if ($configure.Code -ne 0) { return "CMake could not configure $Folder (exit $($configure.Code)); run tools\build.ps1 once to prepare the sources:`n$($configure.Lines -join "`n")" }
     }
-    $buildRun = Invoke-Process 'ninja' (@('-C', $Folder, '-k', '0', '-j', "$($script:Policy.BuildJobs)") + $Targets) $root 3600 "ninja $Arch build" 'build'
+    $buildRun = Invoke-Process 'ninja' (@('-C', $Folder, '-k', '0', '-j', "$($script:Policy.BuildJobs)") + $Targets) $root 3600 "ninja $Arch build"
     $warnings = @(Show-BuildWarnings $buildRun.Lines)
     if ($buildRun.Code -ne 0) { return "ninja exit code $($buildRun.Code):`n$(($buildRun.Lines | Select-Object -Last 60) -join "`n")" }
     if ($warnings.Count) { return "$($warnings.Count) compiler warning(s) in project sources:`n$($warnings -join "`n")" }
@@ -1158,7 +1191,7 @@ function Start-Suite($Suite) {
             }
             $arguments = @()
             if ($Suite.Options.ContainsKey('QuickArguments') -and -not $Full) { $arguments = $Suite.Options['QuickArguments'] }
-            return Start-Proc $exe $arguments $root 900 $Suite.Name (Get-SuiteClass $Suite) -EstimateGB (Get-SuiteMemoryEstimate $Suite)
+            return Start-Proc $exe $arguments $root 900 $Suite.Name
         }
         'python' {
             $problem = Get-PythonProblem
@@ -1166,19 +1199,19 @@ function Start-Suite($Suite) {
             $script = Join-Path $root $Suite.Name
             if (-not (Test-Path -LiteralPath $script -PathType Leaf)) { return New-Result 127 @("missing script: $script") }
             $arguments = @($script:Python.Args) + @('-X', 'utf8', '-I', '-B', '-m', 'unittest', 'discover', '-s', 'tests', '-p', (Split-Path $Suite.Name -Leaf), '-v')
-            return Start-Proc $script:Python.Exe $arguments $root 900 $Suite.Name (Get-SuiteClass $Suite) -EstimateGB (Get-SuiteMemoryEstimate $Suite)
+            return Start-Proc $script:Python.Exe $arguments $root 900 $Suite.Name
         }
         'tool' {
             $problem = Get-PythonProblem
             if ($problem) { return New-Result 1 @($problem) }
             $script = Join-Path $root $Suite.Options['Script']
             if (-not (Test-Path -LiteralPath $script -PathType Leaf)) { return New-Result 127 @("missing script: $script") }
-            return Start-Proc $script:Python.Exe (@($script:Python.Args) + @('-X', 'utf8', '-B', $script) + @($Suite.Options['Arguments'])) $root 900 $Suite.Name (Get-SuiteClass $Suite) -EstimateGB (Get-SuiteMemoryEstimate $Suite)
+            return Start-Proc $script:Python.Exe (@($script:Python.Args) + @('-X', 'utf8', '-B', $script) + @($Suite.Options['Arguments'])) $root 900 $Suite.Name
         }
         'script' {
             $script = Join-Path $root $Suite.Name
             if (-not (Test-Path -LiteralPath $script -PathType Leaf)) { return New-Result 127 @("missing script: $script") }
-            return Start-Proc $hostShell @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $script) $root 900 $Suite.Name (Get-SuiteClass $Suite) -EstimateGB (Get-SuiteMemoryEstimate $Suite)
+            return Start-Proc $hostShell @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $script) $root 900 $Suite.Name
         }
         'check' { return & $Suite.Options['Run'] }
         default { return $null }
@@ -1206,8 +1239,6 @@ function Copy-ReportFiles([string]$From, [string]$To) {
     New-Item -ItemType Directory -Force -Path $To | Out-Null
     foreach ($file in @(Get-ChildItem -LiteralPath $From -Filter '*.json' -File -ErrorAction SilentlyContinue)) { Copy-Item -LiteralPath $file.FullName -Destination $To -Force }
 }
-
-function Get-SuiteMemoryEstimate($Suite) { return Get-MemoryEstimate $script:History (Get-TimingKey 'windows' $historyMode $Suite.Name) }
 
 function Complete-Suite($Started) {
     if (Test-HandleLive $Started) { return Wait-Proc $Started }
@@ -1294,18 +1325,6 @@ $policyArguments = @{
     Sequential = [bool]$Sequential; Sanitize = [bool]$Sanitize
 }
 $script:Policy = Get-ResourcePolicy @policyArguments
-[void](Initialize-MemoryProbe)
-$memoryAtStart = Get-MemorySample
-$memoryLimits = Get-MemoryLimits $memoryAtStart.TotalGB ([bool]$Sanitize)
-$script:Guard = New-MemoryGuard $memoryLimits $PID $true
-$script:Guard.SimulatedFreeGB = Get-FixtureNumber $root 'JPT_GATE_TEST_FREE_GB'
-$fixtureWait = Get-FixtureNumber $root 'JPT_GATE_TEST_WAIT_SECONDS'
-if ($null -ne $fixtureWait) { $memoryLimits.EmergencyWaitSeconds = [int]$fixtureWait }
-if ($null -ne $script:Guard.SimulatedFreeGB) { $memoryAtStart.FreeGB = $script:Guard.SimulatedFreeGB }
-$script:Guard.OnAbort = { param($Lines) Clear-ProgressLine $script:Progress; foreach ($line in $Lines) { Write-Host $line -ForegroundColor Red } }
-$script:Guard.OnWait = { param($Text) Write-Line "  $Text" 'Yellow' }
-$script:Guard.OnWarn = { param($Text) Write-Line "  $Text" 'Yellow' }
-$script:Guard.Tick = { Update-GateProgress }
 $historyMode = if ($Sanitize) { 'sanitize' } elseif ($Full) { 'full' } else { 'default' }
 $script:History = New-TestHistory (Join-Path $root 'build\test-history\timings.json')
 if ($nestedGate) { $script:History.Writable = $false }
@@ -1330,12 +1349,7 @@ $script:RunClock = [System.Diagnostics.Stopwatch]::StartNew()
 $script:Progress = New-ProgressReporter $plannedGroups 0 $interactive {
     param([string]$Text, [bool]$NoNewline)
     if ($NoNewline) { Write-Host $Text -NoNewline } else { Write-Host $Text -ForegroundColor DarkGray }
-} 0 ([datetime]::Now) {
-    $guard = $script:Guard
-    if (-not $guard -or -not $guard.Samples) { return $null }
-    [pscustomobject]@{ GateGB = $guard.GateBytes / 1GB; HardGB = $guard.Limits.HardGB; PeakGB = $guard.PeakGateBytes / 1GB; FreeGB = $guard.FreeGB
-                       Low = ($null -ne $guard.FreeGB -and $guard.FreeGB -lt $guard.Limits.WarningGB) }
-}
+} 0 ([datetime]::Now)
 $script:WaitTick = { Update-GateProgress }
 
 function Start-NextGroup([string]$Platform) {
@@ -1344,13 +1358,6 @@ function Start-NextGroup([string]$Platform) {
     }
 }
 
-Write-Host '==> Memory safety' -ForegroundColor Cyan
-Format-MemorySafety $memoryLimits $script:Policy.TestJobs $script:Policy.BuildJobs $script:Guard.Native $memoryAtStart.FreeGB | ForEach-Object { Write-Host $_ }
-if ($null -ne $script:Guard.SimulatedFreeGB) { Write-Host '  the free RAM is simulated: a gate_tests fixture repository' -ForegroundColor DarkGray }
-if ($LowMemory) { Write-Host '  -LowMemory is a legacy alias: every run already uses these limits' -ForegroundColor DarkGray }
-if ($memoryAtStart.FreeGB -lt $memoryLimits.WarningGB) {
-    Write-Host ('  WARNING: {0} free: suites still start above {2}; a running stage is stopped only when the gate''s processes pass {1}' -f (Format-GBValue $memoryAtStart.FreeGB), (Format-GBValue $memoryLimits.HardGB), (Format-GBValue $memoryLimits.EmergencyGB)) -ForegroundColor Yellow
-}
 Write-Host ('==> Jobs: {0}' -f (Format-ResourcePolicy $script:Policy)) -ForegroundColor Cyan
 $historyText = if ($nestedGate) { "$($script:History.Path), read only: this gate runs inside another gate of this repository, which owns the timings and the checkpoint" } elseif ($script:History.Problem) { "$($script:History.Path) was $($script:History.Problem); starting without it" } else { "$($script:History.Path), $($script:History.Groups.Count) suite(s) known" }
 Write-Host "    progress: $(if ($interactive) { 'animated line (JPT_TEST_ANIMATE=0 for plain lines)' } else { 'RUNNING lines every 30 s (JPT_TEST_ANIMATE=1 to animate)' }); history: $historyText" -ForegroundColor DarkGray
@@ -1468,8 +1475,7 @@ try {
         try { $passed = if (Test-HandleLive $Entry.Handle) { $Entry.Handle.Process.HasExited -and $Entry.Handle.Process.ExitCode -eq 0 } else { $null -ne $Entry.Handle -and $Entry.Handle.Code -eq 0 } } catch { $passed = $false }
         Complete-ProgressGroup $script:Progress $Entry.Suite.Name $(if ($passed) { 'PASS' } else { 'FAIL' }) (Get-GateNow)
     }
-    $memoryRoom = { param($Class) Invoke-MemoryWatch; Get-MemoryStartBlocker $script:Guard.Limits ($script:Guard.GateBytes / 1GB) $script:Guard.FreeGB $Class (Get-LiveStages).Count }
-    $script:Scheduler = New-SuiteScheduler $script:Policy { param($Suite) Start-Suite $Suite } $memoryRoom { param($Ms) Start-Sleep -Milliseconds $Ms; Invoke-MemoryWatch; Update-GateProgress } $notify
+    $script:Scheduler = New-SuiteScheduler $script:Policy { param($Suite) Start-Suite $Suite } { param($Ms) Start-Sleep -Milliseconds $Ms; Update-GateProgress } $notify
     foreach ($suite in $suites) { if ($suite.Options['Background'] -and -not $resumed.ContainsKey($suite.Name)) { Add-BackgroundSuite $script:Scheduler $suite } }
     Step-Scheduler $script:Scheduler
 
@@ -1490,7 +1496,6 @@ try {
             $run = Complete-Suite (Invoke-SchedulerSuite $script:Scheduler $suite)
             if ($null -eq $run) { throw "no runner for a suite of kind $($suite.Kind)" }
         } catch { $run = New-Result 1 @("the suite could not run: $($_.Exception.Message)") }
-        if ($script:Guard.Stopped) { throw $script:Guard.Stopped }
         $watch.Stop()
         $seconds = [Math]::Max(0.0, $(if ($run.PSObject.Properties['Seconds']) { [double]$run.Seconds } else { $watch.Elapsed.TotalSeconds }))
 
@@ -1529,8 +1534,7 @@ try {
             Save-RunCheckpoint $script:Checkpoint $checkpointPath
             if ($status -eq 'PASS') { Copy-ReportFiles $reportDir $checkpointReports }
         }
-        $peakGB = if ($run.PSObject.Properties['PeakBytes']) { [double]$run.PeakBytes / 1GB } else { 0.0 }
-        [void](Add-TimingSample $script:History (Get-TimingKey 'windows' $historyMode $label) $(if ($unavailable) { 'BLOCKED' } else { $status }) $seconds $checks -MemoryGB $peakGB)
+        [void](Add-TimingSample $script:History (Get-TimingKey 'windows' $historyMode $label) $(if ($unavailable) { 'BLOCKED' } else { $status }) $seconds $checks)
         if ($status -eq 'PASS') {
             $tail = if ($skipNotes.Count) { "$summary  [$($skipNotes.Count) part(s) skipped]" } else { $summary }
             if ($unavailable) { $tail = "DATA UNAVAILABLE: $tail" }
@@ -1584,7 +1588,7 @@ try {
             Write-Host ('  distribution : {0}  ({1}; glibc {2}; {3})' -f $linuxEnv.Name, $linuxEnv.Os, $linuxEnv.Glibc, $linuxEnv.Why)
             Write-Host ('  repository   : {0}  (converted with wslpath)' -f $linuxEnv.Repo)
             if ($importRequested) { Write-Host ('  game images  : {0}  (imported headlessly; existing installs are kept)' -f $gameIsoDir) }
-            Write-Host ('  command      : wsl.exe -d {0} --exec bash {1}/tools/test-linux.sh --native-build --machine --cc {2} --jobs {3} --test-jobs {4}{5}{6}' -f $linuxEnv.Name, $linuxEnv.Repo, $linuxEnv.Cc, $script:Policy.BuildJobs, $script:Policy.LinuxTestJobs, $(if ($NoBuild) { ' --no-build' } else { '' }), $(if ($importRequested) { ' --import-dir <images>' } else { '' }))
+            Write-Host ('  command      : wsl.exe -d {0} --exec bash {1}/tools/test-linux.sh --native-build --machine --cc {2} --jobs {3} --test-jobs {4}{5}{6}' -f $linuxEnv.Name, $linuxEnv.Repo, $linuxEnv.Cc, $script:Policy.BuildJobs, $script:Policy.LinuxTestJobs, $(if ($NoBuild) { ' --no-build' } elseif ($Filter) { " --filter $Filter" } else { '' }), $(if ($importRequested) { ' --import-dir <images>' } else { '' }))
             if (-not $linuxEnv.Baseline) { Write-Host '  NOTE: the glibc 2.31 baseline is not proven by this run (no Ubuntu 20.04 environment was usable).' -ForegroundColor Yellow }
             if (-not $linuxEnv.Ffmpeg) { Write-Host "  NOTE: no FFmpeg development files in $($linuxEnv.Name): the Linux gate builds a pinned LGPL-only FFmpeg into ~/.cache/jpt-recomp/ffmpeg (tools/ffmpeg-bootstrap.sh; offline, the Smacker suites report DATA UNAVAILABLE)." -ForegroundColor Yellow }
             $print = {
@@ -1855,12 +1859,6 @@ Write-Host ('  Jobs: {0}' -f (Format-ResourcePolicy $script:Policy)) -Foreground
 if (Test-Path variable:script:Scheduler) {
     Write-Host ('  Concurrency: at most {0} test process(es) at once; heavy suite beside another: {1}' -f $script:Scheduler.Peak, $script:Scheduler.HeavyOverlap) -ForegroundColor DarkGray
 }
-$guard = $script:Guard
-$peakProcess = if ($guard.PeakProcess) { '{0} PID {1} {2}' -f $guard.PeakProcess.Name, $guard.PeakProcess.Id, (Format-GB $guard.PeakProcess.Bytes) } else { 'none' }
-Write-Host ('  Memory: gate peak {0} of {1} (soft {2}); largest process {3}; lowest system free {4} (warning below {5}, start floor {6}); {7} sample(s), {8} wait(s), {11} low-memory warning(s), {9} abort(s){10}' -f (Format-GB $guard.PeakGateBytes), (Format-GBValue $guard.Limits.HardGB), (Format-GBValue $guard.Limits.SoftGB), $peakProcess, $(if ($null -ne $guard.LowestFreeGB) { Format-GBValue $guard.LowestFreeGB } else { 'unknown' }), (Format-GBValue $guard.Limits.WarningGB), (Format-GBValue $guard.Limits.EmergencyGB), $guard.Samples, $guard.Waits, $guard.Aborts.Count, $(if ($guard.WslShared) { '; another wsl.exe ran, so the WSL VM was not counted' } else { '' }), $guard.Warnings) -ForegroundColor $(if ($guard.Aborts.Count) { 'Red' } else { 'DarkGray' })
-Write-Host ('  Memory starts: {0}, {1} of them with LOW SYSTEM MEMORY{2}' -f $guard.Starts, $guard.LowStarts.Count, $(if ($guard.LowStarts.Count) { ': ' + (($guard.LowStarts | Select-Object -Unique | Select-Object -First 12) -join ', ') } else { '' })) -ForegroundColor $(if ($guard.LowStarts.Count) { 'Yellow' } else { 'DarkGray' })
-if ($guard.Aborts.Count) { Write-Host '  Stopped for memory:' -ForegroundColor Red }
-foreach ($abort in $guard.Aborts) { Write-Host "    $($abort.Reason): $($abort.Label)" -ForegroundColor Red }
 if ($script:History.SaveProblem) { Write-Host "  Timing history: not saved ($($script:History.SaveProblem))" -ForegroundColor Yellow }
 if ($notRun.Count) {
     Write-Host '  NOT RUN (not failures; each says why):' -ForegroundColor Yellow

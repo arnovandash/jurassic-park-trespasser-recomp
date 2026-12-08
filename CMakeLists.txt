@@ -130,7 +130,12 @@ set(HOST_SOURCES
   src/host/guest_kernels.c
   src/host/water_kernels.c
   src/host/occlusion_kernel.c
-  src/host/polygon_submit.c
+  src/host/polygon_submit.c src/host/vertex_shade.c
+  src/host/render_bounds.c
+  src/host/polygon_partition.c
+  src/host/polygon_sort.c
+  src/host/geometry_kernels.c
+  src/host/lift_regions.c
   src/host/widescreen.c
   src/host/fov_policy.c
   src/host/game_text.c
@@ -1165,7 +1170,7 @@ else()
   set(WATER_ALT_OPT "/Od")
 endif()
 add_executable(water_tests EXCLUDE_FROM_ALL tests/water_tests.c src/host/water_kernels.c src/host/occlusion_kernel.c
-  src/host/polygon_submit.c src/host/bump_spans.c
+  src/host/polygon_submit.c src/host/vertex_shade.c src/host/bump_spans.c
   ${WATER_LIFTED}
   ${WATER_LIFTED_ALT}
   ${WATER_CALLEES})
@@ -1254,7 +1259,8 @@ target_link_libraries(vulkan_policy_tests PRIVATE jpt_vulkan)
 target_compile_options(vulkan_policy_tests PRIVATE /W4)
 target_compile_definitions(vulkan_policy_tests PRIVATE _CRT_SECURE_NO_WARNINGS)
 
-add_executable(vulkan_render_tests EXCLUDE_FROM_ALL tests/vulkan_render_tests.c)
+add_executable(vulkan_render_tests EXCLUDE_FROM_ALL tests/vulkan_render_tests.c src/host/vertex_shade.c)
+target_include_directories(vulkan_render_tests PRIVATE src/host tests)
 target_link_libraries(vulkan_render_tests PRIVATE jpt_vulkan)
 target_compile_options(vulkan_render_tests PRIVATE /W4)
 target_compile_definitions(vulkan_render_tests PRIVATE _CRT_SECURE_NO_WARNINGS)

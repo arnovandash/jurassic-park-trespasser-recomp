@@ -27,6 +27,7 @@ typedef struct {
 /* vpath resolves the guest's file names (the game folder is its C: drive); image_base and exe_guest_path answer
  * GetModuleHandleA(NULL) and GetModuleFileNameA. Both are borrowed. */
 void hle_init(jpt_vpath_t* vpath, uint32_t image_base, const char* exe_guest_path);
+uint32_t hle_image_base(void);
 void hle_shutdown(void);
 /* Appended to the game's command line by the next hle_init. */
 void hle_set_guest_arguments(const char* arguments);

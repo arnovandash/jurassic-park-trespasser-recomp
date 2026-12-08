@@ -730,6 +730,653 @@ menu; three runs per configuration.
 Compare the `[perf] gameplay` line, the `World Detail` exit line, `image cache` and `pop-in sources`, `address space
 ... (peak ...)` and the `[terrain]` lines. No gain is claimed before these runs.
 
+## 64-bit host: native span walkers and render bounds
+
+Isolated in `water_tests` on Windows AMD64. Each figure is one call over 40 rows and 6400 pixels, lifted body against
+host code. All results match byte for byte.
+
+| Routine | Lifted | Host | Speed-up |
+|---|---|---|---|
+| `0x0063DC60` plain spans | 17.8-20.4 us | 9.5-9.7 us | about 2.0x |
+| `0x0063DA50` colour-keyed spans | 21.8-23.5 us | 11.2-12.3 us | about 1.9x |
+| `0x0063F360` lit, keyed spans | 28.6-31.6 us | 13.7-15.3 us | about 2.1x |
+| `0x0063F5E0` lit spans | 25.3-26.9 us | 15.2-16.4 us | about 1.7x |
+| `0x00640FE0` bump spans | 27-29.7 us | 19-19.7 us | about 1.45x |
+| `0x0053A4A0` render bounds (10 vertices, installed since phase 4 completion) | 38.2 ns | 34.0 ns | 1.1-1.3x |
+
+The walkers gain where the lifted code pays for lazy flags in tight loops, immediates read back from the patched code,
+and a backedge count every row. Straight-line geometry such as the render bounds is already close to native once the
+x87 values live in locals and the guest base is a constant. The heavy-window estimate is 0.5-0.7 ms, from the
+profiler's self time for `0x0063DA50`, `0x0063F360` and `0x0063DC60`. It has not been measured in play.
+
+## 64-bit host: frame-time variance, disk reads under the machine lock
+
+Logs 593-596 supersede the earlier gameplay baseline (avg 26.55 ms). Gameplay averages about 12 ms; the open problem is
+variance: about 31% of frames exceed 16.67 ms, p95 is about 22 ms, and the p99.9 and 0.1% lows come from isolated spikes.
+Loading, menus, videos and gameplay are reported separately, and overlapping CPU and GPU times are never added.
+
+**Spike cause.** Frames above 33 ms showed 34-99 ms of machine wait, with the profile pointing at one holder
+(`0x005FB070`). The guest ran `ReadFile` and `WriteFile` on the plain-fd path while holding the machine lock, so a
+cold read stalled every thread that needed the machine. `file_io_released()` in `linux_hle.c` now releases the machine
+around transfers of 16 KiB or more (lowered to 1 KiB in the next section). Covered by
+`test_large_file_io_releases_the_machine` in `linux_hle_tests.c`. The runtime effect is not measured.
+
+**Diagnostics (default on).**
+
+- `gameplay frame budget` line: for frames over and within 16.67 ms, which timers and counters grow in the over-budget frames.
+  It is printed only when over-budget frames exist (`fm_format_budget`, `frame_metrics_tests`).
+- The guest profiler lists 32 hot host functions instead of 16.
+
+**Compiler A/B (isolated, `build/cmake/ab-opt-x64`, `water_tests --quick`, one job).** Lifted bodies built with
+`/clang:-O1`, `-O2` (current default) and `-O3`, two passes in opposite order. Best of two, lifted time per call:
+
+| Routine | O1 | O2 | O3 |
+|---|---|---|---|
+| plain spans | 23.9 us | 34.3 us | 26.7 us |
+| colour-keyed spans | 31.0 us | 27.1 us | 27.7 us |
+| lit, keyed spans | 41.4 us | 64.7 us | 43.9 us |
+| lit spans | 30.3 us | 52.6 us | 34.9 us |
+| bump spans | 39.2 us | 33.8 us | 38.7 us |
+| polygon submission | 2.28 us | 2.24 us | 2.33 us |
+| render bounds | 79.7 ns | 68.9 ns | 85.2 ns |
+
+The machine was shared and loaded: the host reference column, which is the same code in every build, moved by 40% between
+runs, and the O2 figures are 1.5-2x above the quiet-machine figures in the table above. No level wins consistently, and
+the spread inside one configuration is larger than the spread between configurations. The default stays `-O2`. ThinLTO is
+not applicable to the lifted files, which are compiled one translation unit at a time with `/Ob1`. PGO needs an
+instrumented run of the game and is left to a maintainer session.
+
+**Not changed, no evidence yet:** `DrawPrimitive` state caching, `TextOutA` text-layer cost, native replacement of more
+lifted functions, the backedge yield hook, O3 or ThinLTO for lifted code.
+
+**Next run.** Compare `[perf] gameplay` percentiles and the `gameplay frame budget` line against logs 593-596. If the machine wait
+of frames above 33 ms is still large, the next step is the backedge yield hook on `0x005FB070`. Stable 60 FPS is not
+claimed.
+
+## 64-bit host: machine lock behind small reads, and where the frame time goes
+
+Log 597, gameplay: 6241 frames, 12.36 ms average, p95 23.3, p99 27.5, 30.7% of the frames over 16.67 ms. The frames inside
+the budget average 8.5 ms and the frames over it 21.0 ms, with 3172 against 5468 draw calls and 10257 against 18599
+imports per frame: the slow frames are the busy scenes, not a separate stall. Lifted code (7.8 ms) and imports (4.4 ms)
+are the cost; the GPU averages 3.6 ms and the render thread is idle 99% of the time.
+
+**Residual machine wait.** The slowest frame (56.74 ms) had 44.10 ms of machine wait and one 11 KB read. The read was not
+released: the plain-fd path released from 16 KiB, and the `Stream.tpa`, `Effects.tpa` and `Ambient.tpa` reads (the audio
+chunks, 11-12 KB each) go through `stream_vfile_read`, which never released the machine at all. A cold page behind either
+read held every other guest thread, and the presenting thread when it came back for the machine.
+
+- `FILE_IO_RELEASE_BYTES` is now 1 KiB: the read or write releases the machine around the system call. Under 1 KiB the
+  data comes from the page cache and a release costs more than it saves.
+- `vfile_read_released` releases around `stream_vfile_read` for disk-backed views. Memory views
+  (`stream_vfile_is_memory`) keep the machine. The read touches only the handle's own position and read-only pack
+  tables, so it is safe without the machine; the handle table entry is not used after the release.
+- The profile showed `sub_005FB070` holding the machine only 0.0%; the backedge yield hook stays uninstalled until a
+  log shows a hold that the I/O change does not explain.
+
+**Diagnostic.** A wait of 8 ms or more on the presenting thread logs one `[spine]` line (24 per run) with the holder's
+TIB, how long it kept the machine, the import it was in (or lifted code) and the last lifted function. It reads the
+clock only where the machine is released or taken, never per import.
+
+**`memory_raster`.** `tgpu_polygon_lock` runs at a polygon's first screen Lock. A perspective or bump polygon that ends
+while still pending never locked the screen: its rasteriser writes into a memory surface (an impostor, a work buffer),
+which the guest reads back later. 5294 of 5305 perspective polygons are of this kind. A GPU path for them needs a render
+target per memory surface and a synchronised read-back at the guest's next access, with the original blend, depth and
+draw order; it is not a change that can be made without building and measuring, and no fallback was removed.
+
+**`DrawPrimitive`.** 24.3 million draws were 24.3 million straight from guest vertices (no conversion copy), 303 batches
+for 3876 calls per frame. The import costs 0.63 us per call, of which the arguments, the page-table check and the texture
+lookup are small beside `draw_translate`'s per-vertex copy. The backend's sampled stage timers (`draw_ms`) already split
+it; no stage is large enough in the profile (`draw_translate` 0.11, `seam_set` 0.11, `texture_for` 0.07,
+`viewport_box` 0.06 ms per frame) to justify an unmeasured rewrite.
+
+**Not done in this round, and why.** No build was authorised, so nothing native was added: the geometry functions
+(`sub_00526100` with 4.05 ms inclusive, `sub_00519B20`, `sub_0051B550`) and the rasteriser ones need a native
+replacement with a Unicorn differential test, which needs a compiled kernel. `_ftol` (`sub_00626B92`, 0.18 ms self) was
+listed but never installed (see the next section). Separating OS preemption from lifted time needs a per-frame
+thread CPU clock: Windows `GetThreadTimes` ticks at about 15 ms, so it needs the cycle counter calibrated against the
+time stamp counter, and that was left for a build that can be measured.
+
+**Next run.** Compare the `[spine] machine wait` lines (none expected above 8 ms from reads), the slow-frame list and the
+pacing line with log 597. Targets (p95 and p99 under 16.67 ms) are not claimed.
+
+## 64-bit host: `_ftol`, draw state, span walker checks and processor time
+
+Log 598 attributed host time per frame from the matching binary's symbols: import dispatch (`import_trampoline` 0.18 ms,
+the time split 0.15 ms, thunk calls 0.09 ms), page-table pointer checks 0.11 ms, `seam_set` 0.16 ms, `draw_translate`
+0.18 ms, span rows 0.30 ms and the span walk with its alias checks 0.28 ms. The `_ftol` import thunk ran lifted
+(0.23 ms self).
+
+- **`_ftol`.** The features are installed before the imports are bound, so the thunk check found the slot still
+  holding the RVA of the import's hint and name and refused the override. The check now also accepts that unbound form,
+  naming `_ftol` by name and never by ordinal. Expected saving about 0.2 ms per frame; not measured in a game run.
+- **Draw state.** Every draw on the D3D11 seam compared 23 render and stage states one call at a time. Only
+  `seam_apply_state` writes those states, so a draw whose 23 values match the last applied ones now skips them with one
+  comparison. The device ends in the same state and the same batch breaks happen. The Vulkan renderer builds a pipeline
+  key per draw instead and is unchanged.
+- **Span walkers.** Each call rebuilt its table of about 30 globals kept in registers and tested five ranges against
+  every entry. The table is now built once per kind (again when the kernels are installed or rebound), sorted, and
+  searched. The answers are the same: water_tests compares the lookup with the full scan on 44100 ranges.
+- **Processor time.** The presenting thread's own CPU time per frame: `CLOCK_THREAD_CPUTIME_ID` on POSIX, and
+  `QueryThreadCycleTime` on Windows, whose cycle rate is measured once against the clock over the existing 2 ms
+  calibration rather than assumed. The guest line adds "on a processor X ms; lifted code and imports Y ms, so at least
+  Z ms of them preempted or paging", and each slow frame shows its own value. A preemption during calibration would
+  overstate the Windows figure.
+
+Not done: native geometry (`sub_0053A680` is about 200 x87 instructions with branches, a callee and several exits, and
+the others are larger), `memory_raster` on the GPU, and the Flip spike of log 598 (slow frame #1, 175 ms, 154 ms of it
+in the Flip renderer stage and not attributed below it). Each needs a differential test or a runtime measurement first. The per-import clock reads
+stay exact; sampling them would change what the guest line reports.
+
+## 64-bit host: plain guest memory in lifted code, specialized span walkers
+
+Log 599: 60.2 FPS average, P95 28.96 ms, 52% of frames over 16.67 ms. In gameplay the lifted code takes 10.7 ms per
+frame and imports 5.6 ms. The most self time goes to geometry: `sub_00526100` 0.63 ms, `sub_0051B550` 0.61 ms,
+`sub_00519B20` 0.37 ms, `sub_0053A680` 0.24 ms and `sub_00539190` 0.20 ms per frame. `_ftol` is installed (71 of 85
+overrides). The checks added in the previous round run once per frame (thread processor time), once at startup (its
+calibration) or once per draw (one comparison of the draw state). None of them showed up as a regression.
+
+- **Plain guest memory.** pcrecomp reads and writes guest memory through volatile pointers. As a result, no lifted load
+  or store could be forwarded, merged or dropped, not even a register spilled to the guest stack and read back on the
+  next line. Patch `0005` adds `RECOMP_MEM_PLAIN` to pcrecomp, and the lifted objects are built with it (CMake
+  `JPT_LIFTED_PLAIN_MEMORY`, ON by default). They were already built without type-based aliasing. Host code keeps its
+  volatile accesses. water_tests compares the lifted walkers with their native kernels and with an O0 copy that keeps
+  volatile accesses: 5100 of 5100 identical. Same machine, both builds run in turn, lifted span walkers per 40-row
+  call (µs):
+
+  | Kind | Volatile | Plain |
+  |---|---|---|
+  | plain | 21.4 / 26.4 | 19.6 / 18.0 |
+  | lit keyed | 34.8 / 38.4 | 26.1 / 30.2 |
+  | lit | 29.4 / 30.2 | 21.7 / 24.6 |
+  | bump | 37.9 / 31.8 | 24.9 / 21.6 |
+
+  The small functions in the same test (polygon submission, render bounds, occlusion) differ by no more than the run
+  noise. The effect on the geometry functions above has not been measured in a game run.
+- **Span walkers per row width.** water_tests now also times rows of 8, 16, 24, 32, 48, 64, 96 and 160 pixels, to
+  match the game, where most rows are a few dozen pixels wide. The row loop is inlined into each kind's entry point,
+  so it no longer chooses the kind for each row. Native, ns per row: plain 28 → 21 at 8 px, 96 → 75 at 48 px,
+  306 → 240 at 160 px; lit keyed 38 → 29 at 8 px; bump 43 → 38 at 8 px. Lit at 32 px got slower in one run
+  (153 → 228 ns); a second run was too noisy to confirm or rule this out. Computing each texel index in closed form
+  instead of the carry chain gave the same pixels but was slower (485 against 306 ns per 160-px row), so it was
+  removed.
+
+Comparing on the same route: build once with the defaults and once in another build folder with
+`-DJPT_LIFTED_PLAIN_MEMORY=OFF`. `JPT_SPAN_KERNELS=0` runs the lifted span walkers.
+
+Not done, and why:
+
+- **Native geometry.** No native replacement for any of the five functions. Overrides replace whole functions.
+  `sub_00526100` (4701 lifted lines), `sub_0051B550` and `sub_00519B20` mix x87 arithmetic with calls back into
+  lifted code. `sub_00539190` lights each vertex through virtual calls. `sub_0053A680` has about 200 x87
+  instructions, branches and several exits. Replacing only their loops would need pcrecomp to call out from inside a
+  function, which it cannot do today.
+- **Parallel geometry.** Lifted code is not safe to run on several threads at once, and no native geometry kernel
+  exists yet to give to the workers.
+- **The rest of the list.** The rasterizer's `memory_raster` fallbacks still run on the CPU, and DrawPrimitive gains
+  nothing beyond the draw-state check of the previous round. The Present stall of log 598 is unexplained.
+  LTO and PGO were not tried; O2 stays the baseline.
+
+## 64-bit host: regions inside lifted functions, windowed Present, plain-memory wait loops
+
+Log 600: 55.0 FPS average, P95 23.5 ms, 70.6% of frames over 16.67 ms; the guest thread averaged 16.67 ms in the last
+window with 1.5 ms of queue-slot wait, the render thread 6.35 ms busy and 11.8 ms idle, and no pacing wait.
+
+- **Regions.** Lift hooks (`src/host/lift_hook_list.h`) already ran host code before an instruction inside a lifted body.
+  A region (`src/host/lift_region_list.h`) adds the missing half: the host function may take over a straight stretch
+  and the body continues at the stretch's end. `tools/lift_hooks.py` accepts a region only when the stretch is one run of
+  instructions without a call, return, indirect jump or jump out, its bytes match the listed FNV-1a, and its end is an
+  instruction of the same body (which gets a label). The host function returns 0 to leave the lifted instructions to run, so every fallback keeps the original code.
+  `tests/test_lift_hooks.py` covers the checks on fixtures; `water_tests` runs a stretch extracted from the generated
+  function (`tools/extract_region.cmake`) against the host function over random states, aliasing cases and the yield
+  boundary, comparing registers, flags, the x87 stack, memory, the back edge count and yields.
+- **First kernel, not installed.** `lift_region_0053A6C9` (the triangle-fan loop that sums a polygon's area in
+  `sub_0053A680`) matches the lifted stretch (water_tests: 6320 of 6320 finite cases identical; NaN inputs differ only in a
+  payload, as for the other kernels), but it is no faster for the polygons the game draws: lifted / host ns per call at
+  3, 4, 6, 8, 12, 24 vertices 12/18, 16/21, 24/28, 36/37, 61/50, 136/95 (second run). The list is therefore empty and the lift is
+  unchanged. The self time of the five geometry functions of the request is 2.2 ms per frame in log 599 (0.63, 0.61, 0.37,
+  0.24, 0.20), spread over many loops that call back into lifted code; replacing loops one by one cannot reach the
+  several milliseconds that are missing.
+- **Present.** The D3D11 swap chain was a windowed flip-model chain without `DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING`, and every
+  Present passed flags 0. Such a chain lets the compositor release a buffer only at the monitor's refresh, so Present with
+  VSync off still waits for it: this fits a guest thread at 16.67 ms and 6.3 ms of Present wait in log 600. The game's VSync
+  setting (off in log 600) is separate from the launcher's own (`requested_vsync=1` in the launcher's line). The chain is
+  now made tearing-capable when the factory reports support (and again without the flag if creation fails), and a Present
+  with sync interval 0 passes `DXGI_PRESENT_ALLOW_TEARING`; with VSync on the interval is 1 and the flags 0 as before. The swap
+  chain line of the log says which applies. Not run in a game; the 175.74 ms spike of log 598 is unexplained.
+- **Plain guest memory.** `water_tests` runs a lifted-style wait loop on a guest flag another thread sets, with and without
+  a yield hook: it ends in both (clang-cl, /O2; the flag is loaded again in the loop, which the disassembly shows). This holds
+  because the loop's back edge may call an opaque hook, not because of a language rule: a compiler that proves otherwise
+  would hang a wait on a host-written flag, and the test fails then. The stack probe (`_alloca_probe`) loses its load, which
+  only touched pages; the guest stack is committed (`guest_memory.c`), so nothing depends on it.
+  `-DJPT_LIFTED_PLAIN_MEMORY=OFF` still builds the volatile accesses.
+
+## 64-bit host: back-edge barrier, ThinLTO and PGO switches, slow-frame waits, texture vector paths
+
+- **Texture conversion and mip generation.** `d3dt_convert_row` and the opaque mip downsample already have SSE2 paths with
+  the per-texel reference as fallback (`host_tests`, byte for byte). Extending the vector path to binary-alpha levels (and
+  counting coverage with `movemask`) was built and measured with `tests/texture_simd_tests.c`: it wins only when every
+  texel is opaque (95 to 60 us for a 256x256 level), and loses once about one texel in 16 is transparent (165 to 194 us), so
+  it was not kept. `texture_simd_tests` stays as an x64 and Linux differential test of the mip paths (422 checks).
+- **Guest memory.** `patches/pcrecomp/0006` adds `RECOMP_MEM_PLAIN_BARRIER`: with plain guest memory every back edge also
+  becomes a compiler barrier, so a guest load in a loop is issued again on every iteration. It is off by default
+  (`-DJPT_LIFTED_BACKEDGE_BARRIER=ON`). It orders nothing between threads and defines no race, so the wait-loop cases of
+  `water_tests` ending is a regression check, not a proof. The cost on the lifted benchmarks is below the run-to-run noise of
+  this shared machine (two identical baseline runs differed by up to 37%), so no conclusion on it is drawn. Changing the header
+  recompiles every lifted object once.
+- **ThinLTO and PGO.** Release already links the host libraries with ThinLTO. `-DJPT_LIFTED_LTO=ON` (Release) adds it to the
+  lifted sources, and `-DJPT_PGO=generate|use -DJPT_PGO_PROFILE=<.profdata>` builds the host and the lifted code instrumented
+  or with a profile; `tools/pgo.ps1 -Step Commands` prints the steps and `-Step Merge` merges the profiles the maintainer
+  collects. Configure and the compile flags were checked (generate mode puts `-fprofile-instr-generate` on the lifted sources
+  and links the profile runtime; `use` without a profile stops); neither was built or measured, as the Release link of the
+  lifted sources is long and the profile needs a gameplay run. O2 stays the default.
+- **Slow frames.** The slow-frame lines of the log (frames over 33.33 ms, the eight slowest) now carry what the guest
+  thread waited for inside the interval: `waited: queue .. ms, pacing .. ms, swap chain .. ms`, next to CPU, present and the
+  largest timers, so a spike like the 175.74 ms of log 598 shows whether it was a queue slot, the pacer or the swap chain.
+- **Swap chain review (static).** Creation: flip-model, `ALLOW_TEARING` only when the factory reports it, `chain_flags` kept
+  for `ResizeBuffers` (flags are preserved, which DXGI requires) and for every Present; a failed resize releases the chain and
+  recreates it with a backoff; `DXGI_ERROR_DEVICE_REMOVED/RESET` releases the device and recreates it on the next frame; the
+  latency waitable object is created again with the chain. `Present` returning `DXGI_STATUS_OCCLUDED` (a success code other
+  than `S_OK`) skips the frame accounting and the pacer for that frame: unchanged, not seen in a log.
+- **Not changed.** Geometry regions or SIMD kernels, parallel geometry, span SIMD, memory_raster classes, DrawPrimitive
+  batching and the geometry cache have no new implementation in this round: the span texel loop is a byte or word palette
+  lookup behind an index recurrence (gather-bound, and the closed form of the index was already measured slower), and the
+  geometry loops call back into lifted code, so no larger region with a measured gain was found.
+
+## 64-bit host: host code at /Ob2, measured LTO and PGO, span index chain, occluded Present, guest memory model
+
+- **Inlining of host code.** The x64 RelWithDebInfo configuration (the default of `tools/build.ps1`) compiled every non-lifted
+  source at `/Ob1`, which expands only `inline` functions; Release uses `/Ob2`. `water_tests` in the RelWithDebInfo folder, host
+  kernels before and after `/Ob2`: water step 0.93 to 0.39 ms (lifted 0.87 ms both times), polygon submission 0.73 to
+  0.54 us (lifted 2.0 us), 256-texel row 5.3 to 3.9 us (parity with the lifted code instead of slower), occlusion test
+  unchanged. The differential results are identical (6320 of 6320 finite cases). `cmake/JptLinux.cmake` now gives host code
+  `/Ob2` in RelWithDebInfo; the lifted C stays at `/Ob1` there (`-DJPT_LIFTED_INLINE=/Ob2` for an A/B, Release unchanged at
+  `/Ob2`). Runtime effect in the game is not measured. All earlier host-versus-lifted comparisons of the RelWithDebInfo folder
+  were made at `/Ob1`.
+- **Span index chain.** With a mask of low bits the texel index no longer masks inside its loop-carried chain
+  (`(a & m) + d` and `a + d` agree under `m`; other masks keep the old loop). With minimum-of-five timings, host ns per
+  40-row call row, old to new: keyed 160 px 328 to 262, 96 px 178 to 157; plain 160 px 230 to 219, 96 px 154 to 142; lit_keyed
+  96 px 243 to 230; bump unchanged. Rejected: four pixels per iteration with one 64-bit store (and a read-modify-write for
+  keyed), which needs a disjointness check against the texture and palette: host/lifted ratio at 160 px plain 0.47 to 0.65,
+  keyed 0.47 to 0.80. The row loop is a byte lookup, a palette lookup and a store; a wider store did not help it.
+- **ThinLTO and PGO, built.** `water_tests` (lifted copies and host kernels) in a Release folder: baseline, `JPT_LIFTED_LTO`,
+  `JPT_PGO=generate`, a run that wrote a raw profile (88 KB), `tools/pgo.ps1 -Step Merge` (90 KB `.profdata`, 300 functions),
+  and `JPT_PGO=use`. All built with zero warnings, linked with lld-link and passed the differential cases unchanged. Executable
+  348 KB, LTO 327 KB, instrumented 552 KB, PGO 352 KB. The runs were made on a loaded machine and show no consistent gain
+  (PGO: water step lifted 0.89 to 1.26 ms, span plain lifted 160 px 424 to 362 ns, keyed 426 to 462 ns), so neither is enabled.
+- **Occluded Present.** `DXGI_STATUS_OCCLUDED` is a success code. The non-threaded paths returned before the pacer and the
+  presented notifications when `hr != S_OK`; they now use `jpt_present_completed` (S_OK and occluded), so a covered window
+  still paces. The render-thread path already paced and only skipped the metrics.
+- **Guest memory model.** Guest threads run lifted code one at a time under the machine lock, and every hand-over goes through
+  the yield hook or an import (a mutex release and acquire), so two guest threads are ordered by synchronisation and plain
+  accesses between hand-overs are not a race. The accesses that are one are a host thread's reads or writes of guest memory
+  while the guest runs (audio mixing, video decode, workers reading surfaces): neither `volatile` nor a barrier orders those, so
+  they need their own synchronisation where they exist. `RECOMP_MEM_PLAIN` therefore adds no race the volatile accesses
+  avoided, and the barrier is kept only as an opt-in.
+
+## 64-bit host: texture preparation in row bands, single-pass coverage, draw path measured
+
+Log 601 (gameplay): 86.4 FPS, p95 22.75 ms, p99 25.55 ms, 28.6% of frames over 16.67 ms, present wait 0.07 ms, render
+thread busy 0.10 ms and idle 11.47 ms. A frame over budget averages 20.84 ms against 7.86 ms inside it, and grows by lifted
+code +8.87 ms, imports +3.93 ms, uploads +0.67 ms and texture preparation +0.59 ms, with 5492 draws and 18.4 texture
+uploads instead of 3051 and 1.9.
+
+- **Texture preparation on the workers.** `upload()` (`linux_d3d_target.c`, shared by Direct3D 11 and Vulkan on Windows
+  AMD64 and Linux) converts the rows and builds each mip level in row bands through `rw_split_rows`
+  (`resource_workers.c`): the guest thread takes the first band and any band no worker has started, each band writes only
+  its rows, and a level starts once the one above it is complete. A split needs at least 16384 texels of work per band
+  (8192 was slower: 128x128 opaque 13 to 23 us). Binary alpha keeps one coverage pass over the whole level, after the bands,
+  from their tallies summed in band order; the tallies are kept per band in locals (a shared per-texel counter made the
+  bands slower than one thread). `texture_simd_tests`, best of 12 runs, one thread against bands on 3 workers (RelWithDebInfo,
+  shared machine):
+
+  | Texture | Before (one thread) | After (bands) |
+  |---|---|---|
+  | 256x256 opaque | 33.8 us | 28.2 us |
+  | 512x512 opaque | 127.8 us | 74.5-85.8 us |
+  | 256x256 colour-keyed | 185.0 us | 109.0 us |
+  | 512x512 colour-keyed | 752.8 us | 528.8 us |
+  | 128x128 (either) | 9-50 us | unchanged (not split) |
+
+- **Coverage pass.** For colour-keyed textures the level's coverage was restored in up to five passes, one per coverage
+  count. Which counts become opaque depends only on the histogram, and at most one count is cut by the dither ranks, so the
+  same texels now come from one pass (two with a cut). `d3dt_mip_downsample_reference` keeps the old pass, and
+  `texture_simd_tests` compares both on 6000 random levels and the edge patterns: identical.
+- **Log line.** `[perf] resources per frame` adds how many textures a frame prepared in row bands.
+- **DrawPrimitive, measured.** `linux_d3d_tests` times the device method with a recording renderer: 113-115 ns per call,
+  40-46 ns of it the method call. `d3d11_seam_tests` times the Direct3D 11 side of a textured four-vertex fan on WARP:
+  122 ns with the render thread, 268 ns without. In log 601 the same call costs about 630 ns, so most of its time is outside
+  the host's instructions (cache misses with the game's working set, and the lifted caller); a faster host path cannot remove
+  the 3.5 ms of DrawPrimitive in heavy frames.
+
+Not changed, with the evidence:
+
+- **Native geometry.** The submission function `sub_0055B560` is 2392 instructions with many entry aliases, `sub_005588D0`
+  and `sub_0055D8B0` about 3000 lifted lines each, and the geometry functions of the request take 0.07-0.45 ms of self time
+  each in log 601. A replacement that keeps the registers, flags, x87 and guest stack exact needs a differential test per
+  function and new lift artifacts for the three lifts; none was written in this round.
+- **memory_raster.** 6623 fallbacks in 6297 gameplay frames, about one polygon per frame, drawn into impostors and work
+  buffers; the CPU polygons line shows 0.00 ms. It is not a frame-time cost in log 601.
+- **Deferring DrawPrimitive to another thread.** It would move about 0.4 us per draw off the guest thread, but every import
+  and host hook that touches the renderer, the target sync or a texture (Lock, Blt, Flip, SetTexture's reference release, CPU
+  polygons, text, overlays) would have to wait for the queue first, and texture lifetime would have to follow the queued
+  draws. Not started without that ownership model.
+
+Next run: compare the `textures in row bands` count and `texture preparation` of the resources line, and the over-budget
+growth from uploads and texture preparation, with log 601.
+
+## 64-bit host: telemetry that was dead, upload causes, worker totals
+
+- **`CPU polygons 0.00 ms` was not a measurement.** On the 64-bit host `draw_polygon` (`linux_d3d_guest.c`) never fed
+  `PS_CPU_POLYGONS`; only the x86 path in `cpu_polygons.c` did. The profile of log 601 shows `sub_0055F540` (DrawPolygon)
+  at 3.5 to 4.7 ms per frame inclusive in heavy frames, so the polygon subtree is the largest single rasterizer cost and
+  the earlier conclusion that memory_raster and CPU polygons were negligible rested on that dead counter.
+- `DrawPolygon` is now timed inclusively (its DrawPrimitive submission, span walkers and Locks), and the Lock path of CPU
+  polygons has its own timer and a box-pixel counter. Both appear in the `[perf] per frame` line and in the over-budget
+  growth list (`DrawPolygon`, `CPU polygon Locks`).
+- **Why `adopted` is 0.** A parked texture (1577 in log 601) is taken back only by a new surface whose size, format,
+  palette, colour key and content hash match. That happens when surfaces are recreated, as on a level change; log 601 has one
+  level. The 42440 uploads are 35137 dirty-rectangle updates of live textures, which adoption cannot affect. The line now splits
+  uploads into new, whole, dirty-rectangle and made-dynamic per frame.
+- The session summary adds `resource workers: ...` (jobs on workers or run by the submitter, worker busy time, submitter wait,
+  queue high water, row splits and their average band count).
+- Not compiled or run: the build was not authorised for this change.
+
+### Telemetry for the next measured run (X64-E6A9F3)
+
+Everything below is read-only measurement; no frame is drawn differently. `--perf-log` turns it on; `JPT_PERF_DETAIL=off` turns
+the deep part (per-import and sampled draw-stage timers) off and keeps the older counters.
+
+| Question | Where the log answers it | How it is measured |
+|---|---|---|
+| Where does the GPU timeline of a frame go? | `GPU timeline per frame (...)` after the `[perf]` lines: scene draws, water composition, picture copy and gamma, ambient occlusion with the geometry overlay, window pass, their sum and the whole frame | D3D11: timestamps inside the frame's own disjoint query, read back through the 4-slot ring without waiting. Vulkan: the existing segment timestamps, mapped to the same stages (the water composition is inside the Vulkan scene stage). A wait for the CPU counts in the stage that was open: this is a timeline, not GPU busy time |
+| Does DrawPolygon cost what the guest profile says? | `DrawPolygon (inclusive ...)` and `CPU polygon Locks` in the per-frame line | `PS_CPU_POLYGONS` and `PS_RASTER_LOCK` committed once per call on the guest thread; a test fails if a sampled section has no x64 commit site |
+| What do the 6623 memory-raster fallbacks cost? | `wall time inside DrawPolygon by outcome` under each polygon kind (1.0.116 only, where the GPU polygon path exists) | two stamps per primitive polygon, split into GPU, CPU after a screen Lock, raster in memory and dropped |
+| Why is DrawPrimitive ~630 ns in the game and ~110 ns in the microbenchmark? | `imports of the presenting guest thread` (calls, ms and ns per call of every import, inclusive), `guest DrawPrimitive through lx_target_draw` (validation, preparation, renderer submit), `DrawPrimitive seam around the translation`, `DrawPrimitive translation per hardware frame` (existing stages) | the import trampoline already read the clock twice per import; the profile reuses those reads. One draw in 8 is timed through the host chain and one in 8 through the seam. The sum of the layers against the import's ns per call is the dispatch cost |
+| Are the resource workers busy or idle, and is the work split well? | `resource worker balance`: per worker jobs, busy and idle time, queue-to-start wait, longest job, jobs the submitter ran itself | per-worker accumulation under the pool lock the jobs already take |
+| Which guest functions are geometry? | the guest CPU profile (`JPT_GUEST_PROFILE`) groups: geometry, visibility and clipping, software rasterization | statistical (one sample in ten in light mode); there are no deterministic call, vertex or mesh counters for the lifted geometry code |
+
+Instrumentation cost, measured by the tests: the sampled draw-stage timers add about 8 ns per draw on the `linux_d3d_tests`
+microbenchmark (112 ns with them off, 120 ns on); the exit log prints the same estimate from the machine's own stamp cost.
+The import profile prints the cost of one table update (measured at start, hot cache) and the resulting ms per gameplay frame.
+
+Not done, and not claimed: deterministic geometry stage counters (vertex transform, clipping, projection, lighting, fog, visibility;
+their VAs are not identified in the lifts and an override per lift would have to be added and verified in each), native or SIMD
+geometry, GPU geometry, a geometry or mesh cache, deferred or parallel DrawPrimitive, and impostor cache counters. The GPU stage
+split in `vk_win_renderer.c` (the x86 reference host) is not part of the 64-bit build and was not compiled.
+
+## Host-path trims after the deep-telemetry log (X64-F8D3A6)
+
+`.\tools\build.ps1 -Run` starts the game with `--perf-log` (the performance telemetry is part of this development flow only; the
+launcher and packaged runs do not carry it). Log 602 was the evidence for this round.
+
+What the log says about the guest thread in gameplay (11.7 ms per frame there): lifted code 7.5 ms, host imports 4.1 ms, and no
+single guest function above 0.5 ms self. The host functions that ran most were `fill_unmarked` 0.30 ms, the import trampoline
+0.27, `tsync_changed_box_marked` 0.27, `draw_translate` 0.23, `polygon_submit` 0.20, `text_pixel` 0.14, the text layer's `settle` 0.14.
+The walkers together are 0.38 ms per frame. The `DrawPrimitive` chain costs 604 ns per call in the game against 69-136 ns hot in
+`d3d11_seam_tests` and 88 ns in `linux_d3d_tests`: the difference is cold caches, so shaving instructions out of it moves the game
+little, and only a path that touches less code and data per draw would.
+
+Changed (each covered by a headless test, none measured in the game):
+
+| Change | Where | Evidence |
+|---|---|---|
+| The marked compare decides each tile row's runs once and reuses them for its 32 pixel rows (it asked for every tile on every pixel row) | `tsync_changed_box_marked` | `linux_d3d_tests`: a whole 2560x1440 surface with half its tiles marked, 579 us before (the per-row walk, reproduced in the test), 364 us after, same box; a random-region test compares it with a per-pixel reading of the tile kinds (300 cases) |
+| The scaled viewport box is kept for the values it came from | `viewport_box` in `linux_d3d_target.c` | four divisions per draw less; `linux_d3d_tests` checks that a changed viewport is a new scissor |
+| An aliased game font drawn on RGB565 stores the foreground colour directly | `text_pixel` in `linux_gdi32.c` | the existing text tests (same pixels as before) |
+| The text layer restores marker runs eight pixels at a time | `settle` in `text_layer.c` | `linux_gdi_tests`: 400 random boxes against the pixels that were there and the ink written |
+| The keyed span walkers (`walk_keyed`, `walk_lit_keyed`) store with a select instead of a branch | `span_kernels.c` | `water_tests` differential against the lifted code, byte for byte; timing on the shared machine moved within its noise (keyed over plain 1.20 before, 1.05-1.10 in three later runs) |
+
+Looked at and not done:
+
+- SIMD pixel loops for the walkers: the pixel work is 1 ns per pixel at 160 px and the walkers are 0.38 ms per frame in total, most of it
+  per-call setup (15-20 ns a row at 8-16 px). The texel index and CLUT loads are gathers; nothing in the loop is arithmetic-bound.
+- A native rewrite of the large lifted rasteriser and geometry functions (`sub_0055B560` 7037 lifted lines, `sub_00526100` 4700,
+  `sub_00555BB0` 4064, `sub_005588D0` 3043): their self time is 0.1-0.5 ms each, flat across hundreds of functions, and an exact
+  x87 reconstruction cannot be validated here without running the game.
+- Deferred `DrawPrimitive`: the renderer already batches until a state or texture change; a second recording layer would have to keep
+  the texture-upload ordering (`settle_batch_texture`) and the animated water texture's per-frame writes exact, which only a
+  gameplay run can confirm.
+- Parallel geometry or rasterisation on the resource workers and GPU geometry: the lifted code shares guest state, and the draws are
+  already on the GPU.
+
+The next `-Run` log shows whether the tile-row compare and the text changes moved `fill`, `settle`, `text_pixel` and
+`tsync_changed_box_marked` in the hottest-host-functions lines.
+
+## Draw batching at the source (X64-K7D9B2)
+
+`DrawPrimitive` was the largest import (3947 calls and 2.38 ms per gameplay frame, 604 ns a call in the game against 69-136 ns hot in
+`d3d11_seam_tests`). The renderer already merged consecutive draws of equal state, but it did so one guest call at a time, with guest
+code running in between, so its code and data were cold at every draw. `lx_target_draw` now records plain draws and replays them
+together.
+
+Ownership: the target layer (`linux_d3d_target.c`) owns the recorded draws until they are replayed. A draw is recorded when it is an
+unindexed triangle list, strip or fan of up to 256 vertices, outside the sky layers and the sky pass, whose texture has no lit
+override and is not a water surface; anything else flushes the record and takes the direct path, so the order of everything the
+renderer sees is the guest's. Each recorded draw owns a copy of its vertices (the guest reuses its buffers), its render state
+(`state_of`), its scaled viewport and a reference on its texture surface; consecutive draws with the same state, viewport, vertex
+layout and texture join one group, expanded to one indexed triangle list in the order drawn. A single draw replays exactly as it was
+called.
+
+Flush points: the thunk dispatcher (`guest_thunks.c`, `ht_batch_hook`) replays the record before any import that is not batch-safe.
+`DrawPrimitive`, `SetTexture`, `SetRenderState`, `SetTextureStageState`, `BeginScene`, `EndScene` (since X64-P7D4A9, below) and the
+heap calls (`free`, `malloc`, `calloc`, `realloc`, `operator new`, `operator delete`) are batch-safe; every other import, including
+`Lock`, `Unlock`, `Blt`, `Flip` and `Release`, is a barrier. The entry points the host reaches without an import (GPU polygons, CPU access marks, fills, text boxes,
+texture overrides, effect settings, clears, flips, detach, reset) flush too. A texture written by the guest or freed is therefore
+uploaded or destroyed only after the draws that used it, and the held surface reference keeps a texture the device let go of alive
+until its draws are replayed. A change of the renderer's generation re-resolves the textures of the record at replay.
+
+A state epoch (`lx_draw_epoch`, bumped by the three batch-safe state writers) lets a draw that follows another with no state write
+skip the state, viewport and texture work; a draw after a write recomputes them and still joins the group when nothing changed.
+
+Renderers: D3D11 (`draw_guest`) and Vulkan (`draw_tl`, D3DTLVERTEX layout) replay through their own entry; the batching is asked for
+at boot unless `JPT_DRAW_BATCH=0`, and a draw is recorded only while the renderer of the moment has one of them (X64-N6F2C8 below). The Vulkan replay is covered by the recorder test, not by a Vulkan
+run.
+
+Measured headless (not in the game):
+
+| What | Result |
+|---|---|
+| Draw cost after other code used the caches (WARP seam, `d3d11_seam_tests`), per draw: one call each / runs of 8 calls after one pass / one indexed call per run of 8 | after 64 KB of other memory 240 / 158 / 75 ns, after 512 KB 313 / 150 / 89 ns, after 4 MB 845 / 254 / 194 ns (hot: 143 / 127 / 42 ns) |
+| Warm cache, recorder renderer, through the device method | 96 ns direct, 61 ns recorded and replayed |
+
+The cold-cache explanation of the 604 ns is therefore measured, not assumed: the same call costs 143 ns hot and 313-845 ns after other
+code ran, and replaying together or merging brings it back toward the hot figure. How much of it the game gets depends on how many
+draws sit between two barriers and how many share a texture; the next `-Run` log shows it in the `DrawPrimitive` row of the import
+profile (the replay is charged to the import that triggers it, usually `Lock` or `Flip`) and in the renderer's
+draw counters.
+
+Covered by `linux_d3d_tests` (recorder renderer, both renderer entries): the triangles, state, texture and scissor of a scene
+with every primitive type and state change are identical with and without batching and arrive in fewer calls; a texture written by
+the guest, replaced and freed between draws; more draws than a group or the buffers hold and more texture changes than groups;
+refused draws, and which imports flush.
+
+Accounting. The replay runs inside whichever import flushes the batch (Lock, Flip, a texture write), so the import rows
+move cost from `DrawPrimitive` to those imports. Two sections of the existing metrics (`perf_sections`, reported by the per-frame
+line, the slow-frame "largest" list and the perf-detail section rows) keep the whole cost in one place: `DrawPrimitive recording`
+(one call in eight is timed and scaled) and `DrawPrimitive replay` (the renderer's submission included, so it overlaps the
+"D3D11 submission" row). Their sum per frame is what to compare with the old `DrawPrimitive` import row (2.38 ms per frame in log 602); the
+summary line `DrawPrimitive batching` at exit gives draws per group, groups per flush and ns per draw in total. `lx_d3d_stats` no longer
+flushes: it is read from the renderer's logging, which may run off the guest thread.
+
+Review of the batch against the hazards listed for it (each is a test in `linux_d3d_tests`, both renderer entries): every import that is
+not a draw, a state or texture write, a scene bracket or a heap call flushes first (Release, Lock/Unlock, Blt, GetDC, Flip); a group holds a
+reference to its texture surface until it is replayed, so a Release between record and replay cannot free it; texture content changes
+are announced by those same imports, so a recorded `texture_id` cannot be replaced while a group holds it; a renderer generation change
+re-resolves the textures at replay; sky, water, lit overrides and anything above 256 vertices go the direct way; groups stay under
+60000 vertices so the indices are 16 bit; strips and fans become lists in the triangle order the direct path draws (the recorder hash
+test compares the triangles); `JPT_DRAW_BATCH=0` is the internal fallback and the default is on whenever the renderer has a
+guest-vertex draw.
+
+### Occlusion pass without the sort (`sub_0055DD20`)
+
+`sub_0055DD20` (`polygon_partition.c`) takes the render polygon array, collects the polygons flagged for the occlusion test
+(`+0x71` and `+0x73` set) and the occluders (`+0x71` set, `+0x73` and `+0x74` clear), sorts the occluders by the depth key at `+0x60`
+with the STL sort, and flags again, with a recomputed projected area, each candidate whose screen rectangle overlaps an occluder that
+reaches past the candidate's near depth. The sort only lets the search stop at the first occluder that ends before the candidate
+starts: the answer is whether any overlapping occluder exists, which does not depend on the order, so the host keeps the occluders'
+rectangles and keys in contiguous arrays and scans them directly (scalar, SSE2, or AVX2 when CPUID leaf 7, OSXSAVE and XCR0 allow
+it). The projected area is accumulated as the lifted body does it (a double per step, a float store per step, then the scale at
+`0x006474D4`), and every write is made after every read, so a vertex pointer into the routine's own frame or the polygon array hands
+the whole call to the lifted body untouched. The same fallback runs for an alias entry, scratch that cannot grow, or a yield that the
+scan would cross. Eax, ecx, edx, the flags and the x87 values are dead at the one call site (`0x0051B4BE`) and are not reproduced; the
+backedge count leaves out the sort's.
+
+`water_tests` runs the lifted body, the same C at the other optimisation level and the host pass on random polygon arrays (up to 400
+polygons, rectangles and depths that overlap often, depth keys with the top bit set, vertices as screen floats or arbitrary bits,
+every x87 rounding mode, yields, a vertex in the frame) at the scalar, SSE2 and AVX2 levels: 17290 candidates flagged again, 14301
+left clear, no difference beyond a NaN's payload in the arbitrary-bits group (the lifted code compiled two ways differs there as well).
+Measured on a 400-polygon array with 40 candidates and 360 occluders, warm: lifted 19.8 us, scalar 5.0 us, SSE2 3.7 us, AVX2 2.9 us per
+call. These are synthetic figures; no in-game number exists for this change.
+
+Not done in this round, with the reason:
+
+- Native reconstruction of the large lifted rasteriser and geometry functions (`sub_0055B560`, `sub_00526100`, `sub_00555BB0`,
+  `sub_005588D0` and the rest of the list). The profile is flat (each is 0.1-0.5 ms self per frame, 3 ms for all fifteen), so the
+  gain of a faithful rewrite is bounded by a fraction of that, while each needs exact x87, flag, stack and yield reproduction that
+  only the lifted code and a gameplay run can confirm. The STL sort they share with `sub_0052A9D0` is native since X64-N6F2C8 (below).
+- Meshes, matrices, GPU transforms and static geometry or index caches: the host sees only pre-transformed `D3DFVF_XYZRHW` vertices
+  (other formats are refused), so the transform, clipping and lighting live in the guest functions above and there is no mesh or
+  matrix on the host side to cache or move to the GPU.
+- Parallel `DrawPrimitive`: the work left per draw after merging is the vertex copy (about 40 ns a draw in all, hot, for a run of eight); a
+  job on the resource workers was not built or timed against that, so no gain is claimed for it.
+
+## Batching in the game, occlusion pass capacity, polygon sort (X64-N6F2C8)
+
+### Why log 603 showed `DrawPrimitive recorded 0.00 + replayed 0.00`
+
+The boot (`linux_boot.c`) turned the batching on only when `o->gpu`, the recorder renderer the test suites inject, had a guest-vertex
+entry. The game never sets `o->gpu`: it chooses its renderer later, from the settings (`lx_settings_load`, `lx_vk_configure`, then
+`lx_d3d_set_gpu`). The batching was therefore off in every game run since it was added, while every suite, injecting a recorder, saw
+it on. The boot now asks for it from `JPT_DRAW_BATCH` alone, and each draw is checked against the renderer of the moment: with none
+yet, a lost one or one without a guest-vertex entry the draw goes the direct way and counts as refused for the renderer. The early
+batching (target layer, before the renderer) stays separate from the D3D11 renderer's own texture-array batching
+(`D3D batches per hardware frame`), which is unchanged.
+
+Two flush points came with the activation: before the guest thread hands the machine to another guest thread (`lx_blocking_begin`
+calls `ht_batch_flush`), so recorded draws are replayed by the thread that recorded them; and before a draw whose texture has to be
+uploaded or recreated (a new renderer generation, a dirty or stale copy), so the draws recorded against the old copy are replayed
+first. `GetCursorPos` is no longer batch-safe (it runs the host UI loop); the batch-safe imports now also include `VirtualAlloc`,
+`VirtualFree`, the `Heap*` calls, `GetTickCount`, `timeGetTime`, `QueryPerformanceCounter`, `QueryPerformanceFrequency`,
+`GetAsyncKeyState`, `GetKeyState` and `__RTDynamicCast`.
+
+Log lines: at boot `early DrawPrimitive batching: on, ...` (or `off (JPT_DRAW_BATCH=0)`, or waiting for a renderer); at exit
+`early DrawPrimitive batching (target layer, before the renderer; ...)` with draws, eligible draws, recorded draws, refusals by reason
+(indexed, renderer, primitive, size, sky, scene, format, memory, target, override, water, texture), replayed draws, groups, draws
+joined, average and largest group, flushes by reason (import, release, direct, full, device, scene, clear, frame, CPU access, texture,
+upload, renderer), the imports that flushed most, and the record and replay cost. `linux_d3d_tests` runs the game's order (batching
+asked for before any renderer, the renderer chosen afterwards, lost, replaced, asked for after the renderer, off) and checks each
+counter; 666 checks pass.
+
+### Occlusion pass (`sub_0055DD20`) in large frames
+
+In log 603's heaviest window `sub_0055DD20` still had 0.655 ms per frame of self time, about what the lifted body cost in log 602
+(0.667 ms). While the host pass runs, the profiler charges its time to the caller, so self time under `sub_0055DD20` is time in the
+lifted body: the calls were falling back. The pass refused frames of more than 4096 polygons and gameplay frames reach about 9600;
+the yield fallback cannot fire in the game, which installs no yield hook. The scratch now grows with the largest frame (up to 262144
+polygons), the pass charges itself in the profiler, and every fallback is counted by reason and logged at exit
+(`polygon occlusion pass (sub_0055DD20): ...`). Large frames with many candidates and occluders sort the occluders by depth (radix sort
+of the key at `+0x60`) and scan, per candidate, only the prefix deeper than it; the thresholds come from `water_tests`
+(SIMD from 512 candidates and 2048 occluders, scalar from 64 and 512).
+
+| `water_tests` benchmark, x64, warm, per call | Lifted | Best host pass |
+|---|---|---|
+| 400 polygons, 40 candidates, depths overlapping | 17.5-18.3 us | AVX2 scan 3.3-4.6 us |
+| 1500 polygons, 150 candidates, depths overlapping | 128-173 us | AVX2 scan 15-16 us |
+| 1500 polygons, 375 candidates, depths spread | 150-305 us | AVX2 scan 32-50 us, depth-sorted 32-56 us |
+
+Differential (`water_tests`): every strategy at every SIMD level against the lifted body, frames up to 1500 polygons; no difference on
+finite inputs.
+
+### Polygon sort (`sub_0052B250`, `sub_0052B340`, `sub_0052B3B0`)
+
+The engine's STL sort of render polygon pointers by the unsigned key at `+0x60` (the quicksort loop with a median of three, the
+insertion sort of the first 16 pointers and the unguarded insertion sort of the rest), called by `sub_0052A9D0` every frame and by the
+lifted body of `sub_0055DD20`, is native (`polygon_sort.c`). Each guest read, write, push and pop happens in the lifted order, so eax,
+ecx, edx, the flags, the backedge count, the saved registers and the stack below the return address end as the lifted bodies leave
+them, aliasing included. When nothing the quicksort writes (the array, its own stack) holds a key or a slot of the array, it reads each
+key once into host arrays and runs the same steps there, writing the array back at the end. A yield hook or an alias entry hands the
+call to the lifted body. Exit line: `polygon sort (sub_0052B250/0052B340/0052B3B0): ...`.
+
+| `water_tests` benchmark, x64, warm, best of three | Quicksort loop, lifted / native | Whole sort, lifted / native |
+|---|---|---|
+| 200 pointers | 1.8-1.9 / 1.5 us | 3.2-3.4 / 2.2-2.3 us |
+| 1000 pointers | 17.0-17.5 / 10.2-10.8 us | 27.4-28.4 / 15.9-16.6 us |
+| 4000 pointers | 203-206 / 133-149 us | 270-293 / 198-200 us |
+
+The gain is modest because the work is mostly reading keys through pointers; these are synthetic figures and no in-game number exists
+yet. Differential (`water_tests`, strict mode: every register, flag, backedge and byte, the stack included): random, sorted, reversed,
+organ-pipe, all-equal and duplicate keys, shared polygons, keys inside the array being sorted, arrays inside the stack window, ranges
+of every size and reversed bounds; no difference, and the three together leave every full array ordered. `tools/kernel_unicorn.py` runs
+the exported cases through the game's own x86 code: 60 of 60 identical for each of the three.
+
+### Parallel work, GPU and caches: what was examined
+
+- Capture compares and fills at Flip already run in row bands on the resource workers (`changed_box`, `tsync_capture_fill` with
+  `tsync_tile_bands`); nothing serial was left there.
+- Replaying recorded draws on another thread: D3D11 records through one deferred context owned by the render thread, and texture
+  resolution (`texture_for`) issues renderer operations during recording; a second producer would need a second command stream and
+  ordering against texture uploads, so it was not built.
+- GPU transform, persistent vertex buffers, geometry and topology caches, instancing: the guest consumes the screen-space results of
+  its own transform (the rectangle and depths at `+0x4C`..`+0x60`, the area at `+0x34`) in the occlusion pass and the depth sort before
+  it draws, and the host receives only `D3DFVF_XYZRHW` vertices, so the transform cannot move to the GPU without the guest losing the
+  values it reads.
+
+## Scenes joined, growing batch buffers, polygon submission (X64-P7D4A9 / X64-H8C3F2)
+
+### Scenes joined across EndScene and BeginScene
+
+Log 604: 148666 of the 198625 batch flushes came from `EndScene`, about 15 per frame; the game opens and closes many scenes per frame
+on the same device and render target. `EndScene` only closes the scene and `BeginScene` only reopens the renderer's frame (idempotent
+while it is open); neither reads or writes anything a recorded draw depends on. Every real dependency between two scenes is an import
+that still replays first: `Lock`/`Unlock` and `Blt` of the target or a texture, `Flip`, `SetRenderTarget`, `GetDC`, `Release`, a state
+read, a texture upload or re-creation, a hand-over of the machine to another guest thread. Both are therefore batch-safe now: draws
+recorded in one scene stay recorded across `EndScene` and join the next scene's draws (the same group when state, texture and viewport
+match). `BeginScene` on another device or another target replays first (counted as `scene`), and so does a draw whose target differs from
+the recorded one. The replay cost does not disappear: it moves from `EndScene` to the next barrier, with fewer flushes and larger groups.
+Exit line: `... | N scenes joined to the draws of the scenes before | buffers X MB (G growths) | ...`.
+
+### Batch buffers sized by the workload
+
+The record buffers (groups, vertex bytes, 16-bit indices) start at 512 groups, 1 MB and 256K indices as before and double on demand up
+to 4096 groups, 8 MB and 2M indices (about 13 MB at most, held for the session and reused); a failed allocation replays as before
+(`buffers full`). Log 604 had 15483 such flushes with the fixed sizes. Strip, fan and list indices are written straight as the 16-bit
+list instead of through a 32-bit scratch copy.
+
+`linux_d3d_tests` (668 checks): `EndScene` keeps the draws, `BeginScene` on the same device and target joins the next scene to them
+(one group of five draws replayed by the next barrier import, counted under its name), 700 texture changes and 2.2 MB of vertices grow
+the buffers with no `buffers full` replay, and every earlier batching check (identical triangles, state order, texture lifetime) still
+passes with the barrier after the scene.
+
+### Polygon submission (`sub_00559240`) self time
+
+The profiler's self time under `sub_00559240` (0.43-0.56 ms per frame in log 604's heavy windows) is the host kernel's own work:
+`polygon_submit.c` sets the profiler's current function to itself, the device methods it calls are import thunks charged to the import
+rows, and it falls back to the lifted body only on an alias entry or more than 4096 vertices. `water_tests` puts it at 80-110 ns per
+polygon plus about 32 ns per vertex (the lifted body takes 2.1-3.0x as long). The kernel no longer calls the lift's `_alloca_probe` for the vertex
+buffer below one page (fewer than 128 vertices): it writes the return address and ecx the probe pushes, tests the new top word and
+leaves eax, ecx, esp and the flags as the probe's `ret` does; from a page up it still calls the lifted probe (page loop and yield).
+Checked byte for byte: `water_tests` differential (all cases identical), Unicorn against the original x86 at the game's control word
+(210 of 210), `linux_overrides_tests` through the x64 host (423 checks). The benchmark on the shared machine (best of five) moved within
+its noise; no gain is claimed for it.
+
+### Examined and not built, with the evidence
+
+- Joining draws with different textures in the early batch: the renderer already joins them in texture arrays (`draws joined across
+  textures` 1127 per frame in log 604). The sampled replay costs 134 ns of seam state work (D3D11 batch breaks on state changes
+  included), 146 ns of translation and 32 ns after it per group; a multi-texture group would save only the per-group entry work
+  (about 30-50 ns), because the per-texture slot and layer work stays.
+- Parallel vertex and index conversion of the replay: a flush holds about 70 groups of about 60 vertices (4400 vertices, 10-15 us of
+  conversion), while the resource workers take 8 us on average from queue to start and their submitters waited 23 us per wait in log
+  604; the split would cost more than it saves. Replaying on another thread needs every renderer call of the guest thread (textures,
+  locks, the D3D11 deferred context it records into) serialised against it.
+- GPU transform, lighting and fog, geometry caches: the guest reads the screen-space results of its transform (`+0x4C`..`+0x60`,
+  `+0x34`) before drawing; the polygon submission's lighting and fog bytes go only to `DrawPrimitive`, but moving them to a shader
+  would change the vertex format of both renderers and the byte rounding the engine applies. The host sees new `D3DFVF_XYZRHW`
+  vertices for every draw, with no stable mesh identity, so a converted-geometry cache would have to hash each draw's vertices, which
+  costs about as much as converting them.
+- Native rewrites of `sub_0051B550`, `sub_0055B560`, `sub_00526100`, `sub_00555BB0` and `sub_005588D0` (1600 to 7000 lifted lines
+  each, nested lifted calls, alloca and string copies) were not attempted in this round.
+
 ## Upstream references
 
 These were read for ideas only; no code was copied.
@@ -744,3 +1391,293 @@ These were read for ideas only; no code was copied.
 
 UnleashedRecomp and Zelda64Recomp are GPL-3.0. Their code must not be copied unless the project adopts GPL-3-compatible
 terms.
+
+## TL vertex loops as lift regions (X64-J8E4B2)
+
+The per-vertex loops that build the D3D TL vertices (fog alpha from the depth table, screen offset, z clamped below 1,
+rhw, colour, texture coordinates) into the array at `0x738348` are host functions now, as lift regions of the 1.0.116
+lift: `lift_region_0055C933` (Gouraud colour) and `lift_region_0055CAC4` (flat white) in `sub_0055B560`, and
+`lift_region_0055DB7A` in `sub_0055D8B0`. One routine in `src/host/lift_regions.c` serves all three with each copy's
+frame cells. The loops call `_ftol`; a region may now hold a call to `_ftol`'s thunk (`0x00626B92`), which the host
+function does itself (truncation; the alpha is below 256), and no other call. The host function runs only when every
+byte the loop reads is apart from the vertex array and the stack zone it writes, and when the loop cannot cross a yield;
+otherwise the lifted loop runs.
+
+`water_tests` (win64) runs each loop extracted from the generated function against the host function over random
+polygons (1 to 128 vertices, shared vertices, a second polygon, fog tables of 1 to 64 entries, extreme and non-finite
+values) and the aliasing and yield cases: 10596 finite cases identical, 0 different. Best of three, lifted / host ns
+per polygon:
+
+| loop | 3 | 4 | 8 | 16 | 64 vertices |
+|---|---|---|---|---|---|
+| Gouraud (`0055C933`) | 101 / 57 | 137 / 70 | 267 / 107 | 576 / 186 | 2233 / 739 |
+| flat (`0055CAC4`) | 127 / 78 | 147 / 80 | 318 / 132 | 552 / 190 | 2324 / 683 |
+| `sub_0055D8B0` (`0055DB7A`) | 106 / 62 | 105 / 64 | 244 / 108 | 450 / 179 | 2196 / 634 |
+
+The lit loop of `sub_0055B560` (`0x0055B93E`..`0x0055C17B`, lighting and the material table's first-use call) is still
+lifted. The Spanish and Brazilian lifts keep all three loops lifted, since regions apply to the 1.0.116 lift only.
+No game log has measured them yet. (Both limits are lifted in the next section.)
+
+## Lit and material TL loops, and regions in every lift (X64-C9F7A2)
+
+Two more loops are host functions: `lift_region_0055B931`, the lit loop of `sub_0055B560` (fog alpha, then diffuse and
+specular colour per vertex from the material), and `lift_region_0055904E`, the loop of `sub_005588D0`, which uses the
+same routine as the other three with the output in `esi` and the z scale of an object. The lit loop's one other call,
+`0x0050C9C0` (the material table's first use), is never made by the host: it declines when the table is missing, and the
+lifted loop allocates it.
+
+Regions apply to all three lifts. `tools/guest_map.py` maps each region's first and end address, and `lift_hooks.py`
+accepts a build's stretch only when its bytes give the 1.0.116 fingerprint once their addresses are put back, so the
+five regions are installed in the Spanish and Brazilian lifts too. The shared TL routine is inlined into each region, so
+each loop is compiled for its own frame and exit (7 to 10% less at 3 and 4 vertices).
+
+`water_tests` (win64): 11796 finite cases identical, 0 different; with infinities and NaNs, no difference beyond a NaN's
+payload. `tools/kernel_unicorn.py` runs each region of the original x86 from the exported cases: 550 of 550 identical
+under the game's control word `0x027F`. Median of 15 batches, lifted / host ns per polygon (one run on a shared
+machine):
+
+| loop | 3 | 4 | 16 | 64 vertices |
+|---|---|---|---|---|
+| Gouraud (`0055C933`) | 117 / 71 | 125 / 75 | 558 / 224 | 2205 / 772 |
+| flat (`0055CAC4`) | 99 / 69 | 139 / 79 | 554 / 206 | 2344 / 742 |
+| `sub_0055D8B0` (`0055DB7A`) | 100 / 70 | 143 / 84 | 537 / 210 | 2337 / 793 |
+| `sub_005588D0` (`0055904E`) | 92 / 74 | 147 / 90 | 544 / 227 | 2180 / 802 |
+| lit (`0055B931`) | lifted | 260 / 212 | 1010 / 687 | 3929 / 2474 |
+
+The lit loop at 3 vertices ran between 0.83x and 1.03x natively, so the host declines it there (6 ns) and the lifted loop
+runs.
+
+Measured and not integrated:
+
+- Fog of a vertex list (`sub_0051CF90`, `0x0051D71D`), scalar, SSE2 and AVX2: about twice as slow as the lifted loop at
+  3 to 200 vertices.
+- Vertex copy without fog (`sub_0055D430`, `0x0055D7F8`): 21 ns against 16 ns at 3 vertices, even at 16.
+- Packed SSE2 position and three colour channels at once: within run to run noise.
+- A worker per polygon: handing a job to an idle worker takes 23 us at the median and 66 us at the 90th percentile
+  (`resource_tests`), against 0.07 to 0.9 us for a polygon's TL loop.
+
+GPU TL construction, geometry caches and the terrain functions are unchanged. No game log has measured any of this.
+
+## Mesh point transform (X64-W8D3F6)
+
+`sub_0048F760` (mesh vertices to camera space, with each vertex's outcode when clipping) has a host body in
+`src/host/geometry_kernels.c`: scalar, SSE2 and AVX over four vertices at a time, in the lifted addition order and with the
+frame, registers, flags and backedges of the lifted body. It computes the perspective camera's outcode itself, and calls
+the lifted function when the camera is another class, the data overlaps the frame or the output, a value is not finite or
+a yield is due. 36 of 36 exported cases are identical to the original x86 under the game's control word `0x027F`.
+
+`water_tests`, median of 15, lifted / AVX ns per call (Windows, clang-cl; one run on a shared machine):
+
+| vertices | 8 | 24 | 64 | 256 |
+|---|---|---|---|---|
+| clipping | 177 / 76 | 556 / 140 | 1495 / 319 | 6179 / 1188 |
+| no clipping | 62 / 46 | 178 / 75 | 481 / 149 | 1949 / 527 |
+
+With GCC the lifted loop without clipping is faster at 8 vertices (32 against 38 ns); every other size is faster natively.
+
+Built, measured and removed:
+
+- The perspective outcode alone (`sub_00633720`): 17.3 ns against 8.7 ns lifted.
+- A host scan at the head of the mesh polygon loop (`0x0051B746`) that drops inactive, back-facing and off-screen
+  polygons: x1.38 with nothing kept, x0.96 with 23 % kept, x0.62 with all kept.
+- A host scan at the head of the depth sort's overlap loop (`0x00526345`): x1.1 to x1.2 over rejected entries, and about
+  100 ns more for each entry it has to hand back.
+
+A hook inside a lifted loop pays for flushing registers and flags at every arrival, and the lifted C of these loops is
+already close to native, so rejection scans do not pay.
+
+Not built in this round: additional parallel geometry work, GPU geometry, geometry caches, terrain-specific code and
+changes for frame-time spikes. No game log has measured the mesh point transform.
+
+## Terrain vertices and polygon lighting (X64-K8D4F1)
+
+The vertex loop of the terrain transform (`sub_0049FC80`, `0x0049FD3E` to `0x0049FE4B`) is a lift region in
+`src/host/geometry_kernels.c`: it walks the whole triangle list, moves each still-marked vertex to camera space (SSE2 for two
+components and the six outcode signs, in the lifted addition order) and computes the perspective camera's outcode itself. It
+returns to the lifted loop, at a triangle's head, when the camera is another class, data overlaps the frame, a value is not
+finite or a yield is due. 41 of 41 exported cases are identical to the original x86 under `0x027F`.
+
+`water_tests`, Windows clang-cl, median of 15, lifted / host ns per list with every vertex marked, which is how the function
+enters the loop:
+
+| triangles | 8 | 32 | 128 | 512 |
+|---|---|---|---|---|
+| P core | 186 / 116 | 549 / 314 | 2349 / 1241 | 7755 / 4095 |
+| E core | 263 / 153 | 872 / 469 | 3337 / 1956 | 10981 / 6710 |
+
+With no vertex left to transform it is faster on a P core and about 10 % slower on an E core.
+
+`polygon_submit` (`sub_00559240`, already native) computes a vertex's three colour channels at once with SSE2 and adds the
+ambient and lit colours with a saturating byte add. The two builds run alternately on one core, median of four runs, host ns
+per call before / after:
+
+| vertices | 3 | 4 | 10 | 40 |
+|---|---|---|---|---|
+| P core | 140 / 132 | 174 / 159 | 339 / 310 | 1209 / 1103 |
+| E core | 151 / 141 | 202 / 174 | 368 / 312 | 1366 / 1216 |
+
+Built, measured and removed: rounding the four edges of `render_bounds` with one `cvtps2dq` (no measurable change).
+
+Not built, with what stands in the way:
+
+- Parallel geometry: the guest transforms and draws one mesh at a time inside its traversal. A 256-vertex mesh takes about
+  1.1 us and a 512-triangle terrain list about 4 us, against about 23 us to hand a job to a worker.
+- GPU geometry and geometry caches: the CPU clips, splits and sorts the transformed polygons before any draw, so a GPU
+  transform would need a readback, and no stage between the mesh data and the transform repeats work worth keeping.
+- A fix for the long frames: in the 606 session an over-budget frame grows mostly in lifted code (+9.8 ms) with the draw
+  count (1328 to 2338 per frame). No single host path was shown to grow faster than the scene.
+- The rest of the mesh, sort and raster functions: their hot loops call back into the guest, or run too few iterations per
+  entry to pay for a region.
+
+No game log has measured these changes.
+
+## Long frames, workers, index patterns, per-vertex lighting (X64-F3A8D2)
+
+### Changes
+
+- `file_readahead.c`: when the game opens a `.tpa`, `.spz`, `.grf` or `.pid` file for reading, a thread of its own reads it
+  once into the operating system's file cache (768 MB at most). In log 607 the three longest frames spent 61 to 73 ms with
+  the machine released and each had file reads; that the reads were the wait is inferred, not shown. The log now names the
+  import of a release of 20 ms or more on the presenting thread, and file reads of 20 ms or more.
+- The Windows profiler no longer suspends the guest thread while it does not hold the machine: log 607 has a 28.5 ms
+  suspension of a thread that was blocked outside it.
+- The text layer finds the end of a claimed run with `memchr`.
+
+### Measured and not kept
+
+- Occlusion pass candidates split over three resource workers (`water_tests`, AVX2): x0.11 to x0.35 up to 134 candidates,
+  x0.74 to x0.96 at the game's average (1322 candidates, 35 occluders), x0.85 to x1.15 at 750 by 750. The whole pass is
+  about 0.036 ms per frame.
+- Fan indices from a precomputed pattern plus the base vertex (SSE2): at 3 to 5 vertices 1.93 to 2.16 ns per call against
+  1.43 to 1.57 ns for the loop (32-bit), and 1.29 to 1.48 against 1.17 to 1.36 ns (16-bit); faster only from 6 vertices.
+
+### Not built
+
+- Fog and lighting in a shader: removing both from `polygon_submit` lowers its cost per vertex from about 26 to about
+  13 ns, the most such a path could save. It needs new vertex attributes through the draw batch and both renderers, and
+  single-precision shaders would not reproduce the x87 double rounding of the fog and colour bytes.
+- Geometry caches: no stage found between the mesh data and the draw repeats work that costs more than checking it is
+  unchanged.
+
+No game log has measured these changes.
+
+## GPU colour shading, replay thread, geometry caches (X64-G8C2F5)
+
+Both new paths are experimental and off by default. No game log has measured them. The next section replaces what is said
+here about fog, the validation of the replay thread and the non-finite fog case.
+
+### Polygon colours in the vertex shader (`JPT_GPU_SHADE=1`)
+
+`polygon_submit` leaves each vertex's colour lighting to the vertex shader: the two colour words carry the light scale, the
+fog factor and the index of a material in an append-only table of 1024. The shaders (Direct3D 11 and Vulkan) round with
+integer operations to the bytes the processor path computes. Fog, position, depth, clipping and order stay on the processor.
+A draw that cannot go shaded (renderer without the shader, table full, scale out of range) gets the colours computed into its
+vertices first.
+
+- Differences measured: none. `d3d11_seam_tests` (WARP) and `vulkan_render_tests` (Windows, RTX 4070; 0 of 16384 pixels,
+  largest channel difference 0). Linux has no Vulkan driver in the test environment, so its pixels were not compared.
+- `polygon_submit` in `water_tests`, processor against shaded, 3 to 40 vertices: x1.12 to x1.34 (Windows), x1.10 to x1.28
+  (Linux).
+
+### Replay thread (`JPT_REPLAY_THREAD=1`)
+
+Once a draw batch holds 32 groups and the thread is idle, the groups go to it while the guest keeps recording; the guest
+never waits to hand them over. A flush, any operation that changes the renderer, present, resize, gamma and shutdown wait
+for it, so two threads are never inside the renderer. It needs 4 logical processors and covers both renderers.
+
+- Synthetic benchmark in `linux_d3d_tests` (75 groups, each with 4 us of guest work and 0.6 us of renderer time): 347 us per
+  flush on one thread, 315 us with the replay thread, on Windows and Linux. It measures the hand-off, not a renderer or the
+  game. In log 607 the whole replay took 0.96 ms per frame, which bounds what can overlap.
+- Splitting vertex conversion over the resource workers was not built: it is a small part of the replay (about 3% by
+  estimate), less than the hand-off costs.
+
+### Geometry caches: not built
+
+`water_tests`, `sub_0048F760` with 40 points per call (the average of log 607), AVX:
+
+| | whole transform | split into x, y, z and widened |
+|---|---|---|
+| no clipping codes | 50 ns | 11 ns |
+| clipping codes | 96 ns | 9 ns |
+
+Only the second column is independent of the camera (another run gave 107 and 18 ns). Log 607 has about 179 calls per
+frame, so a cache of converted meshes saves at most 2 to 3 us of a 10.7 ms frame, before the cost of knowing that a mesh is
+unchanged. Results of the transform
+change with the camera matrix. Draws reach the renderer in screen space after the processor's clipping and sorting, so there
+is no static vertex buffer to keep on the GPU unless transform, clipping and sorting move there too.
+
+### Non-finite inputs and validation
+
+- `water_rows` hands a row with an infinity or NaN among its inputs to the lifted body: a NaN reaches a clamp that keeps its
+  sign, which depends on the operand order the compiler picked. The check costs 2.74 to 2.81 us per 256-texel row on Windows
+  and 1.61 to 1.71 us on Linux. The kernel was already no faster than the lifted row; it is installed for the refraction it
+  observes.
+- `occlusion_test` does the same when a plane side is a NaN, as long as it has not yielded the machine yet (after a yield the
+  call cannot start over unseen).
+- One `polygon_submit` case of the full run still differs beyond a NaN's sign, on Windows and Linux: its fog factor comes
+  from a non-finite entry of the fog table. The game's table has 1024 entries; scanning it on every polygon was not added.
+- `linux_profile_tests` failed because its busy fixture spent its time inside the clock calls; the fixture now does its own
+  work between them. The assertion is unchanged.
+- The read-ahead thread now yields drive priority, stops while memory is low and counts read errors. It still reads each file
+  once per run, up to 768 MB in total.
+
+## Fog in the vertex shader, replay thread on real renderers, geometry caches measured (X64-B7E4D9)
+
+`tools\build.ps1 -Run` sets `JPT_GPU_SHADE=1` and `JPT_REPLAY_THREAD=1` for that development run, unless the variables are
+already set (`0` turns a path off). Release builds and packaged launches leave both off. The session log states which paths
+were requested and, at exit, what each did. No game log has measured them.
+
+### Colours and fog in the vertex shader
+
+The shader now looks the fog up in the game's own table (up to 16 tables, only appended to), from a position quantised to
+1/2048 of an entry. Only the fog alpha may differ from the original, by one step of 255. A vertex goes back to the processor
+when its table cannot hold that bound (adjacent entries too far apart, non-finite values), when its position is `-0.0` or
+2^31 and above (the original does not truncate those), or when the material table is full. Position, depth, texture
+coordinates, clipping, order and guest logic are unchanged; vertices keep their 32 bytes.
+
+| fog pass, pixels that differ (always by 1) | of |
+|---|---|
+| Direct3D 11, WARP: 127 | 16384 |
+| Vulkan, RTX 4070: 152 | 16384 |
+| Direct3D 11, RTX 4070, whole draw path, 16-bit read back: 0 | 2304 |
+| Vulkan, RTX 4070, whole draw path, 16-bit read back: 6 | 2304 |
+
+Without fog, 0 pixels differ in all four. `polygon_submit` in `water_tests` (Windows), processor against shaded:
+
+| vertices | 3 | 4 | 10 | 40 |
+|---|---|---|---|---|
+| processor, us | 0.137 | 0.169 | 0.326 | 1.054 |
+| shaded, us | 0.111 | 0.131 | 0.244 | 0.734 |
+
+1000 polygons of 24 vertices up to the read back on the real renderers cost the same either way within the noise of the runs
+(Direct3D 11 573 to 600 us against 581 to 627 us).
+
+### Replay thread
+
+`linux_d3d_tests` now drives it over Direct3D 11 (with and without its render thread) and Vulkan without a window: the same
+pixels as one thread with parts of 32, 64, 128 and 256 groups, with a texture rewritten between its draws, the back buffer
+locked mid-scene, a texture released with its draws in flight, the renderer closed and created again and the thread stopped
+with a part in flight. Present and a real device loss are not covered headless.
+
+600 draws, each its own group, 1.5 us of guest work each: one thread 993 to 1147 us, parts of 64 groups 1090 to 1136 us.
+Most runs gain 3 to 4%; some are slower (parts of 32 with short flushes, Direct3D 11 with its render thread). That is not
+enough to make it the default. Parts are now 64 groups, shorter flushes stay on the guest's thread, and the exit log gives
+the share of groups drawn on the thread, its time, the waits, the overlap and why work stayed serial.
+
+### Geometry caches: not built
+
+- Dynamic vertex and index buffers are already persistent (Direct3D 11 `NO_OVERWRITE` rings, Vulkan mapped rings).
+- Vertices reach the renderer in screen space, after the processor's transform, clipping and sorting: none of them is
+  independent of the camera.
+- The built-in fan and quad index buffers of other renderers serve draws issued one by one. Here polygons of different sizes
+  are joined into one indexed draw.
+- All the index work a persistent buffer could remove (`d3d11_seam_tests`: polygons of 3 to 6 vertices, 8 to a call) is
+  3.4 ns per polygon, 3.9% of the draw call translation (87 to 89 ns on WARP), about 34 us in a frame of 10,000 polygons, and
+  only a batch of equal polygons could reach it.
+
+### Non-finite fog and validation
+
+- `polygon_submit` starts over in the lifted body when a fog factor is a NaN, unless it already yielded the machine. The
+  full `water_tests` run passes on Windows and Linux, and on Windows no kernel case differs beyond a NaN's payload or sign.
+- The timing bound of `linux_d3d_tests` that had been raised is now a comparison within one measurement, with no factor.
+- Linux has no Vulkan driver in the test environment: the Vulkan pixels above are from Windows.

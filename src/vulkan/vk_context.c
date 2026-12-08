@@ -131,6 +131,28 @@ static uint64_t estimate_vram_bytes(const jpt_vk_loader_t* vk, VkPhysicalDevice 
     return total;
 }
 
+int jpt_vk_context_memory_budget(const jpt_vk_context_t* ctx, uint64_t* budget, uint64_t* usage) {
+    VkPhysicalDeviceMemoryBudgetPropertiesEXT b;
+    VkPhysicalDeviceMemoryProperties2 mp2;
+    uint64_t sum_budget = 0, sum_usage = 0;
+    if (!ctx || !ctx->physical_device || !ctx->gpu.has_memory_budget || !ctx->vk.vkGetPhysicalDeviceMemoryProperties2) return 0;
+    memset(&b, 0, sizeof b);
+    memset(&mp2, 0, sizeof mp2);
+    b.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MEMORY_BUDGET_PROPERTIES_EXT;
+    mp2.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MEMORY_PROPERTIES_2;
+    mp2.pNext = &b;
+    ctx->vk.vkGetPhysicalDeviceMemoryProperties2(ctx->physical_device, &mp2);
+    for (uint32_t i = 0; i < mp2.memoryProperties.memoryHeapCount; i++)
+        if (mp2.memoryProperties.memoryHeaps[i].flags & VK_MEMORY_HEAP_DEVICE_LOCAL_BIT) {
+            sum_budget += b.heapBudget[i];
+            sum_usage += b.heapUsage[i];
+        }
+    if (!sum_budget) return 0;
+    *budget = sum_budget;
+    *usage = sum_usage;
+    return 1;
+}
+
 static void inspect_physical_device(const jpt_vk_loader_t* vk, VkPhysicalDevice pd, VkSurfaceKHR surface,
                                     jpt_vk_gpu_info_t* out) {
     VkPhysicalDeviceProperties props;
@@ -194,6 +216,7 @@ static void inspect_physical_device(const jpt_vk_loader_t* vk, VkPhysicalDevice 
         free(exts);
     }
 
+    out->has_memory_budget = has_budget;
     out->vram_bytes = estimate_vram_bytes(vk, pd, has_budget);
     out->depth_format_mask = probe_depth_mask(vk, pd);
 

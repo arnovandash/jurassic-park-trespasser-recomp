@@ -2,17 +2,35 @@
  * the vtables against Microsoft's d3d.h (order and stack size of every method), HRESULTs and guest writes, the device's life, the
  * states and draws (fog, textures, water, sky), and the picture the CPU and the GPU share. */
 #include <stdlib.h>
+#include <string.h>
+#include <time.h>
 
 #include "ce_effects.h"
+#include "ddraw/target_sync.h"
+#include "ddraw/texture_park.h"
+#include "frame_metrics.h"
+#include "gpu_polygons.h"
 #include "jpt_lit.h"
+#include "jpt_sync.h"
 #include "jpt_texhw.h"
+#include "jpt_worker_pool.h"
 #include "linux_d3d.h"
+#include "linux_d3d_internal.h"
+#include "linux_replay.h"
+#include "linux_vulkan.h"
+#ifdef _WIN32
+#include "linux_d3d11.h"
+#endif
+#include "perf_sections.h"
 #include "linux_ddraw.h"
 #include "linux_user32.h"
 #include "linux_win32_harness.h"
+#include "resource_workers.h"
 #include "temp_tree.h"
 #include "test_profile.h"
 #include "texhw_fixture.h"
+#include "vertex_shade.h"
+#include "vertex_shade_cases.h"
 
 #define W 640u
 #define H 480u
@@ -67,8 +85,17 @@ static struct {
     int ao_level, ao_gameplay, has_waves, alive[MAX_TEX];
     uint32_t texel0[MAX_TEX];
     uint16_t scene;
-    unsigned seq, overlay_seq, poly_seq, poly_prepares, poly_draws;
+    unsigned seq, overlay_seq, poly_seq, poly_prepares, poly_draws, guest_draws;
     gpu_texture_polygon_t poly;
+    uint32_t guest_fvf;
+    const void* guest_vertices;
+    unsigned tl_draws;
+    float tl_scale[2];
+    int log, in_tl;
+    unsigned dead_draws;
+    uint64_t hash;
+    unsigned long long tris;
+    unsigned guest_seq, update_seq, destroy_seq;
 } G;
 
 static int g_available(void) { return G.available; }
@@ -87,6 +114,7 @@ static uint64_t g_create(const jpt_render_tex_desc_t* d, const void* p) {
 }
 static int g_update(uint64_t id, const jpt_render_tex_desc_t* d, const void* p, const jpt_render_rect_t* r) {
     G.updates++;
+    G.update_seq = ++G.seq;
     G.desc_w = d->width, G.desc_levels = d->mip_levels;
     if (id < MAX_TEX && !r) memcpy(&G.texel0[id], p, 4);
     if (r) G.partials++, G.dirty = *r;
@@ -95,6 +123,7 @@ static int g_update(uint64_t id, const jpt_render_tex_desc_t* d, const void* p, 
 static int g_alive(uint64_t id) { return id < MAX_TEX && G.alive[id]; }
 static void g_destroy(uint64_t id) {
     G.destroys++;
+    G.destroy_seq = ++G.seq;
     if (id < MAX_TEX) G.alive[id] = 0;
 }
 static void g_scissor(int on, int32_t x, int32_t y, uint32_t w, uint32_t h) {
@@ -105,6 +134,60 @@ static int g_draw(const jpt_render_state_t* s, int prim, const jpt_render_vertex
     G.draws++;
     G.state = *s, G.prim = prim, G.count = n, G.index_count = ixn;
     memcpy(G.v, v, (n < 8 ? n : 8) * sizeof *v);
+    return 1;
+}
+static void log_fold(const void* data, size_t bytes) {
+    const uint8_t* p = (const uint8_t*)data;
+    for (size_t i = 0; i < bytes; i++) G.hash = (G.hash ^ p[i]) * 1099511628211ull;
+}
+
+static void log_triangle(const jpt_render_state_t* s, const uint8_t* v, uint32_t a, uint32_t b, uint32_t c) {
+    const uint32_t at[3] = { a, b, c };
+    log_fold(s, sizeof *s);
+    log_fold(G.scissor, sizeof G.scissor);
+    if (G.in_tl) log_fold(G.tl_scale, sizeof G.tl_scale);
+    for (int k = 0; k < 3; k++) {
+        const uint8_t* q = v + (size_t)at[k] * 32u;
+        log_fold(q, 20);
+        log_fold(q + 24, 8);
+    }
+    G.tris++;
+}
+
+static void log_guest_draw(const jpt_render_state_t* s, int prim, const void* v, uint32_t n, const uint16_t* ix, uint32_t ixn) {
+    uint32_t wide[3u * 256u];
+    const uint8_t* bytes = (const uint8_t*)v;
+    if (ix) {
+        for (uint32_t i = 0; i + 2 < ixn; i += 3) log_triangle(s, bytes, ix[i], ix[i + 1], ix[i + 2]);
+        return;
+    }
+    {
+        const unsigned count = prim == 6 ? d3dt_fan_indices(0, n, wide) : prim == 5 ? d3dt_strip_indices(0, n, wide) : d3dt_list_indices(0, n, wide);
+        for (unsigned i = 0; i + 2 < count; i += 3) log_triangle(s, bytes, wide[i], wide[i + 1], wide[i + 2]);
+    }
+}
+
+static int g_draw_guest(const jpt_render_state_t* s, int prim, uint32_t fvf, const void* v, uint32_t n, const uint16_t* ix,
+                        uint32_t ixn) {
+    G.guest_draws++;
+    G.guest_seq = ++G.seq;
+    if (s->has_texture && !g_alive(s->texture_id)) G.dead_draws++;
+    if (G.log) log_guest_draw(s, prim, v, n, ix, ixn);
+    G.state = *s, G.prim = prim, G.count = n, G.index_count = ixn, G.guest_fvf = fvf, G.guest_vertices = v;
+    return 1;
+}
+static int g_draw_tl(const jpt_render_state_t* s, int prim, const jpt_render_vertex_t* v, uint32_t n, const uint16_t* ix,
+                     uint32_t ixn, float scale_x, float scale_y) {
+    G.tl_draws++;
+    G.guest_seq = ++G.seq;
+    if (s->has_texture && !g_alive(s->texture_id)) G.dead_draws++;
+    G.tl_scale[0] = scale_x, G.tl_scale[1] = scale_y;
+    if (G.log) {
+        G.in_tl = 1;
+        log_guest_draw(s, prim, v, n, ix, ixn);
+        G.in_tl = 0;
+    }
+    G.state = *s, G.prim = prim, G.count = n, G.index_count = ixn, G.guest_vertices = v;
     return 1;
 }
 static void g_clear(int color, uint32_t argb, int depth, float z) {
@@ -166,7 +249,13 @@ static int g_poly_draw(const gpu_texture_polygon_t* p) {
 
 static const lx_gpu_ops_t k_ops = { "Recorder", g_available, g_begin, g_size, g_mips, g_create, g_update, g_alive, g_destroy, g_scissor, g_draw,
                                     g_clear, g_select, g_water, g_sky, g_ao, g_read, g_read_last, g_overlay, g_generation,
-                                    g_poly_prepare, g_poly_draw };
+                                    g_poly_prepare, g_poly_draw, NULL, NULL, NULL, NULL, NULL, NULL };
+static const lx_gpu_ops_t k_guest_ops = { "Guest vertices", g_available, g_begin, g_size, g_mips, g_create, g_update, g_alive, g_destroy,
+                                          g_scissor, g_draw, g_clear, g_select, g_water, g_sky, g_ao, g_read, g_read_last, g_overlay,
+                                          g_generation, g_poly_prepare, g_poly_draw, NULL, g_draw_guest, NULL, NULL, NULL, NULL };
+static const lx_gpu_ops_t k_tl_ops = { "Guest D3DTLVERTEX", g_available, g_begin, g_size, g_mips, g_create, g_update, g_alive, g_destroy,
+                                       g_scissor, g_draw, g_clear, g_select, g_water, g_sky, g_ao, g_read, g_read_last, g_overlay,
+                                       g_generation, g_poly_prepare, g_poly_draw, NULL, NULL, g_draw_tl, NULL, NULL, NULL };
 
 /* ---- helpers ---- */
 
@@ -429,6 +518,17 @@ static void test_scene_and_draws(void) {
               G.v[0].tu == 0.25f && G.v[0].tv == 0.75f,
           "vertices at the target's scale, colours and the fog factor (specular alpha) untouched");
     CHECK(G.scissor[0] == 1 && G.scissor[1] == 20 && G.scissor[2] == 40 && G.scissor[3] == 1200 && G.scissor[4] == 800, "the viewport is the scissor");
+    {
+        const uint32_t vp_at = scratch(44), draws = (uint32_t)G.draws;
+        const uint32_t other[11] = { 44, 30, 50, 300, 200, 0, 0, 0, 0, 0, f2u(1.0f) }, first[11] = { 44, 10, 20, 600, 400, 0, 0, 0, 0, 0, f2u(1.0f) };
+        gp_copy_out(vp_at, other, sizeof other);
+        CHECK(com(s_vp, VP_SET2, 2, vp_at) == OK && draw() == OK && G.scissor[1] == 60 && G.scissor[2] == 100 && G.scissor[3] == 600 && G.scissor[4] == 400,
+              "a changed viewport is the new scissor, not the box kept from the draw before");
+        gp_copy_out(vp_at, first, sizeof first);
+        CHECK(com(s_vp, VP_SET2, 2, vp_at) == OK && draw() == OK && G.scissor[1] == 20 && G.scissor[2] == 40 && G.scissor[3] == 1200 && G.scissor[4] == 800,
+              "and the first viewport is back after it");
+        G.draws = draws;
+    }
     gp_copy_out(ix, indices, sizeof indices);
     at = vertices(0, 0, 0, 0, 0);
     CHECK(com(s_dev, DV_DRAWINDEXED, 8, 4u, FVF_TLVERTEX, at, 4u, ix, 6u, 0x1Cu) == OK && G.draws == 2 && G.index_count == 6, "DrawIndexedPrimitive");
@@ -437,6 +537,46 @@ static void test_scene_and_draws(void) {
     CHECK(com(s_dev, DV_DRAW, 6, FAN, FVF_TLVERTEX, 0x10u, 4u, 0u) == INVALIDPARAMS && com(s_dev, DV_DRAW, 6, FAN, FVF_TLVERTEX, 0u, 4u, 0u) == INVALIDPARAMS, "and so is memory that is not there");
     CHECK(com(s_dev, DV_DRAW, 6, FAN, 0x112u, at, 4u, 0u) == INVALIDPARAMS && com(s_dev, DV_DRAW, 6, 9u, FVF_TLVERTEX, at, 4u, 0u) == INVALIDPARAMS, "untransformed vertices and unknown primitives too");
     CHECK(com(s_dev, DV_DRAW, 6, FAN, FVF_TLVERTEX, at, 2u, 0u) == OK && G.draws == 2, "two vertices draw nothing");
+    {
+        const uint32_t no_specular = scratch(4 * 28);
+        for (uint32_t i = 0; i < 4; i++) {
+            const uint32_t v[7] = { f2u(5.0f + (float)i), f2u(7.0f), f2u(0.25f), f2u(0.5f), 0x11223344u, f2u(0.125f), f2u(0.625f) };
+            gp_copy_out(no_specular + i * 28, v, sizeof v);
+        }
+        CHECK(com(s_dev, DV_DRAW, 6, FAN, 0x144u, no_specular, 4u, 0u) == OK && G.draws == 3 && G.v[3].sx == 16.0f && G.v[3].sy == 14.0f &&
+                  G.v[3].sz == 0.25f && G.v[3].rhw == 0.5f && G.v[3].diffuse == 0x11223344u && G.v[3].specular == 0xFF000000u &&
+                  G.v[3].tu == 0.125f && G.v[3].tv == 0.625f,
+              "a layout without specular keeps the default fog factor at the target's scale");
+        lx_d3d_set_gpu(&k_guest_ops);
+        at = vertices(10, 20, 0.5f, 0x80FF0000u, 0x40112233u);
+        CHECK(com(s_dev, DV_DRAW, 6, FAN, FVF_TLVERTEX, at, 4u, 0x1Cu) == OK && G.draws == 3 && G.guest_draws == 1 &&
+                  G.guest_fvf == FVF_TLVERTEX && G.guest_vertices == gm_ptr_checked(at, 4 * 32, 0) && G.count == 4 && G.prim == (int)FAN,
+              "a renderer that reads the guest's vertices gets them in place, with their layout");
+        CHECK(G.scissor[0] == 1 && G.scissor[1] == 20 && G.scissor[2] == 40 && G.scissor[3] == 1200 && G.scissor[4] == 800,
+              "and the same viewport");
+        gp_copy_out(ix, indices, sizeof indices);
+        CHECK(com(s_dev, DV_DRAWINDEXED, 8, 4u, FVF_TLVERTEX, at, 4u, ix, 6u, 0x1Cu) == OK && G.guest_draws == 2 && G.index_count == 6,
+              "indexed too");
+        lx_d3d_stats(&st);
+        CHECK(st.guest_vertex_draws == 2, "and they are counted (%llu)", st.guest_vertex_draws);
+        lx_d3d_set_gpu(&k_tl_ops);
+        CHECK(com(s_dev, DV_DRAWINDEXED, 8, 4u, FVF_TLVERTEX, at, 4u, ix, 6u, 0x1Cu) == OK && G.tl_draws == 1 && G.draws == 3 &&
+                  G.guest_vertices == gm_ptr_checked(at, 4 * 32, 0) && G.count == 4 && G.index_count == 6 && G.tl_scale[0] == 2.0f &&
+                  G.tl_scale[1] == 2.0f,
+              "a renderer that scales D3DTLVERTEX as it copies them gets the guest's in place with the target's scale");
+        CHECK(com(s_dev, DV_DRAW, 6, FAN, 0x144u, no_specular, 4u, 0u) == OK && G.tl_draws == 1 && G.draws == 4 && G.v[3].sx == 16.0f &&
+                  G.v[3].specular == 0xFF000000u,
+              "other layouts are still converted for it");
+        {
+            const uint32_t odd = scratch(4 * 32 + 16) + 2u;
+            gp_copy_out(odd, gm_ptr_checked(at, 4 * 32, 0), 4 * 32);
+            CHECK(com(s_dev, DV_DRAW, 6, FAN, FVF_TLVERTEX, odd, 4u, 0u) == OK && G.tl_draws == 1 && G.draws == 5 && G.v[0].sx == 20.0f,
+                  "and so are vertices that are not aligned");
+        }
+        lx_d3d_stats(&st);
+        CHECK(st.guest_vertex_draws == 3, "the in-place draws are counted (%llu)", st.guest_vertex_draws);
+        lx_d3d_set_gpu(&k_ops);
+    }
 
     CHECK(com(s_dev, DV_SETRS, 3, 200u, 1u) == INVALIDPARAMS && com(s_dev, DV_SETRS, 3, 0x1000u, 1u) == INVALIDPARAMS, "unknown states are refused");
     CHECK(com(s_dev, DV_SETRS, 3, (uint32_t)RS_FOGTABLEMODE, 3u) == INVALIDPARAMS && com(s_dev, DV_SETRS, 3, (uint32_t)RS_ZBIAS, 17u) == INVALIDPARAMS &&
@@ -492,6 +632,7 @@ static void test_textures(void) {
     uint32_t sys = texture(TEXTURE_SYSTEM, 64, 32), vid = texture(TEXTURE_VIDEO, 64, 32), other = texture(TEXTURE_VIDEO, 32, 32), out = scratch(16), key = scratch(8);
     uint32_t sys_t = texture_face(sys), vid_t = texture_face(vid), other_t = texture_face(other), creates, updates;
     lx_d3d_stats_t st;
+    fm_summary_t fs;
     CHECK(sys_t && vid_t && com(s_back, S_QI, 3, iid_tex2(), out) == E_NOINTERFACE, "IDirect3DTexture2 is a face of texture surfaces only");
     CHECK(com(vid_t, 0, 3, iid_surface4(), out) == OK && rd(out) == vid && com(vid, S_RELEASE, 1) == 2, "and shares their references");
     CHECK(com(s_dev, DV_SETTEXTURE, 3, 0u, vid) == INVALIDPARAMS && com(s_dev, DV_SETTEXTURE, 3, 8u, vid_t) == INVALIDPARAMS, "SetTexture wants a texture and a stage");
@@ -500,11 +641,18 @@ static void test_textures(void) {
     write_texel(sys, 0, 0, 0xF00F);
     CHECK(com(vid_t, TX_LOAD, 2, sys_t) == OK, "Load");
     creates = G.creates;
+    fm_reset();
+    fm_frame_presented(1000.0, 0);
     draw();
     CHECK(G.creates == creates + 1 && G.desc_w == 64 && G.desc_levels == 7 && G.texel0[G.creates] == 0xFF0000FFu && G.state.has_texture && G.state.texture_id == G.creates,
           "the first draw uploads the texture with its mip levels (%u levels, 0x%08X)", G.desc_levels, G.texel0[G.creates]);
     updates = G.updates;
     draw();
+    fm_frame_presented(1010.0, 0);
+    fm_summary(FM_SCOPE_SESSION, &fs);
+    CHECK(fs.per_frame[FM_TEXTURE_MISSES] == 1.0 && fs.per_frame[FM_TEXTURE_HITS] >= 1.0,
+          "the texture cache counts the guest's surface: one miss, then hits (%.0f, %.0f)", fs.per_frame[FM_TEXTURE_MISSES],
+          fs.per_frame[FM_TEXTURE_HITS]);
     CHECK(com(vid_t, TX_LOAD, 2, sys_t) == OK, "the same pixels again");
     draw();
     CHECK(G.updates == updates, "an unchanged Load uploads nothing");
@@ -717,6 +865,13 @@ static void test_text_dc(void) {
     s_text_on = 1;
     G.reads = G.overlays = 0;
     CHECK(com(s_back, S_GETDC, 2, out) == OK && G.reads == 0, "the game's text overlay gets its DC without a readback (%u)", G.reads);
+    CHECK(*pixels(va + 10 * pitch + 2 * 10, 2) != TSYNC_UNWRITTEN, "and nothing of its CPU copy is captured before GDI draws");
+    {
+        const int32_t box[4] = { 290, 30, 320, 50 };
+        lx_d3d_text_box((const uint8_t*)pixels(va, 2), box);
+    }
+    CHECK(*pixels(va + 35 * pitch + 2 * 295, 2) == TSYNC_UNWRITTEN && *pixels(va + 10 * pitch + 2 * 10, 2) != TSYNC_UNWRITTEN,
+          "a string's box captures its tiles only");
     *pixels(va + 40 * pitch + 2 * 300, 2) = 0xFFFF;
     com(s_back, S_RELEASEDC, 2, rd(out));
     s_text_on = 0;
@@ -724,8 +879,402 @@ static void test_text_dc(void) {
     CHECK(G.reads == 0 && G.overlays == 1 && G.overlay.x <= 300 && G.overlay.x + (int32_t)G.overlay.w > 300 && G.overlay.y <= 40 &&
               G.overlay.w <= 3 && G.overlay.h <= 3,
           "and the next draw composites only the text's pixels (%d,%d %ux%u)", G.overlay.x, G.overlay.y, G.overlay.w, G.overlay.h);
+    {
+        /* The tile above the string was captured, nothing was drawn in it and the composite found it unchanged. */
+        const int32_t above[4] = { 290, 5, 300, 20 };
+        fm_summary_t fs;
+        fm_reset();
+        fm_frame_presented(1000.0, 0);
+        s_text_on = 1;
+        com(s_back, S_GETDC, 2, out);
+        lx_d3d_text_box((const uint8_t*)pixels(va, 2), above);
+        com(s_back, S_RELEASEDC, 2, rd(out));
+        s_text_on = 0;
+        fm_frame_presented(1010.0, 0);
+        fm_summary(FM_SCOPE_SESSION, &fs);
+        CHECK(fs.per_frame[FM_TARGET_FILLED_PIXELS] == 0.0 && fs.per_frame[FM_TARGET_FILL_SKIPPED_PIXELS] == 32.0 * 32.0 &&
+                  *pixels(va + 10 * pitch + 2 * 295, 2) == TSYNC_UNWRITTEN,
+              "a second capture of a tile left unwritten sets nothing (%.0f set, %.0f skipped)", fs.per_frame[FM_TARGET_FILLED_PIXELS],
+              fs.per_frame[FM_TARGET_FILL_SKIPPED_PIXELS]);
+        draw();
+    }
     lx_d3d_set_text_drawing(NULL);
     jpt_profile_reset();
+}
+
+#define MW 100u
+#define MH 70u
+
+static void fill_pattern(uint16_t* copy, uint16_t* reference) {
+    for (unsigned i = 0; i < MW * MH; i++) copy[i] = (uint16_t)(i * 7u + 1u), reference[i] = (uint16_t)(i * 13u + 2u);
+}
+
+static void count_rects(void* context, const d3dt_rect_t* r) {
+    (void)context;
+    (void)r;
+}
+
+static int all_unwritten(const uint16_t* p, const d3dt_rect_t* r) {
+    for (long y = r->top; y < r->bottom; y++)
+        for (long x = r->left; x < r->right; x++)
+            if (p[(size_t)y * MW + (size_t)x] != TSYNC_UNWRITTEN) return 0;
+    return 1;
+}
+
+/* Capture fills skip the tiles that already hold the mark in a pixel array; a write forgets them; a composite that found
+ * the copy equal to the reference lends one array's marks to the other (target_sync.c). */
+/* linux_d3d_target.c compares a large region in row bands on the resource workers: the bands' boxes bound exactly what the
+ * whole region's box does, wherever the band edges fall in the tiles. */
+static void test_banded_compare(void) {
+    enum { BW = 1024, BH = 600 };
+    static uint16_t copy[BW * BH], reference[BW * BH];
+    static tsync_marks_t copy_marks, reference_marks;
+    static const long spots[][2] = { { 5, 3 }, { 700, 299 }, { 1023, 599 }, { 300, 300 }, { 64, 450 } };
+    const d3dt_rect_t all = { 0, 0, BW, BH };
+    d3dt_rect_t whole, band, merged;
+    uint64_t written[2];
+    int whole_changed, bad = 0;
+    tsync_marks_reset(&copy_marks, BW, BH);
+    tsync_marks_reset(&reference_marks, BW, BH);
+    tsync_capture_fill((uint8_t*)copy, BW * 2, reference, BW, &all, &copy_marks, &reference_marks, written);
+    for (size_t i = 0; i < sizeof spots / sizeof spots[0]; i++) copy[spots[i][1] * BW + spots[i][0]] = 0x1234;
+    {
+        const d3dt_rect_t tile = { 320, 96, 352, 128 };
+        tsync_marks_forget(&reference_marks, &tile);
+        reference[100 * BW + 330] = 0x0F0F;
+    }
+    whole_changed = tsync_changed_box_marked((const uint8_t*)copy, BW * 2, reference, BW, &all, NULL, &reference_marks, &whole);
+    CHECK(whole_changed && whole.left == 5 && whole.top == 3 && whole.right == 1024 && whole.bottom == 600,
+          "the whole region's box holds every change (%ld,%ld..%ld,%ld)", whole.left, whole.top, whole.right, whole.bottom);
+    for (long n = 2; n <= 5; n++) {
+        const long rows = (BH + n - 1) / n;
+        int any = 0;
+        memset(&merged, 0, sizeof merged);
+        for (long i = 0; i < n; i++) {
+            d3dt_rect_t r = all, b;
+            r.top = i * rows;
+            r.bottom = r.top + rows < BH ? r.top + rows : BH;
+            if (r.bottom <= r.top || !tsync_changed_box_marked((const uint8_t*)copy, BW * 2, reference, BW, &r, NULL, &reference_marks, &b))
+                continue;
+            if (!any) merged = b;
+            if (b.left < merged.left) merged.left = b.left;
+            if (b.top < merged.top) merged.top = b.top;
+            if (b.right > merged.right) merged.right = b.right;
+            if (b.bottom > merged.bottom) merged.bottom = b.bottom;
+            any = 1;
+        }
+        bad += !any || memcmp(&merged, &whole, sizeof whole) != 0;
+    }
+    CHECK(bad == 0, "two to five bands, tile-aligned or not, give the whole region's box (%d differ)", bad);
+    band = all;
+    band.top = 301;
+    band.bottom = 449;
+    CHECK(!tsync_changed_box_marked((const uint8_t*)copy, BW * 2, reference, BW, &band, NULL, &reference_marks, &merged),
+          "a band between the changes finds none");
+}
+
+typedef struct {
+    uint16_t* copy;
+    uint16_t* reference;
+    tsync_marks_t* copy_marks;
+    tsync_marks_t* reference_marks;
+    d3dt_rect_t region;
+    uint64_t written[2];
+} test_fill_band_t;
+
+static void test_fill_band(void* ctx) {
+    test_fill_band_t* b = (test_fill_band_t*)ctx;
+    tsync_capture_fill((uint8_t*)b->copy, 1100 * 2, b->reference, 1100, &b->region, b->copy_marks, b->reference_marks, b->written);
+}
+
+/* A large capture is filled in tile-row bands on the resource workers (linux_d3d_target.c): the same pixels, marks and
+ * counts as one fill of the whole region, the bands never sharing a tile row. */
+/* The marked compare finds the bounding box of exactly the pixels a per-pixel reading of the tile kinds finds: marked tiles
+ * against the unwritten value, claimed-only tiles of a lazy capture skipped, the rest against the reference. */
+static void test_marked_compare_equals_pixels(void) {
+    enum { MCW = 300, MCH = 150, CASES = 300 };
+    static uint16_t copy[MCW * MCH], reference[MCW * MCH];
+    static tsync_marks_t marks;
+    static tsync_tiles_t fresh;
+    unsigned seed = 777u;
+    int wrong = 0, compared = 0;
+    for (int c = 0; c < CASES; c++) {
+        d3dt_rect_t region, naive = { 0, 0, 0, 0 }, box = { 0, 0, 0, 0 };
+        const int lazy = c % 3 == 0;
+        int found, naive_found = 0;
+        seed = seed * 1664525u + 1013904223u;
+        for (int i = 0; i < MCW * MCH; i++) {
+            copy[i] = (uint16_t)(i * 31u + c);
+            reference[i] = copy[i];
+        }
+        tsync_marks_reset(&marks, MCW, MCH);
+        if (lazy) tsync_tiles_reset(&fresh, MCW, MCH);
+        for (unsigned ty = 0; ty < marks.tiles_y; ty++)
+            for (unsigned tx = 0; tx < marks.tiles_x; tx++) {
+                const unsigned i = ty * TSYNC_MAX_TILES_X + tx;
+                seed = seed * 1664525u + 1013904223u;
+                if ((seed >> 20) % 3u == 0) {
+                    d3dt_rect_t tile = { (long)tx * TSYNC_TILE, (long)ty * TSYNC_TILE, (long)(tx + 1) * TSYNC_TILE, (long)(ty + 1) * TSYNC_TILE };
+                    marks.marked[i / 8] |= (uint8_t)(1u << (i % 8));
+                    for (long y = tile.top; y < tile.bottom && y < MCH; y++)
+                        for (long x = tile.left; x < tile.right && x < MCW; x++) copy[y * MCW + x] = TSYNC_UNWRITTEN;
+                }
+                if (lazy && (seed >> 22) % 2u == 0) {
+                    d3dt_rect_t tile = { (long)tx * TSYNC_TILE, (long)ty * TSYNC_TILE, (long)(tx + 1) * TSYNC_TILE, (long)(ty + 1) * TSYNC_TILE };
+                    tsync_tiles_claim(&fresh, &tile, count_rects, NULL);
+                }
+            }
+        for (int n = (int)((seed >> 8) % 12u); n > 0; n--) {
+            seed = seed * 1664525u + 1013904223u;
+            copy[(seed >> 4) % (MCW * MCH)] ^= (uint16_t)(1u + (seed >> 24));
+            seed = seed * 1664525u + 1013904223u;
+            reference[(seed >> 4) % (MCW * MCH)] ^= 0x0101u;
+        }
+        seed = seed * 1664525u + 1013904223u;
+        region.left = (long)((seed >> 8) % 200u);
+        region.right = region.left + 1 + (long)((seed >> 16) % (unsigned)(MCW - region.left));
+        seed = seed * 1664525u + 1013904223u;
+        region.top = (long)((seed >> 8) % 100u);
+        region.bottom = region.top + 1 + (long)((seed >> 16) % (unsigned)(MCH - region.top));
+        for (long y = region.top; y < region.bottom; y++)
+            for (long x = region.left; x < region.right; x++) {
+                const unsigned tx = (unsigned)x / TSYNC_TILE, ty = (unsigned)y / TSYNC_TILE;
+                const int mark = tsync_marked(&marks, tx, ty);
+                int changed;
+                if (lazy && !tsync_tile_claimed(&fresh, tx, ty)) continue;
+                changed = mark ? copy[y * MCW + x] != TSYNC_UNWRITTEN : copy[y * MCW + x] != reference[y * MCW + x];
+                if (!changed) continue;
+                if (!naive_found) {
+                    naive.left = x, naive.top = y, naive.right = x + 1, naive.bottom = y + 1;
+                    naive_found = 1;
+                    continue;
+                }
+                if (x < naive.left) naive.left = x;
+                if (y < naive.top) naive.top = y;
+                if (x + 1 > naive.right) naive.right = x + 1;
+                if (y + 1 > naive.bottom) naive.bottom = y + 1;
+            }
+        found = tsync_changed_box_marked((const uint8_t*)copy, MCW * 2, reference, MCW, &region, lazy ? &fresh : NULL, &marks, &box);
+        compared++;
+        if (found != naive_found || (found && (box.left != naive.left || box.top != naive.top || box.right != naive.right || box.bottom != naive.bottom)))
+            wrong++;
+    }
+    CHECK(wrong == 0, "the marked compare equals a per-pixel reading in %d random regions, marks and lazy tiles (%d differ)", compared, wrong);
+}
+
+static double bench_now_ns(void);
+
+/* The compare of a whole 2560x1440 surface with half its tiles marked, against the same walk deciding every tile again on each
+ * pixel row. */
+static int per_row_tiles_compare(const uint16_t* copy, const uint16_t* reference, unsigned width, const d3dt_rect_t* region,
+                                 const tsync_marks_t* marks, d3dt_rect_t* box) {
+    d3dt_rect_t found = { 0, 0, 0, 0 };
+    for (long y = region->top; y < region->bottom; y++) {
+        const uint16_t* row = copy + (size_t)y * width;
+        const uint16_t* keep = reference + (size_t)y * width;
+        for (long x = region->left, end; x < region->right; x = end) {
+            const unsigned ty = (unsigned)y / TSYNC_TILE;
+            unsigned tx = (unsigned)x / TSYNC_TILE, first, stop;
+            const int kind = tsync_marked(marks, tx, ty) ? 2 : 1;
+            long next = (long)(tx + 1) * TSYNC_TILE;
+            while (next < region->right && (tsync_marked(marks, (unsigned)next / TSYNC_TILE, ty) ? 2 : 1) == kind) next += TSYNC_TILE;
+            end = next < region->right ? next : region->right;
+            if (kind == 1 && d3dt_row_span(row + x, keep + x, (unsigned)(end - x), &first, &stop)) {
+                d3dt_rect_t span = { x + (long)first, y, x + (long)stop, y + 1 };
+                d3dt_rect_union(&found, &span);
+            }
+        }
+    }
+    *box = found;
+    return !d3dt_rect_empty(&found);
+}
+
+static void test_marked_compare_cost(void) {
+    enum { CW2 = 2560, CH2 = 1440 };
+    static uint16_t copy[CW2 * CH2], reference[CW2 * CH2];
+    static tsync_marks_t marks;
+    const d3dt_rect_t all = { 0, 0, CW2, CH2 };
+    d3dt_rect_t a = { 0, 0, 0, 0 }, b = { 0, 0, 0, 0 };
+    double per_row = 1e9, hoisted = 1e9;
+    int fa = 0, fb = 0;
+    for (int i = 0; i < CW2 * CH2; i++) copy[i] = reference[i] = (uint16_t)(i * 2654435761u >> 12);
+    tsync_marks_reset(&marks, CW2, CH2);
+    for (unsigned ty = 0; ty < marks.tiles_y; ty++)
+        for (unsigned tx = 0; tx < marks.tiles_x; tx++)
+            if ((tx * 7u + ty * 3u) % 2u) {
+                const unsigned i = ty * TSYNC_MAX_TILES_X + tx;
+                marks.marked[i / 8] |= (uint8_t)(1u << (i % 8));
+                for (unsigned y = ty * TSYNC_TILE; y < (ty + 1) * TSYNC_TILE && y < CH2; y++)
+                    for (unsigned x = tx * TSYNC_TILE; x < (tx + 1) * TSYNC_TILE && x < CW2; x++) copy[(size_t)y * CW2 + x] = TSYNC_UNWRITTEN;
+            }
+    copy[700 * CW2 + 1000] ^= 1u;
+    for (int rep = 0; rep < 7; rep++) {
+        double t0 = bench_now_ns(), t1, t2;
+        fa = per_row_tiles_compare(copy, reference, CW2, &all, &marks, &a);
+        t1 = bench_now_ns();
+        fb = tsync_changed_box_marked((const uint8_t*)copy, CW2 * 2, reference, CW2, &all, NULL, &marks, &b);
+        t2 = bench_now_ns();
+        if (t1 - t0 < per_row) per_row = t1 - t0;
+        if (t2 - t1 < hoisted) hoisted = t2 - t1;
+    }
+    CHECK(fa == fb && a.left == b.left && a.top == b.top && a.right == b.right && a.bottom == b.bottom,
+          "the per-row reading and the marked compare find the same box on the full surface");
+    printf("linux_d3d_tests: full 2560x1440 marked compare, tiles decided per pixel row %.0f us, per tile row (tsync_changed_box_marked) %.0f us\n",
+           per_row / 1e3, hoisted / 1e3);
+}
+
+static void test_banded_capture(void) {
+    enum { BW = 1100, BH = 700 };
+    static uint16_t copy[2][BW * BH], reference[2][BW * BH];
+    static tsync_marks_t copy_marks[2], reference_marks[2];
+    static const d3dt_rect_t regions[] = { { 0, 0, BW, BH }, { 7, 45, 1093, 671 }, { 0, 31, BW, 33 }, { 100, 640, 900, 700 } };
+    const d3dt_rect_t written_box = { 200, 100, 520, 610 }, below = { 0, 0, BW, -1 };
+    d3dt_rect_t bands[8];
+    int bad_split = 0, bad_fill = 0, threads = rw_start(3);
+    for (size_t k = 0; k < sizeof regions / sizeof regions[0]; k++) {
+        const d3dt_rect_t* r = &regions[k];
+        for (unsigned n = 1; n <= 6; n++) {
+            const unsigned count = tsync_tile_bands(r, n, bands);
+            long top = r->top;
+            bad_split += count == 0 || count > n;
+            for (unsigned i = 0; i < count; i++) {
+                bad_split += bands[i].top != top || bands[i].bottom <= bands[i].top || bands[i].left != r->left || bands[i].right != r->right;
+                bad_split += i + 1 < count && bands[i].bottom % TSYNC_TILE != 0;
+                top = bands[i].bottom;
+            }
+            bad_split += top != r->bottom;
+        }
+    }
+    CHECK(bad_split == 0 && tsync_tile_bands(&below, 4, bands) == 0, "tile bands cover the region in order and meet on tile rows (%d wrong)",
+          bad_split);
+
+    for (size_t k = 0; k < sizeof regions / sizeof regions[0]; k++) {
+        for (unsigned n = 2; n <= 4; n++) {
+            uint64_t whole[2], banded[2] = { 0, 0 };
+            test_fill_band_t jobs[4];
+            jpt_wp_job_t* handles[4] = { NULL };
+            const unsigned count = tsync_tile_bands(&regions[k], n, bands);
+            for (int s = 0; s < 2; s++) {
+                for (int i = 0; i < BW * BH; i++) copy[s][i] = reference[s][i] = (uint16_t)(i * 7u);
+                tsync_marks_reset(&copy_marks[s], BW, BH);
+                tsync_marks_reset(&reference_marks[s], BW, BH);
+                tsync_capture_fill((uint8_t*)copy[s], BW * 2, reference[s], BW, &regions[0], &copy_marks[s], &reference_marks[s], whole);
+                for (long y = written_box.top; y < written_box.bottom; y++) copy[s][y * BW + 300 + y % 200] = 0x1234;
+                tsync_marks_forget(&copy_marks[s], &written_box);
+                tsync_marks_forget(&reference_marks[s], &bands[0]);
+            }
+            tsync_capture_fill((uint8_t*)copy[0], BW * 2, reference[0], BW, &regions[k], &copy_marks[0], &reference_marks[0], whole);
+            for (unsigned i = 0; i < count; i++) {
+                jobs[i].copy = copy[1], jobs[i].reference = reference[1];
+                jobs[i].copy_marks = &copy_marks[1], jobs[i].reference_marks = &reference_marks[1];
+                jobs[i].region = bands[i];
+                if (i && rw_pool()) handles[i] = jpt_wp_submit(rw_pool(), 0, test_fill_band, &jobs[i]);
+            }
+            for (unsigned i = 0; i < count; i++) {
+                if (!i || !handles[i]) test_fill_band(&jobs[i]);
+                if (handles[i]) jpt_wp_wait(rw_pool(), handles[i]), jpt_wp_release(rw_pool(), handles[i]);
+                banded[0] += jobs[i].written[0], banded[1] += jobs[i].written[1];
+            }
+            bad_fill += memcmp(copy[0], copy[1], sizeof copy[0]) != 0 || memcmp(reference[0], reference[1], sizeof reference[0]) != 0 ||
+                        memcmp(copy_marks[0].marked, copy_marks[1].marked, sizeof copy_marks[0].marked) != 0 ||
+                        memcmp(reference_marks[0].marked, reference_marks[1].marked, sizeof reference_marks[0].marked) != 0 ||
+                        whole[0] != banded[0] || whole[1] != banded[1];
+        }
+    }
+    CHECK(bad_fill == 0, "a capture in two to four tile bands%s sets the pixels, marks and counts one whole capture does (%d differ)",
+          threads ? " on the workers" : "", bad_fill);
+    rw_stop();
+}
+
+static void test_capture_marks(void) {
+    static uint16_t copy[MW * MH], reference[MW * MH], wide_copy[9000], wide_reference[9000];
+    static uint32_t out[MW * MH];
+    static tsync_marks_t k, r, wide_k, wide_r;
+    static tsync_tiles_t fresh;
+    const d3dt_rect_t all = { 0, 0, MW, MH }, part = { 10, 10, 50, 50 }, quad = { 0, 0, 64, 64 }, t11 = { 32, 32, 64, 64 };
+    const d3dt_rect_t t00 = { 0, 0, 32, 32 }, wide = { 0, 0, 9000, 1 };
+    const long pitch = (long)MW * 2;
+    d3dt_rect_t box, unmasked, apron;
+    tsync_counts_t counts = { 0, 0 };
+    uint64_t w[2];
+    tsync_marks_reset(&k, MW, MH);
+    tsync_marks_reset(&r, MW, MH);
+    CHECK(k.usable && k.tiles_x == 4 && k.tiles_y == 3 && !tsync_marked(&k, 0, 0), "a %ux%u map: 4x3 tiles, none marked", MW, MH);
+    fill_pattern(copy, reference);
+    tsync_capture_fill((uint8_t*)copy, pitch, reference, MW, &all, &k, &r, w);
+    CHECK(w[0] == MW * MH && w[1] == MW * MH && all_unwritten(copy, &all) && all_unwritten(reference, &all), "a first capture sets every pixel");
+    CHECK(tsync_marked(&k, 3, 2) && tsync_marked(&r, 3, 2) && tsync_marked(&k, 0, 0), "and marks every tile, the partial edge ones too");
+    tsync_capture_fill((uint8_t*)copy, pitch, reference, MW, &all, &k, &r, w);
+    CHECK(w[0] == 0 && w[1] == 0, "a second sets nothing (%llu, %llu)", (unsigned long long)w[0], (unsigned long long)w[1]);
+
+    copy[40 * MW + 40] = 0x1234;
+    tsync_marks_forget(&k, &(d3dt_rect_t){ 40, 40, 41, 41 });
+    CHECK(!tsync_marked(&k, 1, 1) && tsync_marked(&r, 1, 1) && tsync_marked(&k, 0, 1), "a write forgets its tile in its array only");
+    tsync_capture_fill((uint8_t*)copy, pitch, reference, MW, &all, &k, &r, w);
+    CHECK(w[0] == 32 * 32 && w[1] == 0 && copy[40 * MW + 40] == TSYNC_UNWRITTEN, "the next capture sets that tile of the copy (%llu, %llu)",
+          (unsigned long long)w[0], (unsigned long long)w[1]);
+
+    tsync_marks_forget(&k, NULL);
+    tsync_marks_forget(&r, NULL);
+    fill_pattern(copy, reference);
+    tsync_capture_fill((uint8_t*)copy, pitch, reference, MW, &part, &k, &r, w);
+    CHECK(w[0] == 40 * 40 && w[1] == 40 * 40 && !tsync_marked(&k, 0, 0) && !tsync_marked(&k, 1, 1), "a capture that covers no whole tile marks none");
+    CHECK(all_unwritten(copy, &part) && copy[9 * MW + 9] == (uint16_t)((9 * MW + 9) * 7 + 1), "and sets only its rectangle");
+    tsync_capture_fill((uint8_t*)copy, pitch, reference, MW, &quad, &k, &r, w);
+    CHECK(w[0] == 64 * 64 && tsync_marked(&k, 1, 1) && tsync_marked(&r, 0, 0) && !tsync_marked(&k, 2, 0), "a tile-aligned one marks its four");
+
+    /* With the reference marked the copy is compared with the mark: the same box as the full compare. */
+    tsync_capture_fill((uint8_t*)copy, pitch, reference, MW, &all, &k, &r, w);
+    copy[5 * MW + 5] = 0x1234;
+    copy[65 * MW + 90] = 0x4321;
+    tsync_marks_forget(&r, &(d3dt_rect_t){ 96, 0, 100, 32 });
+    reference[3 * MW + 97] = 0x0F0F;
+    CHECK(tsync_changed_box_marked((const uint8_t*)copy, pitch, reference, MW, &all, NULL, &r, &box) &&
+              tsync_changed_box((const uint8_t*)copy, pitch, reference, MW, &all, &unmasked) && box.left == unmasked.left &&
+              box.top == unmasked.top && box.right == unmasked.right && box.bottom == unmasked.bottom,
+          "marked compare (%ld,%ld)-(%ld,%ld), full compare (%ld,%ld)-(%ld,%ld)", box.left, box.top, box.right, box.bottom, unmasked.left,
+          unmasked.top, unmasked.right, unmasked.bottom);
+    CHECK(box.left == 5 && box.top == 3 && box.right == 98 && box.bottom == 66, "both find all three differences");
+    CHECK(tsync_tiles_reset(&fresh, MW, MH), "a fresh map");
+    tsync_tiles_claim(&fresh, &t00, count_rects, NULL);
+    CHECK(tsync_changed_box_marked((const uint8_t*)copy, pitch, reference, MW, &all, &fresh, &r, &box) && box.left == 5 && box.right == 6 &&
+              box.top == 5 && box.bottom == 6,
+          "a lazy capture compares only its tiles");
+    CHECK(!tsync_changed_box_marked((const uint8_t*)copy, pitch, reference, MW, &t11, NULL, &r, &box), "an unchanged region finds nothing");
+
+    /* A composite: what it synced is marked only where the copy was; what it found unchanged takes either mark. */
+    tsync_marks_forget(&k, NULL);
+    tsync_marks_forget(&r, NULL);
+    tsync_capture_fill((uint8_t*)copy, pitch, reference, MW, &all, &k, &r, w);
+    tsync_marks_forget(&k, &t11);
+    tsync_marks_forget(&k, &t00);
+    copy[40 * MW + 40] = 0x1111;
+    CHECK(tsync_changed_box_marked((const uint8_t*)copy, pitch, reference, MW, &all, NULL, &r, &box) && box.left == 40 && box.top == 40,
+          "the written pixel");
+    apron = d3dt_overlay_upload_rect(&box, MW, MH);
+    tsync_overlay_box((const uint8_t*)copy, pitch, reference, MW, &apron, out, &counts);
+    tsync_marks_compared(&k, &r, &all, NULL, &apron);
+    CHECK(!tsync_marked(&k, 1, 1) && !tsync_marked(&r, 1, 1) && reference[40 * MW + 40] == 0x1111, "the synced tile is marked in neither");
+    CHECK(tsync_marked(&k, 0, 0) && tsync_marked(&r, 0, 0) && tsync_marked(&k, 3, 2), "an unchanged tile the Lock forgot is marked again");
+    tsync_capture_fill((uint8_t*)copy, pitch, reference, MW, &all, &k, &r, w);
+    CHECK(w[0] == 32 * 32 && w[1] == 32 * 32 && copy[40 * MW + 40] == TSYNC_UNWRITTEN && reference[40 * MW + 40] == TSYNC_UNWRITTEN,
+          "so a capture sets that tile only (%llu, %llu)", (unsigned long long)w[0], (unsigned long long)w[1]);
+    tsync_marks_forget(&k, &t00);
+    tsync_marks_compared(&k, &r, &(d3dt_rect_t){ 0, 0, 16, 16 }, NULL, NULL);
+    CHECK(!tsync_marked(&k, 0, 0), "a compare of part of a tile proves nothing");
+    tsync_marks_compared(&k, &r, &all, &fresh, NULL);
+    CHECK(tsync_marked(&k, 0, 0), "a lazy compare marks its own tiles");
+    tsync_marks_forget(&k, &t11);
+    tsync_marks_compared(&k, &r, &all, &fresh, NULL);
+    CHECK(!tsync_marked(&k, 1, 1), "and no other");
+
+    tsync_marks_reset(&wide_k, 9000, 1);
+    tsync_marks_reset(&wide_r, 9000, 1);
+    for (unsigned i = 0; i < 9000; i++) wide_copy[i] = 1, wide_reference[i] = 2;
+    tsync_capture_fill((uint8_t*)wide_copy, 9000 * 2, wide_reference, 9000, &wide, &wide_k, &wide_r, w);
+    CHECK(!wide_k.usable && w[0] == 9000 && w[1] == 9000 && wide_copy[8999] == TSYNC_UNWRITTEN, "a surface past the map is always set whole");
+    tsync_capture_fill((uint8_t*)wide_copy, 9000 * 2, wide_reference, 9000, &wide, &wide_k, &wide_r, w);
+    CHECK(w[0] == 9000 && !tsync_marked(&wide_k, 0, 0), "and never marked");
 }
 
 static void test_hybrid(void) {
@@ -881,6 +1430,1051 @@ static void test_gpu_polygon(void) {
     draw();
 }
 
+static double bench_now_ns(void) {
+    struct timespec ts;
+    timespec_get(&ts, TIME_UTC);
+    return (double)ts.tv_sec * 1e9 + (double)ts.tv_nsec;
+}
+
+/* The game's draw: a textured four-vertex fan through the device method, many times with the same states. */
+static void test_draw_cost(void) {
+    enum { DRAWS = 20000 };
+    const uint32_t tex = texture(TEXTURE_VIDEO, 64, 64), face = texture_face(tex), at = vertices(10, 20, 0.5f, 0x80FF0000u, 0x40112233u);
+    const unsigned before = G.guest_draws;
+    double t0, t1, t2, off0, off1;
+    lx_draw_chain_t chain_before, chain_after;
+    lx_d3d_set_gpu(&k_guest_ops);
+    com(s_dev, DV_BEGIN, 1);
+    com(s_dev, DV_SETTEXTURE, 3, 0u, face);
+    com(s_dev, DV_DRAW, 6, FAN, FVF_TLVERTEX, at, 4u, 0x1Cu);
+    t0 = bench_now_ns();
+    for (int i = 0; i < DRAWS; i++) com(s_dev, DV_GETRS, 3, (uint32_t)RS_ZENABLE, s_out);
+    t1 = bench_now_ns();
+    off0 = bench_now_ns();
+    for (int i = 0; i < DRAWS; i++) com(s_dev, DV_DRAW, 6, FAN, FVF_TLVERTEX, at, 4u, 0x1Cu);
+    off1 = bench_now_ns();
+    fm_set_deep(1);
+    lx_target_draw_chain(&chain_before);
+    for (int i = 0; i < DRAWS; i++) com(s_dev, DV_DRAW, 6, FAN, FVF_TLVERTEX, at, 4u, 0x1Cu);
+    t2 = bench_now_ns();
+    lx_target_draw_chain(&chain_after);
+    fm_set_deep(0);
+    {
+        const unsigned long long sampled = chain_after.sampled - chain_before.sampled;
+        const double stages = (chain_after.validate_ms - chain_before.validate_ms) + (chain_after.prepare_ms - chain_before.prepare_ms) +
+                              (chain_after.submit_ms - chain_before.submit_ms);
+        CHECK(chain_after.draws - chain_before.draws == DRAWS + 0u && sampled >= DRAWS / LX_DRAW_CHAIN_SAMPLE - 1u && sampled <= DRAWS / LX_DRAW_CHAIN_SAMPLE + 1u,
+              "one draw in %u is timed through the host chain (%llu of %llu)", LX_DRAW_CHAIN_SAMPLE, sampled, chain_after.draws - chain_before.draws);
+        /* The sampled stages are parts of the loop's own time on any machine; their scaled estimate is not bounded by it. */
+        CHECK(chain_after.validate_ms > chain_before.validate_ms && chain_after.prepare_ms > chain_before.prepare_ms &&
+                  chain_after.submit_ms > chain_before.submit_ms && stages <= (t2 - off1) / 1e6,
+              "every stage has time and the stages of the sampled draws fit inside the loop (%.3f ms of %.3f ms, 1 in %u timed)",
+              stages, (t2 - off1) / 1e6, LX_DRAW_CHAIN_SAMPLE);
+    }
+    CHECK(G.guest_draws == before + 2 * DRAWS + 1 && G.state.has_texture && G.count == 4, "every draw of the run reaches the renderer (%u)",
+          G.guest_draws - before);
+    printf("linux_d3d_tests: DrawPrimitive through the device method %.0f ns per call, of it the method call itself %.0f ns (%d draws)\n",
+           (off1 - off0) / DRAWS, (t1 - t0) / DRAWS, DRAWS);
+    printf("linux_d3d_tests: deep telemetry costs %.1f ns per draw (%.0f ns with it off, %.0f ns on, one draw in %u timed)\n",
+           ((t2 - off1) - (off1 - off0)) / DRAWS, (off1 - off0) / DRAWS, (t2 - off1) / DRAWS, LX_DRAW_CHAIN_SAMPLE);
+    com(s_dev, DV_SETTEXTURE, 3, 0u, 0u);
+    com(face, TX_RELEASE, 1), com(tex, S_RELEASE, 1);
+    lx_d3d_set_gpu(&k_ops);
+}
+
+/* ---- batched draws ---- */
+
+enum { LIST = 4, STRIP = 5 };
+
+static uint32_t polygon(uint32_t n, float x, float y, float z, uint32_t diffuse) {
+    const uint32_t at = scratch(n * 32u);
+    for (uint32_t i = 0; i < n; i++) {
+        const uint32_t v[8] = { f2u(x + (float)i * 3.0f), f2u(y + (float)(i * i)), f2u(z), f2u(0.5f), diffuse + i, 0x40112233u,
+                                f2u(0.125f * (float)i), f2u(0.5f) };
+        gp_copy_out(at + i * 32u, v, sizeof v);
+    }
+    return at;
+}
+
+typedef struct {
+    uint32_t fan, strip, list, small_fan;
+    uint32_t face_a, face_b;
+} scene_t;
+
+static void run_scene(const scene_t* s) {
+    com(s_dev, DV_END, 1);
+    com(s_dev, DV_BEGIN, 1);
+    com(s_dev, DV_SETTEXTURE, 3, 0u, s->face_a);
+    com(s_dev, DV_DRAW, 6, FAN, FVF_TLVERTEX, s->fan, 5u, 0x1Cu);
+    com(s_dev, DV_DRAW, 6, STRIP, FVF_TLVERTEX, s->strip, 6u, 0x1Cu);
+    com(s_dev, DV_DRAW, 6, LIST, FVF_TLVERTEX, s->list, 6u, 0x1Cu);
+    com(s_dev, DV_SETRS, 3, (uint32_t)RS_ZWRITE, 1u);
+    com(s_dev, DV_DRAW, 6, FAN, FVF_TLVERTEX, s->small_fan, 3u, 0x1Cu);
+    com(s_dev, DV_SETTEXTURE, 3, 0u, s->face_b);
+    com(s_dev, DV_DRAW, 6, FAN, FVF_TLVERTEX, s->fan, 5u, 0x1Cu);
+    com(s_dev, DV_DRAW, 6, STRIP, FVF_TLVERTEX, s->strip, 4u, 0x1Cu);
+    blend(1);
+    com(s_dev, DV_DRAW, 6, FAN, FVF_TLVERTEX, s->small_fan, 4u, 0x1Cu);
+    com(s_dev, DV_DRAW, 6, LIST, FVF_TLVERTEX, s->list, 3u, 0x1Cu);
+    blend(0);
+    com(s_dev, DV_SETTEXTURE, 3, 0u, s->face_a);
+    com(s_dev, DV_SETTSS, 4, 0u, 12u, 3u);
+    com(s_dev, DV_DRAW, 6, FAN, FVF_TLVERTEX, s->fan, 4u, 0x1Cu);
+    com(s_dev, DV_SETTSS, 4, 0u, 12u, 1u);
+    com(s_dev, DV_DRAW, 6, FAN, FVF_TLVERTEX, s->small_fan, 3u, 0x1Cu);
+    com(s_dev, DV_SETTEXTURE, 3, 0u, 0u);
+    com(s_dev, DV_DRAW, 6, FAN, FVF_TLVERTEX, s->fan, 5u, 0x1Cu);
+    com(s_dev, DV_DRAW, 6, FAN, FVF_TLVERTEX, s->fan, 4u, 0x1Cu);
+    com(s_dev, DV_END, 1);
+    lx_target_flush_draws();
+}
+
+static void test_batched_equals_direct(const lx_gpu_ops_t* ops) {
+    scene_t s;
+    uint64_t direct_hash;
+    unsigned long long direct_tris, direct_calls;
+    unsigned calls_before;
+    lx_d3d_stats_t st;
+    const uint32_t tex_a = texture(TEXTURE_VIDEO, 64, 64), tex_b = texture(TEXTURE_VIDEO, 32, 32);
+    s.face_a = texture_face(tex_a);
+    s.face_b = texture_face(tex_b);
+    s.fan = polygon(5, 10, 20, 0.5f, 0x80FF0000u);
+    s.strip = polygon(6, 30, 40, 0.25f, 0x80FF0000u);
+    s.list = polygon(6, 50, 60, 0.75f, 0x8000FF00u);
+    s.small_fan = polygon(4, 70, 80, 0.125f, 0x800000FFu);
+    lx_d3d_set_gpu(ops);
+    lx_d3d_set_draw_batching(0);
+    run_scene(&s);
+    G.log = 1;
+    G.hash = 1469598103934665603ull;
+    G.tris = 0;
+    calls_before = G.guest_draws + G.tl_draws;
+    run_scene(&s);
+    direct_hash = G.hash, direct_tris = G.tris, direct_calls = G.guest_draws + G.tl_draws - calls_before;
+    lx_d3d_set_draw_batching(1);
+    G.hash = 1469598103934665603ull;
+    G.tris = 0;
+    calls_before = G.guest_draws + G.tl_draws;
+    run_scene(&s);
+    lx_d3d_set_draw_batching(0);
+    G.log = 0;
+    CHECK(direct_tris > 0 && G.tris == direct_tris, "batched draws reach the renderer as the same triangles (%llu and %llu)", direct_tris, G.tris);
+    CHECK(G.hash == direct_hash, "in the same order, with the same state, texture and scissor (%s)", ops->name);
+    CHECK(G.guest_draws + G.tl_draws - calls_before < direct_calls, "in fewer renderer calls (%u against %llu)", G.guest_draws + G.tl_draws - calls_before,
+          direct_calls);
+    lx_target_flush_draws();
+    lx_d3d_stats(&st);
+    CHECK(st.batched_draws >= 12 && st.batch_groups >= 5 && st.batch_flushes >= 1, "the batch counts its draws, groups and flushes (%llu, %llu, %llu)",
+          st.batched_draws, st.batch_groups, st.batch_flushes);
+    com(s_dev, DV_SETTEXTURE, 3, 0u, 0u);
+    com(s.face_a, TX_RELEASE, 1), com(tex_a, S_RELEASE, 1), com(s.face_b, TX_RELEASE, 1), com(tex_b, S_RELEASE, 1);
+    lx_d3d_set_gpu(&k_ops);
+}
+
+static int g_shade_ready_value;
+static uint32_t g_shade_count, g_shade_fogs;
+static int g_shade_ready(void) { return g_shade_ready_value; }
+static void g_shade_fog(const float* tables, const float* params, uint32_t count) {
+    (void)tables, (void)params;
+    g_shade_fogs = count;
+}
+static void g_shade_materials(const uint32_t (*materials)[4], uint32_t count) {
+    (void)materials;
+    g_shade_count = count;
+}
+
+/* A marked draw reaches a renderer that computes colours with its words untouched and the state shaded; every other
+ * route gets the colours written into the guest's vertices first. */
+static void test_shaded_draws(void) {
+    lx_gpu_ops_t ops = k_guest_ops;
+    uint32_t at, want[8], got[8], words[8];
+    float scale = 0.5f;
+    ops.shade_ready = g_shade_ready;
+    ops.shade_materials = g_shade_materials;
+    ops.shade_fog = g_shade_fog;
+    vertex_shade_reset();
+    vertex_shade_enable(1);
+    static float fog_table[VERTEX_SHADE_FOG_ENTRIES];
+    const vertex_shade_fog_params_t fog = { 1.5f, 1.0f, 0x3F800000u, 255.0f };
+    for (uint32_t i = 0; i < VERTEX_SHADE_FOG_ENTRIES; i++) fog_table[i] = (float)i / (float)VERTEX_SHADE_FOG_ENTRIES;
+    CHECK(vertex_shade_fog_select(fog_table, &fog), "a fog table is taken");
+    const uint32_t index = (uint32_t)vertex_shade_material(0x00808080u, 0x00404040u);
+    lx_d3d_set_gpu(&ops);
+    for (int route = 0; route < 5; route++) {
+        const int batching = route != 1, ready = route != 2, tagged = route != 3;
+        at = polygon(4, 10, 20, 0.5f, 0);
+        for (uint32_t i = 0; i < 4; i++) {
+            const uint32_t pair[2] = { f2u(scale), 0x7F000000u | index };
+            gp_copy_out(at + i * 32u + 16u, pair, sizeof pair);
+        }
+        gp_copy_in(words, at, sizeof words);
+        memcpy(want, words, sizeof want);
+        vertex_shade_expand(want, 1);
+        g_shade_ready_value = ready;
+        g_shade_count = g_shade_fogs = 0;
+        lx_d3d_set_draw_batching(batching);
+        com(s_dev, DV_END, 1);
+        com(s_dev, DV_BEGIN, 1);
+        if (tagged) vertex_shade_tag(at, 4);
+        com(s_dev, DV_DRAW, 6, FAN, FVF_TLVERTEX, at, 4u, 0x1Cu);
+        /* The renderer lost its shaders between the record and the replay. */
+        if (route == 4) g_shade_ready_value = 0;
+        com(s_dev, DV_END, 1);
+        lx_target_flush_draws();
+        gp_copy_in(got, at, sizeof got);
+        const uint32_t* drawn = (const uint32_t*)G.guest_vertices;
+        if (route == 0) {
+            CHECK(G.state.shaded && drawn[4] == words[4] && drawn[5] == words[5] && g_shade_count == index + 1u &&
+                      g_shade_fogs == 1 && !memcmp(got, words, sizeof got),
+                  "a capable renderer gets the words, a shaded state and the materials (shaded %u, %u materials)", G.state.shaded,
+                  g_shade_count);
+        } else if (route == 3) {
+            CHECK(!G.state.shaded && drawn[4] == words[4] && !memcmp(got, words, sizeof got), "an unmarked draw is left alone");
+        } else if (route == 4) {
+            CHECK(!G.state.shaded && drawn[4] == want[4] && drawn[5] == want[5],
+                  "a renderer that stopped computing colours gets them from the recorded copy (%08X %08X)", drawn[4], drawn[5]);
+        } else {
+            CHECK(!G.state.shaded && drawn[4] == want[4] && drawn[5] == want[5] && got[4] == want[4] && got[5] == want[5],
+                  "route %d: computed colours reach the renderer (%08X %08X, wanted %08X %08X)", route, drawn[4], drawn[5], want[4],
+                  want[5]);
+        }
+    }
+    vertex_shade_enable(0);
+    lx_d3d_set_draw_batching(0);
+    lx_d3d_set_gpu(&k_ops);
+}
+
+/* ---- the replay thread: a renderer that notices two threads inside it ---- */
+
+static struct {
+    int inside, overlaps, off_thread;
+    uint64_t main_thread;
+    double draw_ns;
+} g_race;
+
+static void busy_ns(double ns) {
+    const double until = bench_now_ns() + ns;
+    while (bench_now_ns() < until) {}
+}
+
+#define ENTER() \
+    if (__atomic_fetch_add(&g_race.inside, 1, __ATOMIC_ACQ_REL)) __atomic_add_fetch(&g_race.overlaps, 1, __ATOMIC_RELAXED)
+#define LEAVE() __atomic_sub_fetch(&g_race.inside, 1, __ATOMIC_ACQ_REL)
+
+static int r_begin(uint32_t w, uint32_t h) {
+    ENTER();
+    const int ok = g_begin(w, h);
+    LEAVE();
+    return ok;
+}
+static int r_update(uint64_t id, const jpt_render_tex_desc_t* d, const void* p, const jpt_render_rect_t* r) {
+    ENTER();
+    const int ok = g_update(id, d, p, r);
+    LEAVE();
+    return ok;
+}
+static void r_destroy(uint64_t id) {
+    ENTER();
+    g_destroy(id);
+    LEAVE();
+}
+static int r_draw_guest(const jpt_render_state_t* s, int prim, uint32_t fvf, const void* v, uint32_t n, const uint16_t* ix, uint32_t ixn) {
+    ENTER();
+    if (jpt_thread_id() != g_race.main_thread) __atomic_add_fetch(&g_race.off_thread, 1, __ATOMIC_RELAXED);
+    const int ok = g_draw_guest(s, prim, fvf, v, n, ix, ixn);
+    if (g_race.draw_ns > 0) busy_ns(g_race.draw_ns);
+    LEAVE();
+    return ok;
+}
+#undef ENTER
+#undef LEAVE
+
+/* `draws` polygons that each open a group, flushed every `per_flush`, with `guest_ns` of other work before each one. */
+static void replay_frames(const scene_t* s, uint32_t tex_a, unsigned draws, unsigned per_flush, double guest_ns, int write_textures) {
+    com(s_dev, DV_END, 1);
+    com(s_dev, DV_BEGIN, 1);
+    for (unsigned i = 0; i < draws; i++) {
+        if (guest_ns > 0) busy_ns(guest_ns);
+        com(s_dev, DV_SETTEXTURE, 3, 0u, i & 1 ? s->face_b : s->face_a);
+        com(s_dev, DV_DRAW, 6, FAN, FVF_TLVERTEX, s->fan, 3u + i % 3u, 0x1Cu);
+        if (write_textures && i % per_flush == per_flush - 7u) write_texel(tex_a, 3, 3, (uint16_t)i);
+        if (i % per_flush == per_flush - 1u) lx_target_flush_draws();
+    }
+    com(s_dev, DV_END, 1);
+    lx_target_flush_draws();
+}
+
+static void test_replay_thread(void) {
+    enum { DRAWS = 600, PER_FLUSH = 150 };
+    scene_t s = { 0 };
+    lx_gpu_ops_t ops = k_guest_ops;
+    lx_replay_stats_t before, after;
+    const uint32_t tex_a = texture(TEXTURE_VIDEO, 64, 64), tex_b = texture(TEXTURE_VIDEO, 32, 32);
+    s.face_a = texture_face(tex_a), s.face_b = texture_face(tex_b);
+    s.fan = polygon(5, 10, 20, 0.5f, 0x80FF0000u);
+    ops.begin = r_begin, ops.texture_update = r_update, ops.texture_destroy = r_destroy, ops.draw_guest = r_draw_guest;
+    g_race.main_thread = jpt_thread_id();
+
+    lx_replay_enable(0);
+    lx_d3d_set_gpu(&ops);
+    CHECK(lx_d3d_gpu() == &ops, "off, the renderer is used as it is");
+    lx_d3d_set_draw_batching(1);
+    replay_frames(&s, tex_a, DRAWS, PER_FLUSH, 0, 1);
+    G.log = 1;
+    G.hash = 1469598103934665603ull, G.tris = 0;
+    replay_frames(&s, tex_a, DRAWS, PER_FLUSH, 0, 1);
+    const uint64_t hash = G.hash;
+    const unsigned long long tris = G.tris;
+    CHECK(g_race.off_thread == 0, "and every draw is made by the guest's thread");
+
+    lx_replay_enable(1);
+    lx_d3d_set_gpu(&ops);
+    if (jpt_wp_logical_processors() >= 4) {
+        CHECK(lx_replay_real(lx_d3d_gpu()) == &ops, "on, the guest sees a table that waits");
+        lx_replay_stats(&before);
+        G.hash = 1469598103934665603ull, G.tris = 0;
+        const unsigned dead = G.dead_draws;
+        replay_frames(&s, tex_a, DRAWS, PER_FLUSH, 3000, 1);
+        lx_replay_stats(&after);
+        CHECK(G.tris == tris && G.hash == hash, "the same triangles in the same order, state and scissor (%llu and %llu)", tris, G.tris);
+        CHECK(after.jobs > before.jobs && g_race.off_thread > 0, "parts of the batches drew on the replay thread (%llu, %d draws)",
+              after.jobs - before.jobs, g_race.off_thread);
+        CHECK(g_race.overlaps == 0 && G.dead_draws == dead, "never two threads in the renderer, never a dead texture (%d overlaps)",
+              g_race.overlaps);
+        /* Longer than the spin: the thread has gone to sleep and must wake for the next part. */
+        lx_replay_stats(&before);
+        for (int i = 0; i < 20; i++) {
+            busy_ns(1e6);
+            replay_frames(&s, tex_a, PER_FLUSH, PER_FLUSH, 3000, 0);
+        }
+        lx_replay_stats(&after);
+        CHECK(after.jobs >= before.jobs + 20u && g_race.overlaps == 0, "a thread that slept takes the next part (%llu)",
+              after.jobs - before.jobs);
+
+        /* Released while its draws may still be running. */
+        const uint32_t gone = texture(TEXTURE_VIDEO, 16, 16), gone_face = texture_face(gone);
+        scene_t t = s;
+        t.face_a = t.face_b = gone_face;
+        com(s_dev, DV_END, 1);
+        com(s_dev, DV_BEGIN, 1);
+        g_race.draw_ns = 20000;
+        for (int i = 0; i < 80; i++) {
+            com(s_dev, DV_SETTEXTURE, 3, 0u, i & 1 ? t.face_a : s.face_a);
+            com(s_dev, DV_DRAW, 6, FAN, FVF_TLVERTEX, s.fan, 4u, 0x1Cu);
+        }
+        com(s_dev, DV_SETTEXTURE, 3, 0u, 0u);
+        com(gone_face, TX_RELEASE, 1);
+        com(gone, S_RELEASE, 1);
+        com(s_dev, DV_END, 1);
+        lx_target_flush_draws();
+        g_race.draw_ns = 0;
+        CHECK(g_race.overlaps == 0 && G.dead_draws == dead, "a released texture outlives the draws in flight (%d overlaps)",
+              g_race.overlaps);
+    }
+    G.log = 0;
+
+    /* Synthetic: it measures the hand-off against stand-in costs, not the game. */
+    double best[2] = { 1e18, 1e18 };
+    g_race.draw_ns = 600;
+    for (int rep = 0; rep < 5; rep++)
+        for (int on = 0; on < 2; on++) {
+            lx_replay_enable(on);
+            lx_d3d_set_gpu(&ops);
+            const double t0 = bench_now_ns();
+            replay_frames(&s, tex_a, DRAWS, 75, 4000, 0);
+            const double us = (bench_now_ns() - t0) / 1000.0 / (DRAWS / 75);
+            if (us < best[on]) best[on] = us;
+        }
+    printf("linux_d3d_tests: synthetic flush of 75 groups (4 us of guest work and 0.6 us of renderer time each): %.0f us on one "
+           "thread, %.0f us with the replay thread\n", best[0], best[1]);
+    g_race.draw_ns = 0;
+
+    lx_d3d_set_draw_batching(0);
+    com(s_dev, DV_BEGIN, 1);
+    com(s_dev, DV_SETTEXTURE, 3, 0u, 0u);
+    com(s.face_a, TX_RELEASE, 1), com(tex_a, S_RELEASE, 1), com(s.face_b, TX_RELEASE, 1), com(tex_b, S_RELEASE, 1);
+    lx_replay_enable(0);
+    lx_d3d_set_gpu(&k_ops);
+}
+
+/* ---- the replay thread over the real renderers, without a window ---- */
+
+typedef struct {
+    const char* name;
+    const lx_gpu_ops_t* (*open)(void);
+    void (*close)(void);
+} real_gpu_t;
+
+static const lx_gpu_ops_t* open_vulkan(void) { return lx_vk_offscreen_gpu(W, H); }
+#ifdef _WIN32
+static const lx_gpu_ops_t* open_d3d11(void) { return lx_d3d11_offscreen_gpu(W, H, 0); }
+static const lx_gpu_ops_t* open_d3d11_render_thread(void) { return lx_d3d11_offscreen_gpu(W, H, 1); }
+#endif
+
+typedef struct {
+    uint32_t tex[2], face[2], quad[64];
+} real_scene_t;
+
+static void fill_texture(uint32_t surface, uint16_t a, uint16_t b) {
+    uint32_t pitch = 0, va = lock(surface, &pitch);
+    for (uint32_t y = 0; y < 16; y++)
+        for (uint32_t x = 0; x < 16; x++) *pixels(va + y * pitch + x * 2, 2) = ((x ^ y) & 4u) ? a : b;
+    com(surface, S_UNLOCK, 2, 0u);
+}
+
+static void real_scene_make(real_scene_t* s) {
+    s_at = g_scratch + 0x60000;
+    for (int i = 0; i < 2; i++) {
+        s->tex[i] = texture(TEXTURE_VIDEO, 16, 16);
+        s->face[i] = texture_face(s->tex[i]);
+        fill_texture(s->tex[i], i ? 0xFF0F : 0xF0F0, 0xFFFF);
+    }
+    for (int i = 0; i < 64; i++) s->quad[i] = vertices(20.0f + (float)(i % 8) * 62.0f, 30.0f + (float)(i / 8) * 40.0f, 0.5f,
+                                                       0xFF000000u | (0x00251709u * (uint32_t)(i + 1)), 0xFF000000u);
+}
+
+static void real_scene_release(const real_scene_t* s) {
+    com(s_dev, DV_SETTEXTURE, 3, 0u, 0u);
+    for (int i = 0; i < 2; i++) com(s->face[i], TX_RELEASE, 1), com(s->tex[i], S_RELEASE, 1);
+}
+
+/* Every draw opens a group: the textures alternate. */
+static void real_draws(const real_scene_t* s, unsigned draws, unsigned per_flush, double guest_ns) {
+    for (unsigned i = 0; i < draws; i++) {
+        if (guest_ns > 0) busy_ns(guest_ns);
+        com(s_dev, DV_SETTEXTURE, 3, 0u, s->face[i & 1]);
+        com(s_dev, DV_DRAW, 6, FAN, FVF_TLVERTEX, s->quad[(i * 37u + i / 64u) % 64u], 4u, 0x1Cu);
+        if (i % per_flush == per_flush - 1u) lx_target_flush_draws();
+    }
+}
+
+static uint64_t back_hash(void) {
+    uint32_t pitch = 0, va = lock(s_back, &pitch);
+    uint64_t h = 1469598103934665603ull;
+    unsigned lit = 0;
+    if (!va) return 0;
+    for (uint32_t y = 0; y < H; y++) {
+        const uint16_t* row = pixels(va + y * pitch, W * 2);
+        for (uint32_t x = 0; x < W; x++) {
+            h = (h ^ row[x]) * 1099511628211ull;
+            lit += row[x] != 0;
+        }
+    }
+    com(s_back, S_UNLOCK, 2, 0u);
+    return lit > 1000u ? h : 0;
+}
+
+/* Draws, texels rewritten between draws that use them, the back buffer read in the middle, a texture released with its
+ * draws in flight, and the picture at the end. */
+static void real_frame(const real_scene_t* s, uint64_t out[2]) {
+    clear_all(0x00000000u);
+    com(s_dev, DV_BEGIN, 1);
+    real_draws(s, 300, 150, 0);
+    fill_texture(s->tex[0], 0x0F0F, 0xF00F);
+    real_draws(s, 400, 100000, 300);
+    com(s_dev, DV_END, 1);
+    out[0] = back_hash();
+    com(s_dev, DV_BEGIN, 1);
+    const uint32_t gone = texture(TEXTURE_VIDEO, 16, 16), gone_face = texture_face(gone);
+    fill_texture(gone, 0xFF00, 0xF0FF);
+    for (unsigned i = 0; i < 200; i++) {
+        com(s_dev, DV_SETTEXTURE, 3, 0u, i & 1 ? gone_face : s->face[1]);
+        com(s_dev, DV_DRAW, 6, FAN, FVF_TLVERTEX, s->quad[(i * 11u) % 64u], 4u, 0x1Cu);
+    }
+    com(s_dev, DV_SETTEXTURE, 3, 0u, 0u);
+    com(gone_face, TX_RELEASE, 1);
+    com(gone, S_RELEASE, 1);
+    real_draws(s, 60, 100000, 0);
+    com(s_dev, DV_END, 1);
+    lx_target_flush_draws();
+    out[1] = back_hash();
+    fill_texture(s->tex[0], 0xF0F0, 0xFFFF);
+}
+
+static void real_bench(const real_gpu_t* r, const real_scene_t* s) {
+    static const unsigned chunks[] = { 32, 64, 128, 256 }, flush_groups[] = { 75, 600 };
+    enum { DRAWS = 600, REPS = 7 };
+    const lx_gpu_ops_t* ops = r->open();
+    if (!ops) return;
+    for (unsigned f = 0; f < 2; f++) {
+        double best[5] = { 1e18, 1e18, 1e18, 1e18, 1e18 };
+        for (int rep = 0; rep < REPS; rep++)
+            for (unsigned mode = 0; mode < 5; mode++) {
+                lx_replay_enable(mode ? 1 : 0);
+                lx_d3d_set_gpu(ops);
+                lx_d3d_set_replay_chunk(mode ? chunks[mode - 1] : 0);
+                com(s_dev, DV_BEGIN, 1);
+                const double t0 = bench_now_ns();
+                real_draws(s, DRAWS, flush_groups[f], 1500);
+                lx_target_flush_draws();
+                const double us = (bench_now_ns() - t0) / 1000.0;
+                com(s_dev, DV_END, 1);
+                (void)back_hash();
+                if (us < best[mode]) best[mode] = us;
+            }
+        printf("linux_d3d_tests: %s, %u draws flushed every %u, 1.5 us of guest work each, best of %d: one thread %.0f us; "
+               "replay thread with parts of 32 %.0f us, 64 %.0f us, 128 %.0f us, 256 %.0f us\n",
+               r->name, (unsigned)DRAWS, flush_groups[f], REPS, best[0], best[1], best[2], best[3], best[4]);
+    }
+    lx_d3d_set_replay_chunk(0);
+    lx_replay_enable(0);
+    lx_d3d_set_gpu(&k_ops);
+    r->close();
+}
+
+/* The back buffer's top-left square after one triangle a pixel, in draws the size of the game's polygons. */
+static void shaded_square(uint32_t at, uint32_t side, int tagged, uint16_t* out) {
+    uint32_t pitch = 0, va;
+    clear_all(0x00000000u);
+    com(s_dev, DV_BEGIN, 1);
+    for (uint32_t first = 0; first < side * side * 3u; first += 24u) {
+        if (tagged) vertex_shade_tag(at + first * 32u, 24u);
+        com(s_dev, DV_DRAW, 6, 4u, FVF_TLVERTEX, at + first * 32u, 24u, 0x1Cu);
+    }
+    com(s_dev, DV_END, 1);
+    lx_target_flush_draws();
+    va = lock(s_back, &pitch);
+    if (!va) return;
+    for (uint32_t y = 0; y < side; y++) memcpy(out + y * side, pixels(va + y * pitch, side * 2), side * sizeof *out);
+    com(s_back, S_UNLOCK, 2, 0u);
+}
+
+/* Microseconds from the first of `draws` polygons to the last pixel read back. Nothing is presented here, so all the
+ * frames measured must fit the Vulkan renderer's vertex ring together. */
+static double shaded_cost(uint32_t at, uint32_t triangles, int tagged, unsigned draws) {
+    uint32_t pitch = 0;
+    clear_all(0x00000000u);
+    const double t0 = bench_now_ns();
+    com(s_dev, DV_BEGIN, 1);
+    for (unsigned i = 0; i < draws; i++) {
+        const uint32_t va = at + (i * 8u % triangles) * 96u;
+        if (tagged) vertex_shade_tag(va, 24u);
+        com(s_dev, DV_DRAW, 6, 4u, FVF_TLVERTEX, va, 24u, 0x1Cu);
+    }
+    com(s_dev, DV_END, 1);
+    lx_target_flush_draws();
+    if (lock(s_back, &pitch)) com(s_back, S_UNLOCK, 2, 0u);
+    return (bench_now_ns() - t0) / 1000.0;
+}
+
+/* Draws left to the vertex shader against the same draws with the original's colours, through the whole draw path. */
+static void test_shaded_real(const char* name) {
+    enum { SIDE = 48, VERTICES = SIDE * SIDE * 3 };
+    static jpt_render_vertex_t shaded[VERTICES], exact[VERTICES];
+    static uint16_t want[SIDE * SIDE], got[SIDE * SIDE];
+    static const uint32_t k_states[] = { RS_FOGENABLE, RS_FOGCOLOR, RS_SPECULAR };
+    uint32_t saved[3], moved;
+    s_at = g_scratch + 0x80000;
+    const uint32_t at_exact = scratch(sizeof exact), at_shaded = scratch(sizeof shaded);
+    for (int i = 0; i < 3; i++) {
+        com(s_dev, DV_GETRS, 3, k_states[i], s_out);
+        gp_copy_in(&saved[i], s_out, 4);
+    }
+    vertex_shade_reset();
+    vertex_shade_enable(1);
+    moved = shade_cases(shaded, exact, SIDE, SIDE);
+    CHECK(moved != UINT32_MAX, "the cases encode within one step");
+    gp_copy_out(at_exact, exact, sizeof exact);
+    state(RS_SPECULAR, 1), state(RS_FOGCOLOR, 0xFFFFFFFFu);
+    for (int fog = 0; fog < 2; fog++) {
+        vertex_shade_stats_t before, after;
+        unsigned lit = 0, different = 0;
+        int largest = 0;
+        state(RS_FOGENABLE, (uint32_t)fog);
+        shaded_square(at_exact, SIDE, 0, want);
+        gp_copy_out(at_shaded, shaded, sizeof shaded);
+        vertex_shade_stats(&before);
+        shaded_square(at_shaded, SIDE, 1, got);
+        vertex_shade_stats(&after);
+        for (int i = 0; i < SIDE * SIDE; i++) {
+            lit += want[i] != 0;
+            different += want[i] != got[i];
+            for (int shift = 0; shift < 16; shift += shift ? 6 : 5) {
+                const int mask = shift == 5 ? 63 : 31, d = abs(((got[i] >> shift) & mask) - ((want[i] >> shift) & mask));
+                largest = d > largest ? d : largest;
+            }
+        }
+        printf("linux_d3d_tests: %s, vertices shaded on the GPU, fog %d: %u of %d pixels differ, largest 565 step %d\n", name, fog,
+               different, SIDE * SIDE, largest);
+        CHECK(after.expanded_vertices == before.expanded_vertices, "%s: the processor did not compute the colours", name);
+        CHECK(lit > SIDE * SIDE / 4u, "%s: only %u pixels lit", name, lit);
+        CHECK(largest <= fog, "%s, fog %d: %u pixels differ by up to %d", name, fog, different, largest);
+    }
+    {
+        double best[2] = { 1e18, 1e18 };
+        for (int rep = 0; rep < 7; rep++)
+            for (int on = 0; on < 2; on++) {
+                const double us = shaded_cost(on ? at_shaded : at_exact, SIDE * SIDE, on, 1000u);
+                if (us < best[on]) best[on] = us;
+            }
+        printf("linux_d3d_tests: %s, 1000 polygons of 24 vertices to the read back, best of 7: colours in the vertices %.0f us, "
+               "computed by the vertex shader %.0f us\n", name, best[0], best[1]);
+    }
+    vertex_shade_enable(0);
+    for (int i = 0; i < 3; i++) state(k_states[i], saved[i]);
+}
+
+static void test_replay_real(void) {
+    static const real_gpu_t k_real[] = {
+#ifdef _WIN32
+        { "Direct3D 11", open_d3d11, lx_d3d11_shutdown },
+        { "Direct3D 11 with its render thread", open_d3d11_render_thread, lx_d3d11_shutdown },
+#endif
+        { "Vulkan", open_vulkan, lx_vk_shutdown },
+    };
+    if (jpt_wp_logical_processors() < 4) return;
+    lx_d3d_set_draw_batching(1);
+    /* The depth buffer is cleared to 0 here: the draws would all fail the test. */
+    com(s_dev, DV_SETRS, 3, (uint32_t)RS_ZENABLE, 0u);
+    for (unsigned k = 0; k < sizeof k_real / sizeof k_real[0]; k++) {
+        const real_gpu_t* r = &k_real[k];
+        uint64_t serial[2] = { 0 }, threaded[2] = { 0 };
+        real_scene_t s;
+        const lx_gpu_ops_t* ops = r->open();
+        if (!ops) {
+            printf("linux_d3d_tests: no %s device here; its replay thread checks are skipped\n", r->name);
+            continue;
+        }
+        lx_replay_enable(0);
+        lx_d3d_set_gpu(ops);
+        test_shaded_real(r->name);
+        real_scene_make(&s);
+        real_frame(&s, serial);
+        real_frame(&s, serial);
+        CHECK(serial[0] && serial[1] && serial[0] != serial[1], "%s draws the frame without a window", r->name);
+        lx_replay_enable(1);
+        lx_d3d_set_gpu(ops);
+        for (unsigned c = 0; c < 4; c++) {
+            lx_batch_stats_t before, after;
+            lx_d3d_batch_stats(&before);
+            lx_d3d_set_replay_chunk(32u << c);
+            real_frame(&s, threaded);
+            lx_d3d_batch_stats(&after);
+            CHECK(threaded[0] == serial[0] && threaded[1] == serial[1], "%s, parts of %u groups: the same pixels", r->name, 32u << c);
+            CHECK(after.worker_groups > before.worker_groups, "%s, parts of %u groups: the thread drew some", r->name, 32u << c);
+        }
+        lx_d3d_set_replay_chunk(0);
+        /* The renderer is replaced while a part is in flight. */
+        com(s_dev, DV_BEGIN, 1);
+        real_draws(&s, 90, 100000, 0);
+        lx_d3d_set_gpu(&k_ops);
+        r->close();
+        ops = r->open();
+        CHECK(ops != NULL, "%s opens again", r->name);
+        if (ops) {
+            lx_d3d_set_gpu(ops);
+            real_draws(&s, 90, 100000, 0);
+            com(s_dev, DV_END, 1);
+            lx_target_flush_draws();
+            real_frame(&s, threaded);
+            CHECK(threaded[0] == serial[0] && threaded[1] == serial[1], "%s, created again: the same pixels", r->name);
+            /* Closed with a part in flight. */
+            com(s_dev, DV_BEGIN, 1);
+            real_draws(&s, 90, 100000, 0);
+            lx_replay_stop();
+            com(s_dev, DV_END, 1);
+        }
+        real_scene_release(&s);
+        lx_d3d_set_gpu(&k_ops);
+        r->close();
+        real_scene_make(&s);
+        real_bench(r, &s);
+        real_scene_release(&s);
+    }
+    com(s_dev, DV_SETRS, 3, (uint32_t)RS_ZENABLE, 1u);
+    lx_replay_enable(0);
+    lx_d3d_set_draw_batching(0);
+    lx_d3d_set_gpu(&k_ops);
+}
+
+static void test_batched_ordering(void) {
+    const uint32_t tex = texture(TEXTURE_VIDEO, 64, 64), face = texture_face(tex), other = texture(TEXTURE_VIDEO, 64, 64),
+                   other_face = texture_face(other), at = polygon(4, 10, 20, 0.5f, 0x80FF0000u);
+    unsigned draw_seq;
+    lx_d3d_stats_t st;
+    lx_d3d_set_gpu(&k_guest_ops);
+    lx_d3d_set_draw_batching(1);
+    com(s_dev, DV_END, 1);
+    com(s_dev, DV_BEGIN, 1);
+    com(s_dev, DV_SETTEXTURE, 3, 0u, face);
+    com(s_dev, DV_DRAW, 6, FAN, FVF_TLVERTEX, at, 4u, 0x1Cu);
+    com(s_dev, DV_DRAW, 6, FAN, FVF_TLVERTEX, at, 4u, 0x1Cu);
+    draw_seq = G.guest_seq;
+    write_texel(tex, 3, 3, 0x1234);
+    CHECK(G.guest_seq > draw_seq, "a texture written by the guest sees the draws made before it replayed first");
+    draw_seq = G.guest_seq;
+    com(s_dev, DV_DRAW, 6, FAN, FVF_TLVERTEX, at, 4u, 0x1Cu);
+    lx_target_flush_draws();
+    lx_d3d_stats(&st);
+    CHECK(G.guest_seq > draw_seq && G.update_seq < G.guest_seq && G.update_seq > draw_seq, "and the draw after it uploads the new texels before it draws");
+    draw_seq = G.guest_seq;
+    com(s_dev, DV_DRAW, 6, FAN, FVF_TLVERTEX, at, 4u, 0x1Cu);
+    com(s_dev, DV_SETTEXTURE, 3, 0u, other_face);
+    {
+        const unsigned destroys = G.destroys;
+        com(face, TX_RELEASE, 1);
+        com(tex, S_RELEASE, 1);
+        CHECK(G.destroys == destroys && G.guest_seq > draw_seq, "a texture the device let go of is still alive when its recorded draws replay");
+    }
+    com(s_dev, DV_DRAW, 6, FAN, FVF_TLVERTEX, at, 4u, 0x1Cu);
+    com(s_dev, DV_SETTEXTURE, 3, 0u, 0u);
+    {
+        const unsigned seq = G.guest_seq;
+        com(other_face, TX_RELEASE, 1);
+        com(other, S_RELEASE, 1);
+        CHECK(G.guest_seq > seq && G.dead_draws == 0, "the last texture too, and no draw of the test reached the renderer with a dead texture (%u)",
+              G.dead_draws);
+    }
+    com(s_dev, DV_END, 1);
+    lx_d3d_set_draw_batching(0);
+    lx_d3d_set_gpu(&k_ops);
+}
+
+static void test_batched_limits(void) {
+    enum { DRAWS = 17000, GROUPS = 700 };
+    const uint32_t tex = texture(TEXTURE_VIDEO, 64, 64), face = texture_face(tex), other = texture(TEXTURE_VIDEO, 64, 64),
+                   other_face = texture_face(other), at = polygon(4, 10, 20, 0.5f, 0x80FF0000u);
+    unsigned long long expected, direct = 0;
+    uint64_t direct_hash = 0;
+    lx_batch_stats_t a, b;
+    lx_d3d_set_gpu(&k_guest_ops);
+    G.log = 1;
+    for (int pass = 0; pass < 2; pass++) {
+        lx_d3d_set_draw_batching(pass);
+        lx_d3d_batch_stats(&a);
+        com(s_dev, DV_END, 1);
+        com(s_dev, DV_BEGIN, 1);
+        com(s_dev, DV_SETTEXTURE, 3, 0u, 0u);
+        G.hash = 1469598103934665603ull;
+        G.tris = 0;
+        for (int i = 0; i < DRAWS; i++) com(s_dev, DV_DRAW, 6, FAN, FVF_TLVERTEX, at, 4u, 0x1Cu);
+        for (int i = 0; i < GROUPS; i++) {
+            com(s_dev, DV_SETTEXTURE, 3, 0u, i & 1 ? other_face : face);
+            com(s_dev, DV_DRAW, 6, FAN, FVF_TLVERTEX, at, 4u, 0x1Cu);
+        }
+        com(s_dev, DV_END, 1);
+        lx_target_flush_draws();
+        if (!pass) direct = G.tris, direct_hash = G.hash;
+    }
+    lx_d3d_batch_stats(&b);
+    CHECK(b.flushes[LX_BATCH_FLUSH_FULL] == a.flushes[LX_BATCH_FLUSH_FULL] && b.buffer_growths > a.buffer_growths &&
+              b.buffer_bytes > 3u * (1u << 20),
+          "the buffers grow for 700 texture changes and 2.2 MB of vertices instead of replaying them early (%llu growths, %.1f MB)",
+          b.buffer_growths - a.buffer_growths, (double)b.buffer_bytes / (1024.0 * 1024.0));
+    expected = 2ull * (DRAWS + GROUPS);
+    CHECK(direct == expected && G.tris == expected && G.hash == direct_hash,
+          "more draws than a group or the buffers hold and more texture changes than groups: every triangle arrives, in order (%llu of %llu)", G.tris, expected);
+    G.log = 0;
+    lx_d3d_set_draw_batching(0);
+    com(s_dev, DV_SETTEXTURE, 3, 0u, 0u);
+    com(face, TX_RELEASE, 1), com(tex, S_RELEASE, 1), com(other_face, TX_RELEASE, 1), com(other, S_RELEASE, 1);
+    lx_d3d_set_gpu(&k_ops);
+}
+
+static void test_batched_refusals(void) {
+    const uint32_t at = polygon(4, 10, 20, 0.5f, 0x80FF0000u);
+    unsigned long long skipped;
+    lx_d3d_stats_t st;
+    lx_d3d_set_gpu(&k_guest_ops);
+    lx_d3d_set_draw_batching(1);
+    com(s_dev, DV_END, 1);
+    CHECK(com(s_dev, DV_DRAW, 6, FAN, FVF_TLVERTEX, at, 4u, 0x1Cu) == SCENE_NOT_IN_SCENE, "a draw outside the scene is refused as before");
+    com(s_dev, DV_BEGIN, 1);
+    CHECK(com(s_dev, DV_DRAW, 6, FAN, FVF_TLVERTEX, 0x10u, 4u, 0u) == INVALIDPARAMS, "and so is memory that is not there");
+    CHECK(com(s_dev, DV_DRAW, 6, FAN, 0x112u, at, 4u, 0u) == INVALIDPARAMS && com(s_dev, DV_DRAW, 6, 9u, FVF_TLVERTEX, at, 4u, 0u) == INVALIDPARAMS,
+          "untransformed vertices and unknown primitives too");
+    lx_target_flush_draws();
+    lx_d3d_stats(&st);
+    skipped = st.skipped_draws;
+    CHECK(com(s_dev, DV_DRAW, 6, FAN, FVF_TLVERTEX, at, 2u, 0x1Cu) == OK, "two vertices draw nothing");
+    lx_target_flush_draws();
+    lx_d3d_stats(&st);
+    CHECK(st.skipped_draws == skipped, "and are not counted as skipped");
+    lx_d3d_set_draw_batching(0);
+    lx_d3d_set_gpu(&k_ops);
+}
+
+/* The game's draw (a textured four-vertex fan, the same states) with and without recording: what one draw costs the guest thread
+ * on a warm cache, flushes included. */
+static void test_batched_cost(void) {
+    enum { DRAWS = 20000 };
+    const uint32_t tex = texture(TEXTURE_VIDEO, 64, 64), face = texture_face(tex), at = vertices(10, 20, 0.5f, 0x80FF0000u, 0x40112233u);
+    double direct = 1e18, batched = 1e18;
+    unsigned before;
+    const double record_before = perf_section_total_ms(PS_DRAW_RECORD), replay_before = perf_section_total_ms(PS_DRAW_REPLAY);
+    lx_d3d_set_gpu(&k_guest_ops);
+    com(s_dev, DV_END, 1);
+    com(s_dev, DV_BEGIN, 1);
+    com(s_dev, DV_SETTEXTURE, 3, 0u, face);
+    for (int rep = 0; rep < 3; rep++) {
+        double t0, t1;
+        lx_d3d_set_draw_batching(0);
+        t0 = bench_now_ns();
+        for (int i = 0; i < DRAWS; i++) com(s_dev, DV_DRAW, 6, FAN, FVF_TLVERTEX, at, 4u, 0x1Cu);
+        t1 = bench_now_ns();
+        if (t1 - t0 < direct) direct = t1 - t0;
+        lx_d3d_set_draw_batching(1);
+        t0 = bench_now_ns();
+        for (int i = 0; i < DRAWS; i++) com(s_dev, DV_DRAW, 6, FAN, FVF_TLVERTEX, at, 4u, 0x1Cu);
+        com(s_dev, DV_END, 1);
+        lx_target_flush_draws();
+        t1 = bench_now_ns();
+        com(s_dev, DV_BEGIN, 1);
+        if (t1 - t0 < batched) batched = t1 - t0;
+    }
+    CHECK(perf_section_total_ms(PS_DRAW_REPLAY) > replay_before && perf_section_total_ms(PS_DRAW_RECORD) > record_before,
+          "the record and the replay are charged to their own sections (%.3f and %.3f ms)",
+          perf_section_total_ms(PS_DRAW_RECORD) - record_before, perf_section_total_ms(PS_DRAW_REPLAY) - replay_before);
+    before = G.guest_draws;
+    lx_d3d_set_draw_batching(1);
+    for (int i = 0; i < 1000; i++) com(s_dev, DV_DRAW, 6, FAN, FVF_TLVERTEX, at, 4u, 0x1Cu);
+    com(s_dev, DV_END, 1);
+    lx_target_flush_draws();
+    CHECK(G.guest_draws - before >= 1 && G.guest_draws - before < 1000, "a run of identical draws reaches the renderer in a few calls (%u of 1000)",
+          G.guest_draws - before);
+    printf("linux_d3d_tests: a draw through the device method %.0f ns direct, %.0f ns recorded and replayed (warm cache, recorder renderer, %d draws)\n",
+           direct / DRAWS, batched / DRAWS, DRAWS);
+    lx_d3d_set_draw_batching(0);
+    com(s_dev, DV_BEGIN, 1);
+    com(s_dev, DV_SETTEXTURE, 3, 0u, 0u);
+    com(face, TX_RELEASE, 1), com(tex, S_RELEASE, 1);
+    lx_d3d_set_gpu(&k_ops);
+}
+
+static uint64_t probe_call(const uint32_t* a, void* u) {
+    (void)a, (void)u;
+    return 0;
+}
+
+static void test_batched_flush_points(void) {
+    const uint32_t keep = ht_register("free", probe_call, 1, HT_CDECL, NULL), other = ht_register("probe_other", probe_call, 0, HT_STDCALL, NULL),
+                   at = polygon(4, 10, 20, 0.5f, 0x80FF0000u);
+    uint32_t esp = g_stack + 0x8000, eax = 0, edx = 0;
+    unsigned before;
+    lx_d3d_set_gpu(&k_guest_ops);
+    lx_d3d_set_draw_batching(1);
+    com(s_dev, DV_END, 1);
+    com(s_dev, DV_BEGIN, 1);
+    com(s_dev, DV_SETTEXTURE, 3, 0u, 0u);
+    before = G.guest_draws;
+    com(s_dev, DV_DRAW, 6, FAN, FVF_TLVERTEX, at, 4u, 0x1Cu);
+    gp_write_u32(esp, 0), gp_write_u32(esp + 4, 0);
+    CHECK(ht_invoke(keep, &esp, &eax, &edx) && G.guest_draws == before, "a heap call leaves the recorded draws where they are");
+    esp = g_stack + 0x8000;
+    gp_write_u32(esp, 0);
+    CHECK(ht_invoke(other, &esp, &eax, &edx) && G.guest_draws == before + 1, "any other import replays them first");
+    com(s_dev, DV_DRAW, 6, FAN, FVF_TLVERTEX, at, 4u, 0x1Cu);
+    CHECK(G.guest_draws == before + 1 && com(s_dev, DV_GETRS, 3, (uint32_t)RS_ZENABLE, s_out) == OK && G.guest_draws == before + 2,
+          "and so does a state read, which is not a state write");
+    lx_d3d_set_draw_batching(0);
+    lx_d3d_set_gpu(&k_ops);
+}
+
+/* Lock, Unlock and Load replay the recorded draws only when they use the surface (log 605: _msize and texture Locks cut
+ * ~22 batches a frame). */
+static void test_batched_surface_dependencies(void) {
+    const uint32_t a = texture(TEXTURE_VIDEO, 64, 64), face_a = texture_face(a), b = texture(TEXTURE_VIDEO, 64, 64), face_b = texture_face(b),
+                   c = texture(TEXTURE_VIDEO, 64, 64), face_c = texture_face(c), at = polygon(4, 10, 20, 0.5f, 0x80FF0000u),
+                   msize = ht_register("_msize", probe_call, 1, HT_CDECL, NULL);
+    uint32_t esp = g_stack + 0x8000, eax = 0, edx = 0, pitch = 0;
+    unsigned before;
+    lx_d3d_set_gpu(&k_guest_ops);
+    lx_d3d_set_draw_batching(1);
+    com(s_dev, DV_END, 1);
+    com(s_dev, DV_BEGIN, 1);
+    com(s_dev, DV_SETTEXTURE, 3, 0u, face_a);
+    before = G.guest_draws;
+    com(s_dev, DV_DRAW, 6, FAN, FVF_TLVERTEX, at, 4u, 0x1Cu);
+    gp_write_u32(esp, 0), gp_write_u32(esp + 4, 0);
+    CHECK(ht_invoke(msize, &esp, &eax, &edx) && G.guest_draws == before, "_msize leaves the recorded draws where they are");
+    write_texel(b, 1, 1, 0x4321);
+    CHECK(G.guest_draws == before, "so does writing a texture none of them uses");
+    CHECK(com(face_b, TX_LOAD, 2, face_c) == OK && G.guest_draws == before, "and loading one");
+    CHECK(com(face_a, TX_LOAD, 2, face_a) == OK && G.guest_draws == before, "a Load onto itself changes nothing");
+    write_texel(a, 2, 2, 0x1234);
+    CHECK(G.guest_draws == before + 1, "writing the texture they use replays them first");
+    com(s_dev, DV_SETTEXTURE, 3, 0u, face_b);
+    com(s_dev, DV_DRAW, 6, FAN, FVF_TLVERTEX, at, 4u, 0x1Cu);
+    lx_target_flush_draws();
+    com(s_dev, DV_SETTEXTURE, 3, 0u, face_a);
+    before = G.guest_draws;
+    com(s_dev, DV_DRAW, 6, FAN, FVF_TLVERTEX, at, 4u, 0x1Cu);
+    write_texel(b, 3, 3, 0x1111);
+    CHECK(G.guest_draws == before, "a texture used only by draws already replayed is free again");
+    CHECK(lock(s_back, &pitch) != 0 && G.guest_draws == before + 1, "a Lock of the render target replays them");
+    com(s_back, S_UNLOCK, 2, 0u);
+    com(s_dev, DV_DRAW, 6, FAN, FVF_TLVERTEX, at, 4u, 0x1Cu);
+    CHECK(com(face_a, TX_LOAD, 2, face_a) == OK && com(face_a, TX_LOAD, 2, face_c) == OK && G.guest_draws == before + 2,
+          "and so does a Load into the texture they use");
+    com(s_dev, DV_END, 1);
+    lx_target_flush_draws();
+    lx_d3d_set_draw_batching(0);
+    com(s_dev, DV_SETTEXTURE, 3, 0u, 0u);
+    com(face_a, TX_RELEASE, 1), com(a, S_RELEASE, 1), com(face_b, TX_RELEASE, 1), com(b, S_RELEASE, 1), com(face_c, TX_RELEASE, 1),
+        com(c, S_RELEASE, 1);
+    lx_d3d_set_gpu(&k_ops);
+}
+
+/* EndScene keeps a small scene recorded for the next one and replays a large one while it is warm; a draw on another device
+ * and render target replays the first device's draws before its own. */
+static void test_batched_scenes_and_devices(void) {
+    enum { LARGE = 2200 };
+    const uint32_t at = polygon(4, 10, 20, 0.5f, 0x80FF0000u), out = scratch(4);
+    uint32_t other = 0, other_dev = 0;
+    lx_batch_stats_t a, b;
+    unsigned before;
+    lx_d3d_set_gpu(&k_guest_ops);
+    if (com(s_dd4, DD_CREATESURFACE, 4, desc4(0x1007u, 0x2040u, 64, 64, 0, 0x40u, 16, 0xF800, 0x07E0, 0x001F, 0), out, 0u) == OK) other = rd(out);
+    if (other && com(s_d3d, D3_CREATEDEVICE, 5, iid_hal(), other, out, 0u) == OK) other_dev = rd(out);
+    lx_d3d_set_draw_batching(1);
+    com(s_dev, DV_END, 1);
+    com(s_dev, DV_BEGIN, 1);
+    com(s_dev, DV_SETTEXTURE, 3, 0u, 0u);
+    lx_d3d_batch_stats(&a);
+    before = G.guest_draws;
+    for (int i = 0; i < LARGE; i++) com(s_dev, DV_DRAW, 6, FAN, FVF_TLVERTEX, at, 4u, 0x1Cu);
+    com(s_dev, DV_END, 1);
+    lx_d3d_batch_stats(&b);
+    CHECK(b.flushes[LX_BATCH_FLUSH_SCENE] == a.flushes[LX_BATCH_FLUSH_SCENE] + 1 && G.guest_draws > before && b.replayed == a.replayed + LARGE,
+          "EndScene replays a scene of more than 256 KB of vertices at once");
+    com(s_dev, DV_BEGIN, 1);
+    com(s_dev, DV_DRAW, 6, FAN, FVF_TLVERTEX, at, 4u, 0x1Cu);
+    com(s_dev, DV_END, 1);
+    lx_d3d_batch_stats(&a);
+    CHECK(a.flushes[LX_BATCH_FLUSH_SCENE] == b.flushes[LX_BATCH_FLUSH_SCENE] && a.replayed == b.replayed, "and keeps a small one recorded");
+    CHECK(other_dev != 0, "a second device on an offscreen render target");
+    if (other_dev) {
+        before = G.guest_draws;
+        com(other_dev, DV_BEGIN, 1);
+        com(other_dev, DV_DRAW, 6, FAN, FVF_TLVERTEX, at, 4u, 0x1Cu);
+        lx_d3d_batch_stats(&b);
+        CHECK(G.guest_draws > before && b.replayed == a.replayed + 1 &&
+                  b.flushes[LX_BATCH_FLUSH_DEVICE] + b.flushes[LX_BATCH_FLUSH_SCENE] > a.flushes[LX_BATCH_FLUSH_DEVICE] + a.flushes[LX_BATCH_FLUSH_SCENE],
+              "its first draw replays the other device's recorded draw before its own");
+        com(other_dev, DV_END, 1);
+        lx_target_flush_draws();
+        com(other_dev, DV_RELEASE, 1);
+    }
+    if (other) com(other, S_RELEASE, 1);
+    com(s_dev, DV_BEGIN, 1);
+    lx_target_flush_draws();
+    lx_d3d_set_draw_batching(0);
+    lx_d3d_set_gpu(&k_ops);
+}
+
+/* The game's order (linux_boot.c): the settings choose the renderer, then the boot asks for batching from JPT_DRAW_BATCH
+ * alone. Recording follows the renderer of the moment: none yet, chosen later, lost, replaced. */
+static void test_batched_production_order(void) {
+    const uint32_t tex = texture(TEXTURE_VIDEO, 64, 64), face = texture_face(tex), at = polygon(4, 10, 20, 0.5f, 0x80FF0000u),
+                   other = ht_register("probe_batch_flush", probe_call, 0, HT_STDCALL, NULL);
+    lx_batch_stats_t a, b;
+    uint32_t esp, eax = 0, edx = 0;
+    unsigned before;
+    int named = 0;
+    lx_d3d_set_draw_batching(0);
+    lx_d3d_set_gpu(NULL);
+    lx_d3d_set_draw_batching(1);
+    lx_d3d_batch_stats(&a);
+    CHECK(a.requested && !a.active && strstr(lx_d3d_draw_batching_state(), "waiting"), "batching asked for before any renderer waits for one (%s)",
+          lx_d3d_draw_batching_state());
+    com(s_dev, DV_END, 1);
+    com(s_dev, DV_BEGIN, 1);
+    com(s_dev, DV_DRAW, 6, FAN, FVF_TLVERTEX, at, 4u, 0x1Cu);
+    lx_d3d_batch_stats(&b);
+    CHECK(b.refused[LX_BATCH_REFUSE_RENDERER] == a.refused[LX_BATCH_REFUSE_RENDERER] + 1 && b.recorded == a.recorded,
+          "and a draw without one goes the direct way, counted as refused for the renderer");
+    lx_d3d_set_gpu(&k_guest_ops);
+    lx_d3d_batch_stats(&a);
+    CHECK(a.active && strstr(lx_d3d_draw_batching_state(), "recorded"), "the renderer chosen afterwards turns it on (%s)", lx_d3d_draw_batching_state());
+    com(s_dev, DV_END, 1);
+    com(s_dev, DV_BEGIN, 1);
+    com(s_dev, DV_SETTEXTURE, 3, 0u, face);
+    before = G.guest_draws;
+    for (int i = 0; i < 4; i++) com(s_dev, DV_DRAW, 6, FAN, FVF_TLVERTEX, at, 4u, 0x1Cu);
+    lx_d3d_batch_stats(&b);
+    CHECK(b.eligible == a.eligible + 4 && b.recorded == a.recorded + 4 && G.guest_draws == before, "four draws are recorded, none drawn yet");
+    com(s_dev, DV_END, 1);
+    lx_d3d_batch_stats(&a);
+    CHECK(G.guest_draws == before && a.replayed == b.replayed && a.flushes[LX_BATCH_FLUSH_IMPORT] == b.flushes[LX_BATCH_FLUSH_IMPORT] &&
+              a.flushes[LX_BATCH_FLUSH_SCENE] == b.flushes[LX_BATCH_FLUSH_SCENE],
+          "EndScene keeps them recorded");
+    com(s_dev, DV_BEGIN, 1);
+    com(s_dev, DV_DRAW, 6, FAN, FVF_TLVERTEX, at, 4u, 0x1Cu);
+    lx_d3d_batch_stats(&a);
+    CHECK(a.scenes_joined == b.scenes_joined + 1 && a.flushes[LX_BATCH_FLUSH_SCENE] == b.flushes[LX_BATCH_FLUSH_SCENE] && G.guest_draws == before,
+          "and BeginScene on the same device and target joins the next scene's draw to them");
+    esp = g_stack + 0x8000;
+    gp_write_u32(esp, 0);
+    CHECK(ht_invoke(other, &esp, &eax, &edx), "an import between draws runs");
+    lx_d3d_batch_stats(&a);
+    for (unsigned i = 0; i < a.top_imports; i++) named |= a.top_import_va[i] == other;
+    CHECK(G.guest_draws == before + 1 && a.replayed == b.replayed + 5 && a.groups == b.groups + 1 && a.largest_group >= 5 &&
+              a.flushes[LX_BATCH_FLUSH_IMPORT] == b.flushes[LX_BATCH_FLUSH_IMPORT] + 1 && named,
+          "the next import that is not a state or draw call replays both scenes as one group, counted under its name");
+    b = a;
+    com(s_dev, DV_DRAW, 6, FAN, FVF_TLVERTEX, at, 4u, 0x1Cu);
+    ht_batch_flush();
+    lx_d3d_batch_stats(&a);
+    CHECK(a.flushes[LX_BATCH_FLUSH_RELEASE] == b.flushes[LX_BATCH_FLUSH_RELEASE] + 1, "handing the machine to another guest thread replays first");
+    ht_batch_flush();
+    lx_d3d_batch_stats(&b);
+    CHECK(b.flushes[LX_BATCH_FLUSH_RELEASE] == a.flushes[LX_BATCH_FLUSH_RELEASE], "and nothing pending means no flush");
+    com(s_dev, DV_DRAW, 6, FAN, FVF_TLVERTEX, at, 4u, 0x1Cu);
+    com(s_dev, DV_SETTEXTURE, 3, 0u, 0u);
+    com(s_dev, DV_DRAW, 6, FAN, FVF_TLVERTEX, at, 4u, 0x1Cu);
+    com(s_dev, DV_SETTEXTURE, 3, 0u, face);
+    G.generation++;
+    com(s_dev, DV_DRAW, 6, FAN, FVF_TLVERTEX, at, 4u, 0x1Cu);
+    lx_d3d_batch_stats(&a);
+    CHECK(a.flushes[LX_BATCH_FLUSH_UPLOAD] == b.flushes[LX_BATCH_FLUSH_UPLOAD] + 1 && G.dead_draws == 0,
+          "a texture the next draw must upload again replays the draws recorded with the old copy first");
+    com(s_dev, DV_DRAW, 6, FAN, FVF_TLVERTEX, at, 4u, 0x1Cu);
+    lx_d3d_set_gpu(NULL);
+    lx_d3d_batch_stats(&b);
+    CHECK(b.flushes[LX_BATCH_FLUSH_RENDERER] == a.flushes[LX_BATCH_FLUSH_RENDERER] + 1 && !b.active, "a lost renderer replays the pending draws into itself");
+    com(s_dev, DV_DRAW, 6, FAN, FVF_TLVERTEX, at, 4u, 0x1Cu);
+    lx_d3d_set_gpu(&k_tl_ops);
+    com(s_dev, DV_DRAW, 6, FAN, FVF_TLVERTEX, at, 4u, 0x1Cu);
+    lx_d3d_batch_stats(&a);
+    CHECK(a.recorded == b.recorded + 1 && a.refused[LX_BATCH_REFUSE_RENDERER] == b.refused[LX_BATCH_REFUSE_RENDERER] + 1 && a.active,
+          "the draw in between went straight through, and the renderer that replaced it records again");
+    com(s_dev, DV_END, 1);
+    lx_d3d_set_draw_batching(0);
+    lx_d3d_set_gpu(&k_guest_ops);
+    lx_d3d_set_draw_batching(1);
+    lx_d3d_batch_stats(&a);
+    CHECK(a.active, "asked for after the renderer, it is on at once");
+    lx_d3d_set_draw_batching(0);
+    lx_d3d_batch_stats(&b);
+    CHECK(!b.requested && !b.active && strstr(lx_d3d_draw_batching_state(), "off"), "and JPT_DRAW_BATCH=0 keeps it off");
+    com(s_dev, DV_SETTEXTURE, 3, 0u, 0u);
+    com(face, TX_RELEASE, 1), com(tex, S_RELEASE, 1);
+    lx_d3d_set_gpu(&k_ops);
+}
+
+static void spin_one_ms(void) {
+    const double until = bench_now_ns() + 1e6;
+    while (bench_now_ns() < until) {}
+}
+
+/* A primitive polygon is timed by how it ended: one that never Locked the screen raster went to a raster in memory. */
+static void test_polygon_outcomes(void) {
+    gpu_polygon_cost_t cost;
+    gpu_polygons_init(1);
+    CHECK(gpu_polygons_primitive(GPU_POLYGONS_TEXTURE, spin_one_ms) == 1, "the primitive runs through its session");
+    gpu_polygons_cost(GPU_POLYGONS_TEXTURE, &cost);
+    CHECK(cost.polygons[GPU_OUTCOME_MEMORY] == 1 && cost.ms[GPU_OUTCOME_MEMORY] >= 0.9 && !cost.polygons[GPU_OUTCOME_GPU] &&
+              !cost.polygons[GPU_OUTCOME_CPU_LOCKED] && !cost.polygons[GPU_OUTCOME_DROPPED],
+          "a polygon with no screen Lock is a memory raster polygon with its time (%llu, %.3f ms)", cost.polygons[GPU_OUTCOME_MEMORY],
+          cost.ms[GPU_OUTCOME_MEMORY]);
+    gpu_polygons_cost(GPU_POLYGONS_BUMP, &cost);
+    CHECK(!cost.polygons[GPU_OUTCOME_MEMORY], "the other kind has none");
+    gpu_polygons_init(0);
+    CHECK(gpu_polygons_primitive(GPU_POLYGONS_TEXTURE, spin_one_ms) == 0, "with the path off the caller runs the primitive itself");
+    gpu_polygons_cost(GPU_POLYGONS_TEXTURE, &cost);
+    CHECK(!cost.polygons[GPU_OUTCOME_MEMORY], "and initialising again starts the counts over");
+}
+
 static void test_cleanup(void) {
     lx_d3d_stats_t st;
     com(s_dev, DV_END, 1);
@@ -891,6 +2485,7 @@ static void test_cleanup(void) {
                   call_n(rd(lx_d3d_vtable(LX_D3D_VIEWPORT3) + 4 * VP_CLEAR2), 7, clear_args) == INVALIDPARAMS,
               "released objects answer nothing");
     }
+    lx_target_flush_draws();
     lx_d3d_stats(&st);
     CHECK(st.devices == 0 && st.viewports == 0, "no object is left");
     CHECK(com(s_back, S_DELATTACHED, 3, 0u, s_z) == OK && com(s_z, S_RELEASE, 1) == 0, "the z-buffer detaches");
@@ -900,6 +2495,106 @@ static void test_cleanup(void) {
     com(s_dd4, DD_RELEASE, 1);
     CHECK(com(s_dd, DD_RELEASE, 1) == 0 && lx_ddraw_device_count() == 0, "no DirectDraw object is left");
     CHECK(gp_leak_count() == 0, "no host value was stored in guest memory");
+}
+
+static unsigned s_park_destroyed;
+static uint64_t s_park_last;
+static void park_destroyed(uint64_t id, void* user) {
+    (void)user;
+    s_park_destroyed++;
+    s_park_last = id;
+}
+
+static void test_texture_park(void) {
+    static tpark_t p;
+    tpark_key_t a, b;
+    memset(&a, 0, sizeof a);
+    a.hash = 0x1234, a.w = 64, a.h = 32, a.format = 1, a.levels = 7;
+    CHECK(tpark_budget(0) == TPARK_BUDGET_UNKNOWN && tpark_budget(1ull << 30) == TPARK_BUDGET_FLOOR &&
+              tpark_budget(4ull << 30) == ((size_t)256 << 20) && tpark_budget(12ull << 30) == TPARK_BUDGET_CEILING,
+          "the park takes a sixteenth of the video memory within 96..512 MB, 256 MB when the driver does not say");
+    tpark_init(&p, 1000, 3);
+    CHECK(tpark_put(&p, &a, 11, 400, 1.0, park_destroyed, NULL) && p.count == 1 && p.bytes == 400 && s_park_destroyed == 0, "a texture is parked");
+    b = a, b.levels = 1;
+    CHECK(!tpark_take(&p, &b), "another mip chain is not the same texture");
+    b = a, b.palette_sum = 9;
+    CHECK(!tpark_take(&p, &b), "nor is another palette");
+    b = a, b.keyed = 1;
+    CHECK(!tpark_take(&p, &b), "nor a colour key");
+    b = a, b.hash ^= 1;
+    CHECK(!tpark_take(&p, &b), "nor other pixels");
+    CHECK(tpark_take(&p, &a) == 11 && p.count == 0 && p.bytes == 0 && p.adopted == 1, "the same picture takes it back");
+    CHECK(!tpark_take(&p, &a), "once");
+    tpark_put(&p, &a, 21, 400, 1.0, park_destroyed, NULL);
+    b = a, b.hash = 2;
+    tpark_put(&p, &b, 22, 400, 2.0, park_destroyed, NULL);
+    b.hash = 3;
+    tpark_put(&p, &b, 23, 400, 3.0, park_destroyed, NULL);
+    CHECK(s_park_destroyed == 1 && s_park_last == 21 && p.count == 2 && p.bytes == 800 && p.evicted == 1, "the budget destroys the oldest first");
+    CHECK(!tpark_put(&p, &b, 24, 1001, 4.0, park_destroyed, NULL) && s_park_destroyed == 2 && s_park_last == 24 && p.count == 2,
+          "a texture larger than the budget is destroyed");
+    tpark_expire(&p, 2.0 + TPARK_MAX_SECONDS + 0.5, park_destroyed, NULL);
+    CHECK(s_park_destroyed == 3 && s_park_last == 22 && p.count == 1 && p.expired == 1, "a texture parked for two minutes is destroyed");
+    tpark_forget(&p, 4);
+    CHECK(p.count == 0 && p.bytes == 0 && p.generation == 4 && s_park_destroyed == 3, "a renderer created again forgets its ids");
+    tpark_init(&p, (size_t)1 << 40, 0);
+    for (uint64_t i = 1; i <= TPARK_SLOTS + 1; i++) {
+        b.hash = i;
+        tpark_put(&p, &b, i, 1, (double)i, park_destroyed, NULL);
+    }
+    CHECK(p.count == TPARK_SLOTS && s_park_last == 1 && s_park_destroyed == 4, "the slots are bounded");
+    tpark_drain(&p, park_destroyed, NULL);
+    CHECK(p.count == 0 && s_park_destroyed == 4 + TPARK_SLOTS, "and drained");
+}
+
+static void test_parked_textures(void) {
+    const uint32_t a = texture(TEXTURE_VIDEO, 16, 16), a_t = texture_face(a);
+    uint32_t creates, destroys;
+    uint64_t first;
+    lx_d3d_stats_t st0, st;
+    lx_d3d_stats(&st0);
+    write_texel(a, 2, 3, 0xF0F0);
+    CHECK(com(s_dev, DV_SETTEXTURE, 3, 0u, a_t) == OK, "parking: SetTexture");
+    creates = G.creates;
+    draw();
+    first = G.state.texture_id;
+    CHECK(G.creates == creates + 1 && first == G.creates && first < MAX_TEX, "parking: the first draw uploads the texture (%u)", G.creates);
+    com(s_dev, DV_SETTEXTURE, 3, 0u, 0u);
+    destroys = G.destroys;
+    com(a_t, TX_RELEASE, 1);
+    CHECK(com(a, S_RELEASE, 1) == 0 && G.destroys == destroys && g_alive(first),
+          "a freed texture whose GPU copy is its picture is parked, not destroyed");
+    {
+        const uint32_t b = texture(TEXTURE_VIDEO, 16, 16), b_t = texture_face(b), c = texture(TEXTURE_VIDEO, 16, 16), c_t = texture_face(c);
+        const uint32_t d = texture(TEXTURE_VIDEO, 16, 16), d_t = texture_face(d);
+        write_texel(b, 2, 3, 0xF0F0);
+        com(s_dev, DV_SETTEXTURE, 3, 0u, b_t);
+        draw();
+        CHECK(G.creates == creates + 1 && G.state.texture_id == first, "a new surface with the same pixels takes it instead of uploading");
+        write_texel(c, 2, 3, 0xF0F1);
+        com(s_dev, DV_SETTEXTURE, 3, 0u, c_t);
+        draw();
+        CHECK(G.creates == creates + 2 && G.state.texture_id == G.creates, "other pixels are uploaded");
+        lx_d3d_stats(&st);
+        CHECK(st.parked_textures - st0.parked_textures == 1 && st.adopted_textures - st0.adopted_textures == 1,
+              "parked and adopted textures are counted (%llu, %llu)", st.parked_textures - st0.parked_textures,
+              st.adopted_textures - st0.adopted_textures);
+        com(s_dev, DV_SETTEXTURE, 3, 0u, 0u);
+        write_texel(c, 0, 0, 0x1234);
+        destroys = G.destroys;
+        com(c_t, TX_RELEASE, 1);
+        CHECK(com(c, S_RELEASE, 1) == 0 && G.destroys == destroys + 1, "a texture written after its upload is destroyed, not parked");
+        com(b_t, TX_RELEASE, 1);
+        CHECK(com(b, S_RELEASE, 1) == 0 && G.destroys == destroys + 1 && g_alive(first), "the adopted one is parked again");
+        G.generation++;
+        memset(G.alive, 0, sizeof G.alive);
+        write_texel(d, 2, 3, 0xF0F0);
+        com(s_dev, DV_SETTEXTURE, 3, 0u, d_t);
+        draw();
+        CHECK(G.creates == creates + 3 && G.state.texture_id == G.creates, "a renderer created again adopts nothing it parked before");
+        com(s_dev, DV_SETTEXTURE, 3, 0u, 0u);
+        com(d_t, TX_RELEASE, 1), com(d, S_RELEASE, 1);
+    }
 }
 
 int main(void) {
@@ -915,14 +2610,36 @@ int main(void) {
     s_at = g_scratch + 0x20000;
     test_textures();
     test_override();
+    test_texture_park();
+    test_parked_textures();
     s_at = g_scratch + 0x40000;
     test_many_textures();
     s_at = g_scratch + 0x20000;
     test_water();
     test_sky();
+    test_capture_marks();
+    test_banded_compare();
+    test_banded_capture();
+    test_marked_compare_equals_pixels();
+    test_marked_compare_cost();
     test_hybrid();
     test_text_dc();
     test_gpu_polygon();
+    test_draw_cost();
+    test_batched_equals_direct(&k_guest_ops);
+    test_batched_equals_direct(&k_tl_ops);
+    test_shaded_draws();
+    test_replay_thread();
+    test_replay_real();
+    test_batched_ordering();
+    test_batched_limits();
+    test_batched_refusals();
+    test_batched_flush_points();
+    test_batched_surface_dependencies();
+    test_batched_scenes_and_devices();
+    test_batched_production_order();
+    test_batched_cost();
+    test_polygon_outcomes();
     test_cleanup();
     lx_d3d_set_gpu(NULL);
     harness_stop();

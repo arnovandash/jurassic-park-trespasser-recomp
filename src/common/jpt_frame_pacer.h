@@ -29,6 +29,14 @@ extern const int jpt_fps_limit_rates[JPT_FPS_LIMIT_COUNT];
  * or above the refresh rate is what VSync already does, so it adds no wait of its own. */
 double jpt_fps_target(int limit, int vsync, double refresh_hz);
 
+/* Whether a Present may tear: only without VSync, and only on a swap chain made tearing-capable. A windowed flip-model
+ * chain that is not lets the compositor hold every Present to the monitor's refresh, VSync off or not. */
+int jpt_present_may_tear(int sync_interval, int chain_allows_tearing);
+
+/* Whether a Present's result means the frame went out: S_OK, or DXGI_STATUS_OCCLUDED (a covered window is a success that
+ * shows nothing, and its frame is still counted and paced). */
+int jpt_present_completed(long hr);
+
 /* Frames the guest may have submitted and not yet executed by the render thread: the Frame queue setting, 1 with Low
  * latency mode, 0 when rendering is not threaded. */
 unsigned jpt_frame_queue_depth(int threaded, unsigned frame_queue, int low_latency);

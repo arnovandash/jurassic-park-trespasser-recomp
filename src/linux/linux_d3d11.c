@@ -24,6 +24,7 @@ static struct {
     jpt_perf_policy_t perf;
     char cache_dir[512];
     HWND window;
+    int offscreen;
     uint32_t win_w, win_h;
 } D;
 
@@ -53,6 +54,29 @@ void lx_d3d11_window_failed(void) {
     lx_overlay_set_gpu_panel(0);
 }
 
+static void renderer_config(uint32_t width, uint32_t height, jpt_win_renderer_cfg_t* rc) {
+    const jpt_size_t box = lx_display_box(&D.cfg, (int)width, (int)height);
+    memset(rc, 0, sizeof *rc);
+    rc->requested = JPT_RENDERER_D3D11;
+    rc->gpu_request = D.cfg.graphics_card;
+    rc->box_w = box.width > 0 ? (unsigned)box.width : 0u;
+    rc->box_h = box.height > 0 ? (unsigned)box.height : 0u;
+    filter_of(&D.cfg, &rc->filter, &rc->anisotropy);
+    rc->msaa = D.cfg.msaa;
+    rc->vsync = D.cfg.vsync;
+    rc->stretch = D.cfg.stretch;
+    rc->aspect = D.cfg.aspect;
+    rc->ao_level = D.cfg.ambient_occlusion;
+    rc->water_refraction = lx_d3d_water_enabled();
+    rc->enhanced_sky = D.cfg.enhanced_sky;
+    rc->threaded = D.perf.threaded;
+    rc->threaded_needs_driver_lists = D.perf.threaded_needs_driver_lists;
+    rc->frame_queue = jpt_frame_queue_depth(D.perf.threaded, D.perf.frame_queue, D.perf.low_latency);
+    rc->low_latency = D.perf.low_latency;
+    rc->shader_cache = D.perf.shader_cache;
+    rc->cache_dir = D.cache_dir[0] ? D.cache_dir : NULL;
+}
+
 int lx_d3d11_attach(struct SDL_Window* window, uint32_t width, uint32_t height, char* why, size_t why_cap) {
     jpt_win_renderer_cfg_t rc;
     const jpt_size_t box = lx_display_box(&D.cfg, (int)width, (int)height);
@@ -63,25 +87,8 @@ int lx_d3d11_attach(struct SDL_Window* window, uint32_t width, uint32_t height, 
         return 0;
     }
     d3d11_seam_stop();
-    memset(&rc, 0, sizeof rc);
-    rc.requested = JPT_RENDERER_D3D11;
-    rc.gpu_request = D.cfg.graphics_card;
-    rc.box_w = box.width > 0 ? (unsigned)box.width : 0u;
-    rc.box_h = box.height > 0 ? (unsigned)box.height : 0u;
-    filter_of(&D.cfg, &rc.filter, &rc.anisotropy);
-    rc.msaa = D.cfg.msaa;
-    rc.vsync = D.cfg.vsync;
-    rc.stretch = D.cfg.stretch;
-    rc.aspect = D.cfg.aspect;
-    rc.ao_level = D.cfg.ambient_occlusion;
-    rc.water_refraction = lx_d3d_water_enabled();
-    rc.enhanced_sky = D.cfg.enhanced_sky;
-    rc.threaded = D.perf.threaded;
-    rc.threaded_needs_driver_lists = D.perf.threaded_needs_driver_lists;
-    rc.frame_queue = jpt_frame_queue_depth(D.perf.threaded, D.perf.frame_queue, D.perf.low_latency);
-    rc.low_latency = D.perf.low_latency;
-    rc.shader_cache = D.perf.shader_cache;
-    rc.cache_dir = D.cache_dir[0] ? D.cache_dir : NULL;
+    D.offscreen = 0;
+    renderer_config(width, height, &rc);
     if (!d3d11_seam_start(&rc)) {
         snprintf(why, why_cap, "no Direct3D 11 device could be created");
         return 0;
@@ -205,12 +212,13 @@ void lx_d3d11_shutdown(void) {
     lx_overlay_set_gpu_panel(0);
     d3d11_seam_stop();
     D.window = NULL;
+    D.offscreen = 0;
 }
 
 /* ---- the operations linux_d3d_target.c draws with ---- */
 
-static int gpu_available(void) { return D.chosen && lx_window_backend() != lx_virtual_backend(); }
-static int gpu_begin(uint32_t legacy_w, uint32_t legacy_h) { return D.window && d3d11_seam_begin(legacy_w, legacy_h); }
+static int gpu_available(void) { return D.offscreen || (D.chosen && lx_window_backend() != lx_virtual_backend()); }
+static int gpu_begin(uint32_t legacy_w, uint32_t legacy_h) { return (D.window || D.offscreen) && d3d11_seam_begin(legacy_w, legacy_h); }
 
 static void gpu_water_params(float strength, float rhw_metre, const float bounds[4], const float* waves, uint32_t w, uint32_t h) {
     /* The renderer takes the strength and the metre from ce_effects.h and the bounds from its own scissor, as on x86. */
@@ -229,6 +237,12 @@ static int gpu_draw(const jpt_render_state_t* st, int prim, const jpt_render_ver
                     const uint16_t* indices, uint32_t index_count) {
     fm_count(FM_DRAW_CALLS, 1);
     return d3d11_seam_draw(st, prim, vertices, count, indices, index_count);
+}
+
+static int gpu_draw_guest(const jpt_render_state_t* st, int prim, uint32_t fvf, const void* vertices, uint32_t count,
+                          const uint16_t* indices, uint32_t index_count) {
+    fm_count(FM_DRAW_CALLS, 1);
+    return d3d11_seam_draw_guest(st, prim, fvf, vertices, count, indices, index_count);
 }
 
 static const lx_gpu_ops_t k_gpu_ops = {
@@ -254,6 +268,27 @@ static const lx_gpu_ops_t k_gpu_ops = {
     d3d11_seam_generation,
     d3d11_seam_texture_polygon_prepare,
     d3d11_seam_texture_polygon,
+    d3d11_present_memory,
+    gpu_draw_guest,
+    NULL,
+    d3d11_seam_shade_ready,
+    d3d11_seam_shade_materials,
+    d3d11_seam_shade_fog,
 };
 
 const lx_gpu_ops_t* lx_d3d11_gpu(void) { return &k_gpu_ops; }
+
+const lx_gpu_ops_t* lx_d3d11_offscreen_gpu(uint32_t width, uint32_t height, int render_thread) {
+    jpt_win_renderer_cfg_t rc;
+    lx_d3d11_shutdown();
+    jpt_config_defaults(&D.cfg);
+    memset(&D.perf, 0, sizeof D.perf);
+    D.perf.threaded = render_thread;
+    D.cache_dir[0] = 0;
+    D.win_w = width;
+    D.win_h = height;
+    renderer_config(width, height, &rc);
+    if (!d3d11_seam_start(&rc)) return NULL;
+    D.chosen = D.offscreen = 1;
+    return &k_gpu_ops;
+}

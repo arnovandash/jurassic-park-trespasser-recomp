@@ -15,12 +15,14 @@
 #include "ddraw/d3d11_render_thread.h"
 #include "ddraw/d3d11_seam.h"
 #include "ddraw/d3d_legacy.h"
+#include "ddraw/d3d_translate.h"
 #include "ddraw/ddraw_compat.h"
 #include "ddraw/renderer_backend.h"
 #include "ce_effects.h"
 #include "jpt_config.h"
 #include "render_host.h"
 #include "texture_gpu_policy.h"
+#include "vertex_shade_cases.h"
 
 extern int g_stub_frames_allowed;
 
@@ -479,6 +481,135 @@ static void test_fog_and_sky(uint64_t white) {
     CHECK(present_full(LEGACY_W, LEGACY_H, NULL, 0, 0), "the frame was not presented");
 }
 
+/* Repeated states are skipped on the device; a state set again after another must take effect again. */
+static void test_state_changes(void) {
+    jpt_render_state_t flat = flat_state(), added = flat_state();
+    const float half = (float)LEGACY_W / 2.0f;
+    CHECK(open_frame(LEGACY_W, LEGACY_H, 0xFF000000u), "no frame opened");
+    added.alpha_blend = 1;
+    added.dst_blend = BLEND_ONE;
+    draw_quad(&flat, 0.0f, 0.0f, half, (float)LEGACY_H, 0xFF0000FFu);
+    draw_quad(&added, 0.0f, 0.0f, half, (float)LEGACY_H, 0xFF00FF00u);
+    draw_quad(&added, 0.0f, 0.0f, half, (float)LEGACY_H, 0xFFFF0000u);
+    draw_quad(&flat, half, 0.0f, (float)LEGACY_W, (float)LEGACY_H, 0xFFFF0000u);
+    draw_quad(&flat, half, (float)LEGACY_H / 2.0f, (float)LEGACY_W, (float)LEGACY_H, 0xFF00FF00u);
+    CHECK(read_all(LEGACY_W, LEGACY_H), "the scene could not be read");
+    CHECK(near565(at(40, 120, LEGACY_W), 255, 255, 255), "two additive draws over blue %04X, expected white", at(40, 120, LEGACY_W));
+    CHECK(near565(at(280, 40, LEGACY_W), 255, 0, 0), "opaque after additive %04X, expected red", at(280, 40, LEGACY_W));
+    CHECK(near565(at(280, 200, LEGACY_W), 0, 255, 0), "a second opaque draw %04X, expected green", at(280, 200, LEGACY_W));
+    CHECK(present_full(LEGACY_W, LEGACY_H, NULL, 0, 0), "the frame was not presented");
+}
+
+/* The game's draw: one textured four-vertex fan of guest D3DTLVERTEX per call, the same states run after run. */
+static void test_draw_cost(uint64_t texture) {
+    enum { DRAWS = 20000, FAN = 6, TLVERTEX = 0x1C4 };
+    jpt_render_state_t st = flat_state();
+    jpt_render_vertex_t v[6];
+    LARGE_INTEGER f, t0, t1;
+    int ok = 1;
+    CHECK(open_frame(LEGACY_W, LEGACY_H, 0xFF000000u), "no frame opened");
+    quad(v, 10.0f, 10.0f, 20.0f, 20.0f, 0xFFFFFFFFu);
+    v[3] = v[5];
+    st.has_texture = 1;
+    st.texture_id = texture;
+    QueryPerformanceFrequency(&f);
+    QueryPerformanceCounter(&t0);
+    for (int i = 0; i < DRAWS; i++) ok &= d3d11_seam_draw_guest(&st, FAN, TLVERTEX, v, 4, NULL, 0);
+    QueryPerformanceCounter(&t1);
+    CHECK(ok, "a draw of the run failed");
+    printf("d3d11_seam_tests: guest-vertex fan draw %.0f ns per call (%d draws, WARP)\n",
+           (double)(t1.QuadPart - t0.QuadPart) * 1e9 / (double)f.QuadPart / DRAWS, DRAWS);
+    CHECK(present_full(LEGACY_W, LEGACY_H, NULL, 0, 0), "the frame was not presented");
+}
+
+/* The cost of a draw after other code has used the caches: every draw preceded by a pass over `bytes` of other memory, against the
+ * same draws replayed in runs of eight after one pass (what recording draws and replaying them together does), and eight
+ * draws as one indexed call. The cost of the passes themselves is measured alone and taken off. */
+static double thrash(volatile unsigned char* buf, size_t bytes) {
+    unsigned sum = 0;
+    for (size_t i = 0; i < bytes; i += 64) {
+        buf[i]++;
+        sum += buf[i];
+    }
+    return (double)sum;
+}
+
+static double now_ns(void) {
+    LARGE_INTEGER f, c;
+    QueryPerformanceFrequency(&f);
+    QueryPerformanceCounter(&c);
+    return (double)c.QuadPart * 1e9 / (double)f.QuadPart;
+}
+
+static void test_cold_draw_cost(uint64_t texture) {
+    enum { DRAWS = 4000, FAN = 6, LIST = 4, TLVERTEX = 0x1C4, RUN = 8 };
+    static const size_t sizes[] = { 0, 64u << 10, 512u << 10, 4u << 20 };
+    static jpt_render_vertex_t v[4];
+    static jpt_render_vertex_t merged[4 * RUN];
+    static uint16_t indices[6 * RUN];
+    volatile unsigned char* buf = (volatile unsigned char*)calloc(1, 4u << 20);
+    jpt_render_state_t st = flat_state();
+    jpt_render_vertex_t quad_v[6];
+    double stamp = 1e18, a, b;
+    int ok = 1;
+    CHECK(buf != NULL, "no memory for the cache test");
+    if (!buf) return;
+    quad(quad_v, 10.0f, 10.0f, 20.0f, 20.0f, 0xFFFFFFFFu);
+    quad_v[3] = quad_v[5];
+    memcpy(v, quad_v, sizeof v);
+    for (int k = 0; k < RUN; k++) {
+        memcpy(merged + 4 * k, v, sizeof v);
+        indices[6 * k + 0] = (uint16_t)(4 * k), indices[6 * k + 1] = (uint16_t)(4 * k + 1), indices[6 * k + 2] = (uint16_t)(4 * k + 2);
+        indices[6 * k + 3] = (uint16_t)(4 * k), indices[6 * k + 4] = (uint16_t)(4 * k + 2), indices[6 * k + 5] = (uint16_t)(4 * k + 3);
+    }
+    st.has_texture = 1;
+    st.texture_id = texture;
+    for (int i = 0; i < 1000; i++) {
+        a = now_ns();
+        b = now_ns();
+        if (b - a < stamp) stamp = b - a;
+    }
+    CHECK(open_frame(LEGACY_W, LEGACY_H, 0xFF000000u), "no frame opened");
+    for (size_t s = 0; s < sizeof sizes / sizeof sizes[0]; s++) {
+        double each = 1e18, runs = 1e18, one = 1e18;
+        for (int rep = 0; rep < 3; rep++) {
+            double sum = 0;
+            for (int i = 0; i < DRAWS; i++) {
+                thrash(buf, sizes[s]);
+                a = now_ns();
+                ok &= d3d11_seam_draw_guest(&st, FAN, TLVERTEX, v, 4, NULL, 0);
+                b = now_ns();
+                sum += b - a - stamp;
+            }
+            if (sum < each) each = sum;
+            sum = 0;
+            for (int i = 0; i < DRAWS / RUN; i++) {
+                thrash(buf, sizes[s]);
+                a = now_ns();
+                for (int k = 0; k < RUN; k++) ok &= d3d11_seam_draw_guest(&st, FAN, TLVERTEX, v, 4, NULL, 0);
+                b = now_ns();
+                sum += b - a - stamp;
+            }
+            if (sum < runs) runs = sum;
+            sum = 0;
+            for (int i = 0; i < DRAWS / RUN; i++) {
+                thrash(buf, sizes[s]);
+                a = now_ns();
+                ok &= d3d11_seam_draw_guest(&st, LIST, TLVERTEX, merged, 4 * RUN, indices, 6 * RUN);
+                b = now_ns();
+                sum += b - a - stamp;
+            }
+            if (sum < one) one = sum;
+        }
+        printf("d3d11_seam_tests: after %4zu KB of other memory, per draw: one call each %.0f ns, runs of %d calls %.0f ns, one indexed call per run "
+               "%.0f ns (WARP, %.0f ns per timestamp taken off)\n",
+               sizes[s] >> 10, each / DRAWS, RUN, runs / DRAWS, one / DRAWS, stamp);
+    }
+    CHECK(ok, "a draw of the cache test failed");
+    CHECK(present_full(LEGACY_W, LEGACY_H, NULL, 0, 0), "the frame was not presented");
+    free((void*)buf);
+}
+
 /* Vertical stripes behind a half transparent water surface; a constant wave slope shifts them. */
 static void water_frame(uint64_t stripes_texture, uint64_t grey, const float* waves) {
     jpt_render_state_t st = flat_state();
@@ -882,15 +1013,120 @@ static void test_texture_filtering(void) {
     CHECK(original > 5000, "the game's own linear filter mixed only %u pixels", original);
 }
 
+/* All the index work a persistent index buffer could remove from polygons joined eight to a call (the list the draw
+ * recorder writes, its bounds check, the renderer's 32-bit list and its copy to the buffer) against the draw itself. */
+static void test_index_cost(uint64_t texture) {
+    enum { POLYGONS = 4096, FAN = 6, TLVERTEX = 0x1C4, RUN = 8, REPS = 7 };
+    static const unsigned sizes[RUN] = { 4, 3, 4, 5, 4, 3, 6, 4 };
+    static jpt_render_vertex_t v[6];
+    static uint16_t list[RUN * 12];
+    static uint32_t wide[RUN * 12], copy[RUN * 12];
+    jpt_render_state_t st = flat_state();
+    double calls = 1e18, draw = 1e18, index = 1e18;
+    unsigned long long bytes = 0;
+    volatile uint32_t sink = 0;
+    int ok = 1;
+    for (int i = 0; i < 6; i++) {
+        v[i].sx = 10.0f + (i == 1 || i == 2 ? 8.0f : 0.0f), v[i].sy = 10.0f + (float)(i >= 2 ? i : 0);
+        v[i].sz = 0.5f, v[i].rhw = 1.0f, v[i].diffuse = 0xFFFFFFFFu, v[i].specular = 0xFF000000u;
+    }
+    st.has_texture = 1;
+    st.texture_id = texture;
+    for (int rep = 0; rep < REPS; rep++) {
+        double t0;
+        CHECK(open_frame(LEGACY_W, LEGACY_H, 0xFF000000u), "no frame opened");
+        t0 = now_ns();
+        for (int i = 0; i < POLYGONS; i++) ok &= d3d11_seam_draw_guest(&st, FAN, TLVERTEX, v, sizes[i % RUN], NULL, 0);
+        if (now_ns() - t0 < calls) calls = now_ns() - t0;
+        CHECK(present_full(LEGACY_W, LEGACY_H, NULL, 0, 0), "the frame was not presented");
+        t0 = now_ns() - t0;
+        if (t0 < draw) draw = t0;
+        t0 = now_ns();
+        bytes = 0;
+        for (int i = 0; i < POLYGONS; i += RUN) {
+            unsigned n = 0, base = 0, made;
+            for (int k = 0; k < RUN; base += sizes[k], k++)
+                for (unsigned t = 1; t + 1 < sizes[k]; t++) {
+                    list[n++] = (uint16_t)(base + t);
+                    list[n++] = (uint16_t)(base + t + 1);
+                    list[n++] = (uint16_t)base;
+                }
+            for (unsigned k = 0; k < n; k++) ok &= list[k] < base;
+            made = d3dt_indexed_triangles(4, list, n, (uint32_t)i, wide);
+            memcpy(copy, wide, made * sizeof *wide);
+            sink += copy[made - 1];
+            bytes += made * sizeof *wide;
+        }
+        t0 = now_ns() - t0;
+        if (t0 < index) index = t0;
+    }
+    CHECK(ok, "a draw of the run failed");
+    printf("d3d11_seam_tests: %d polygons of 3 to 6 vertices, best of %d: draw calls %.0f ns each (%.0f ns with the present), all "
+           "their index work %.1f ns each (%.1f%% of the calls), %llu index bytes (WARP)\n", POLYGONS, REPS, calls / POLYGONS,
+           draw / POLYGONS, index / POLYGONS, 100.0 * index / calls, bytes);
+}
+
+/* Colours computed by vs_tl_shaded against the same colours computed on the processor, pixel by pixel. */
+static void test_shaded_vertices(void) {
+    enum { W = 128, H = 128, LIST = 4, TLVERTEX = 0x1C4 };
+    static jpt_render_vertex_t shaded[W * H * 3], exact[W * H * 3];
+    static uint32_t want[W * H];
+    uint32_t count, moved;
+    const uint32_t (*materials)[4];
+    CHECK(d3d11_seam_shade_ready(), "the shaded vertex shader was not created");
+    moved = shade_cases(shaded, exact, W, H);
+    CHECK(moved != UINT32_MAX, "a fog alpha could not be encoded within one step");
+    printf("d3d11_seam_tests: %u of %d fog alphas move by one step with the quantised table position\n", moved, W * H);
+    materials = vertex_shade_table(&count);
+    d3d11_seam_shade_fog(&vertex_shade_fog.tables[0][0], &vertex_shade_fog.params[0].base, vertex_shade_fog.count);
+    d3d11_seam_shade_materials(materials, count);
+    for (int pass = 0; pass < 3; pass++) {
+        jpt_render_state_t st = flat_state();
+        unsigned long different = 0, lit = 0;
+        int largest = 0;
+        st.specular_enable = pass > 0;
+        st.fog_enable = pass == 2;
+        st.fog_color = 0xFFFFFFFFu;
+        for (int variant = 0; variant < 2; variant++) {
+            CHECK(open_frame(LEGACY_W, LEGACY_H, 0xFF000000u), "no frame opened");
+            st.shaded = (uint32_t)variant;
+            CHECK(d3d11_seam_draw_guest(&st, LIST, TLVERTEX, variant ? shaded : exact, W * H * 3, NULL, 0), "a draw failed");
+            CHECK(present_full(LEGACY_W, LEGACY_H, NULL, 0, 0), "the frame was not presented");
+            for (unsigned y = 0; y < H; y++)
+                for (unsigned x = 0; x < W; x++) {
+                    const uint32_t got = shown(x, y);
+                    if (!variant) {
+                        want[y * W + x] = got;
+                        lit += got != 0;
+                        continue;
+                    }
+                    different += got != want[y * W + x];
+                    for (int shift = 0; shift < 24; shift += 8) {
+                        const int d = abs(channel(got, shift) - channel(want[y * W + x], shift));
+                        largest = d > largest ? d : largest;
+                    }
+                }
+        }
+        printf("d3d11_seam_tests: shaded vertices, pass %d: %lu of %d pixels differ, largest channel difference %d (WARP)\n",
+               pass, different, W * H, largest);
+        CHECK(lit > W * H / 2u, "only %lu pixels of the reference are lit", lit);
+        CHECK(largest <= (st.fog_enable ? 1 : 0), "pass %d: %lu pixels differ from the processor's colours, by up to %d", pass,
+              different, largest);
+    }
+}
+
 static void test_render_thread(void) {
     uint64_t green = 0;
     CHECK(start(640, 480, 1, D3DR_FILTER_POINT, JPT_AO_OFF, 1), "the seam did not start with a render thread");
     test_texture_validation(&green);
     test_frame(green);
+    test_draw_cost(green);
+    test_index_cost(green);
     test_presentation();
     test_scene_layers();
     test_video();
     test_texture_polygon();
+    test_shaded_vertices();
     d3d11_seam_stop();
 }
 
@@ -906,10 +1142,14 @@ int main(void) {
     first = d3d11_seam_generation();
     test_texture_validation(&green);
     test_frame(green);
+    test_draw_cost(green);
+    test_index_cost(green);
+    test_cold_draw_cost(green);
     test_presentation();
     test_scene_layers();
     test_video();
     test_texture_polygon();
+    test_shaded_vertices();
     d3d11_seam_texture_destroy(green);
     CHECK(!d3d11_seam_texture_alive(green), "a destroyed texture is alive");
     d3d11_seam_stop();
@@ -921,6 +1161,7 @@ int main(void) {
     CHECK(!d3d11_seam_texture_alive(green), "a handle of the previous run is alive");
     white = solid_texture(4, 4, 0xFFFFFFFFu, 1, 0);
     test_fog_and_sky(white);
+    test_state_changes();
     test_water();
     test_ambient_occlusion();
     test_resource_lifetime();

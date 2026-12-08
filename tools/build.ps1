@@ -22,7 +22,8 @@
 .PARAMETER Run
   After a successful build, starts trespasser_recomp.exe --run and stays attached until it exits. Not started when the
   build fails or when an instance is already running. Saves, settings, downloads and mods of development runs are
-  kept in build\user_data (--user_data_root), never in the repository root. The game appends to the run's log (--log-file); the
+  kept in build\user_data (--user_data_root), never in the repository root. The game appends to the run's log (--log-file) and
+  always carries --perf-log in this development flow (the performance telemetry; no launcher or packaged run has it); the
   terminal stays concise, and an abnormal exit prints the log's path and its last lines.
 .PARAMETER VerboseRuntime
   With -Run, shows the runtime output in the terminal as well (it is always in the log).
@@ -38,7 +39,8 @@
   configurations; clang-cl: the Release toolchain, refused with another -Config.
 .PARAMETER GenOpt
   Advanced. Compiler optimisation for the lifted C (it never regenerates it; changing it recompiles all of it).
-  Default: what the build folder already uses, else /Od for RelWithDebInfo and /O2 for Release.
+  Default: what the build folder already uses, else /clang:-O2 for x64, and for x86 /Od for RelWithDebInfo and /O2 for
+  Release.
 .PARAMETER Trace
   Builds with RECOMP_TRACE (--calltrace, --firsthit, ...). Default: what the build folder already uses.
 .PARAMETER BuildDir
@@ -292,8 +294,11 @@ Sync-LauncherDependencies
 $cache = Join-Path $buildDir 'CMakeCache.txt'
 $cached = Test-Path -LiteralPath $cache
 $genOptVariable = if ($x64) { 'JPT_LINUX_GEN_OPT' } else { 'TRESPASSER_GEN_OPT' }
-$defaultGenOpt = if ($x64) { if ($Config -eq 'Release') { '/clang:-O2' } else { '/clang:-O1' } } elseif ($Config -eq 'Release') { '/O2' } else { '/Od' }
-$genOptWanted = if ($GenOpt) { $GenOpt } elseif ($cached -and (Get-CmakeCacheValue $cache $genOptVariable)) { Get-CmakeCacheValue $cache $genOptVariable } else { $defaultGenOpt }
+$defaultGenOpt = if ($x64) { '/clang:-O2' } elseif ($Config -eq 'Release') { '/O2' } else { '/Od' }
+$cachedGenOpt = if ($cached) { Get-CmakeCacheValue $cache $genOptVariable } else { $null }
+# A folder still on the former x64 default follows the new one (cmake/JptLinux.cmake, JPT_LINUX_GEN_OPT_POLICY).
+if ($x64 -and $cachedGenOpt -eq '/clang:-O1' -and (Get-CmakeCacheValue $cache 'JPT_LINUX_GEN_OPT_POLICY') -ne '2') { $cachedGenOpt = $null }
+$genOptWanted = if ($GenOpt) { $GenOpt } elseif ($cachedGenOpt) { $cachedGenOpt } else { $defaultGenOpt }
 $traceOn = if ($PSBoundParameters.ContainsKey('Trace')) { $Trace.IsPresent } else { $cached -and ((Get-CmakeCacheValue $cache 'TRESPASSER_TRACE') -eq 'ON') }
 $traceWanted = if ($traceOn) { 'ON' } else { 'OFF' }
 
@@ -306,7 +311,7 @@ if ($problem) {
     $configureArgs = @('-S', $root, '-B', $buildDir, '-G', 'Ninja', "-DCMAKE_BUILD_TYPE=$Config")
     if ($x64) {
         $configureArgs += @('-DCMAKE_C_COMPILER=clang-cl', '-DCMAKE_CXX_COMPILER=clang-cl', '-DCMAKE_LINKER=lld-link', "-DJPT_LINUX_GEN_OPT=$genOptWanted",
-            '-UJPT_FFMPEG_*', $(if ($ffmpegRoot) { "-DFFMPEG_ROOT=$ffmpegRoot" } else { '-UFFMPEG_ROOT' }))
+            '-DJPT_LINUX_GEN_OPT_POLICY=2', '-UJPT_FFMPEG_*', $(if ($ffmpegRoot) { "-DFFMPEG_ROOT=$ffmpegRoot" } else { '-UFFMPEG_ROOT' }))
     } else {
         if ($clangCl) {
             $configureArgs += @('-DCMAKE_C_COMPILER=clang-cl', '-DCMAKE_CXX_COMPILER=clang-cl',
@@ -368,7 +373,13 @@ if ($forwarded -notcontains '--user_data_root' -and -not ($forwarded | Where-Obj
 if ($forwarded -notcontains '--game' -and -not $env:TRESPASSER_GAME_DIR) {
     $forwarded = @('--game', (Join-Path $root 'game')) + $forwarded
 }
+# The development run always carries the performance telemetry; it is not part of any packaged launch.
+if ($forwarded -notcontains '--perf-log') { $forwarded = @('--perf-log') + $forwarded }
 $runArguments = @('--run', '--log-file', $script:RunLogPath) + $forwarded
+# Paths checked headless that still need sessions in the game before they become the default: on in this development run
+# only, in this process's environment. A variable already set (0 turns a path off) is left as it is.
+$developmentPaths = [ordered]@{ JPT_GPU_SHADE = '1'; JPT_REPLAY_THREAD = '1' }
+$developmentSet = @($developmentPaths.Keys | Where-Object { -not [Environment]::GetEnvironmentVariable($_) })
 $quiet = -not $VerboseRuntime
 $code = $null
 $startError = $null
@@ -378,6 +389,10 @@ if ($quiet) { Write-Host 'Run output goes to the log only; -VerboseRuntime shows
 $quotedArguments = @($runArguments | ForEach-Object {
     if ($_ -eq '' -or $_ -match '[\s"]') { '"' + ($_ -replace '(\\*)"', '$1$1\"' -replace '(\\+)$', '$1$1') + '"' } else { $_ }
 })
+foreach ($name in $developmentSet) { [Environment]::SetEnvironmentVariable($name, $developmentPaths[$name]) }
+$pathStates = ($developmentPaths.Keys | ForEach-Object { "$_=$([Environment]::GetEnvironmentVariable($_))" }) -join ', '
+Add-RunLog "development paths for this run: $pathStates"
+Write-Host "Development paths for this run: $pathStates"
 Add-RunLog "> $hostExe $($quotedArguments -join ' ')"
 Add-RunLog '--- trespasser_recomp.exe appends to this file from here until it exits ---'
 Suspend-RunLog
@@ -398,6 +413,7 @@ try {
 }
 catch { $startError = $_ }
 finally {
+    foreach ($name in $developmentSet) { [Environment]::SetEnvironmentVariable($name, $null) }
     Pop-Location
     Resume-RunLog
 }

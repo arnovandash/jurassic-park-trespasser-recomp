@@ -1,7 +1,6 @@
-# Processes and scheduling for tools\test.ps1: the job policy (one test process and one compiler unless asked otherwise), every
-# process start behind the memory guard (tools\_memory_guard.ps1), the queue of background suites and the cleanup of the gate's
-# own child processes. Dot-sourced after tools\_common.ps1 and tools\_memory_guard.ps1. Works in Windows PowerShell 5.1 and
-# PowerShell 7.
+# Processes and scheduling for tools\test.ps1: the job policy (one test process and one compiler unless asked otherwise), the
+# process starts with their time limits, the queue of background suites and the cleanup of the gate's own child processes.
+# Dot-sourced after tools\_common.ps1. Works in Windows PowerShell 5.1 and PowerShell 7.
 
 $script:GateProcesses = New-Object System.Collections.Generic.List[object]
 
@@ -14,7 +13,7 @@ function ConvertTo-JobCount($Value) {
 }
 
 # One test process and one compiler by default on every machine. Precedence: -Sanitize and -Sequential, then -TestJobs and
-# -BuildJobs, then JPT_TEST_JOBS and JPT_BUILD_JOBS. No job count lifts a memory limit.
+# -BuildJobs, then JPT_TEST_JOBS and JPT_BUILD_JOBS.
 function Get-ResourcePolicy {
     param([int]$TestJobs = 0, [int]$BuildJobs = 0, [string]$EnvTestJobs = '', [string]$EnvBuildJobs = '', [bool]$Sequential = $false, [bool]$Sanitize = $false)
     $test = 1; $testFrom = 'default'
@@ -49,12 +48,9 @@ function ConvertTo-CmdArg([string]$Text) {
     return $Text
 }
 
-# Waits for the memory guard, then starts the program with its output going to a file, never to memory. Class and EstimateGB
-# say what the stage is expected to need; NoWait: only for the helpers that stop other processes.
-function Start-Proc([string]$File, [string[]]$Arguments = @(), [string]$WorkDir = $root, [int]$TimeoutSec = 900, [string]$Label = '',
-                    [string]$Class = 'normal', [switch]$NoWait, [double]$EstimateGB = 0) {
+# Starts the program with its output going to a file, never to memory.
+function Start-Proc([string]$File, [string[]]$Arguments = @(), [string]$WorkDir = $root, [int]$TimeoutSec = 900, [string]$Label = '') {
     if (-not $Label) { $Label = [IO.Path]::GetFileName($File) }
-    if (-not $NoWait) { [void](Wait-MemoryRoom $Label $Class $EstimateGB) }
     New-Item -ItemType Directory -Force -Path $script:GateTempDir | Out-Null
     $out = Join-Path $script:GateTempDir ('out-{0}.txt' -f [guid]::NewGuid().ToString('N'))
     $command = (@($File) + $Arguments | ForEach-Object { ConvertTo-CmdArg $_ }) -join ' '
@@ -68,7 +64,7 @@ function Start-Proc([string]$File, [string[]]$Arguments = @(), [string]$WorkDir 
     $info.EnvironmentVariables['PATH'] = Get-CleanPathValue $env:PATH
     $process = [System.Diagnostics.Process]::Start($info)
     $handle = [pscustomobject]@{ Process = $process; Out = $out; Command = $command; WorkDir = $WorkDir; Timeout = $TimeoutSec
-                                 Clock = [System.Diagnostics.Stopwatch]::StartNew(); Label = $Label; Abort = $null; PeakBytes = 0L }
+                                 Clock = [System.Diagnostics.Stopwatch]::StartNew(); Label = $Label }
     $script:GateProcesses.Add($handle)
     return $handle
 }
@@ -103,11 +99,6 @@ function Test-HandleDone($Handle) {
     return ($clock -and $Handle.Clock.Elapsed.TotalSeconds -gt $Handle.Timeout)
 }
 
-function Get-HandleAbort($Handle) {
-    if ($Handle.PSObject.Properties['Abort'] -and $Handle.Abort) { return @($Handle.Abort) }
-    return @()
-}
-
 $script:WaitTick = $null
 
 # The run time of a finished process: its own start and exit times, unless the system reports no exit time (the FILETIME epoch,
@@ -124,7 +115,6 @@ function Get-ProcSeconds($Handle) {
 function Wait-Proc($Handle) {
     while (-not (Test-HandleDone $Handle)) {
         [void]$Handle.Process.WaitForExit(250)
-        Invoke-MemoryWatch
         if ($script:WaitTick) { & $script:WaitTick }
     }
     $timedOut = -not $Handle.Process.HasExited
@@ -139,14 +129,11 @@ function Wait-Proc($Handle) {
     $lines = @(Read-ProcOutput $Handle.Out)
     Remove-Item -LiteralPath $Handle.Out -Force -ErrorAction SilentlyContinue
     if ($timedOut) { $lines += "TIMEOUT: stopped after $($Handle.Timeout) s"; $code = 124 }
-    $abort = @(Get-HandleAbort $Handle)
-    if ($abort.Count) { $lines += $abort; $code = 137 }
-    $peak = if ($Handle.PSObject.Properties['PeakBytes']) { [long]$Handle.PeakBytes } else { 0L }
-    return [pscustomobject]@{ Code = $code; Lines = $lines; Command = $Handle.Command; WorkDir = $Handle.WorkDir; Seconds = $seconds; PeakBytes = $peak }
+    return [pscustomobject]@{ Code = $code; Lines = $lines; Command = $Handle.Command; WorkDir = $Handle.WorkDir; Seconds = $seconds }
 }
 
-function Invoke-Process([string]$File, [string[]]$Arguments = @(), [string]$WorkDir = $root, [int]$TimeoutSec = 900, [string]$Label = '', [string]$Class = 'normal') {
-    return Wait-Proc (Start-Proc $File $Arguments $WorkDir $TimeoutSec $Label $Class)
+function Invoke-Process([string]$File, [string[]]$Arguments = @(), [string]$WorkDir = $root, [int]$TimeoutSec = 900, [string]$Label = '') {
+    return Wait-Proc (Start-Proc $File $Arguments $WorkDir $TimeoutSec $Label)
 }
 
 # Only the process trees this gate started: taskkill /T follows the parent links below each of our own PIDs. A PID is never
@@ -173,7 +160,7 @@ function Stop-GateProcesses {
 # A WSL stage also ends its own process tree inside the distribution: killing wsl.exe alone may leave it running.
 function Stop-LinuxSide($Handle) {
     if (-not $Handle.PSObject.Properties['LinuxStopArguments']) { return }
-    try { [void](Wait-Proc (Start-Proc 'wsl.exe' $Handle.LinuxStopArguments $root 60 'stop the Linux gate' -NoWait)) } catch { $null = $_ }
+    try { [void](Wait-Proc (Start-Proc 'wsl.exe' $Handle.LinuxStopArguments $root 60 'stop the Linux gate')) } catch { $null = $_ }
 }
 
 # Removes the run's temporary folder only when it is <temp>\jpt-test-*.
@@ -189,12 +176,12 @@ function Remove-GateTempDir([string]$Path) {
 # ---- scheduler
 
 function Get-SuiteClass($Suite) {
-    $class = $Suite.Options['Memory']
-    if ($class -in 'light', 'normal', 'heavy', 'build', 'wsl', 'sanitize') { return $class }
+    $class = $Suite.Options['Weight']
+    if ($class -in 'light', 'normal', 'heavy') { return $class }
     return 'normal'
 }
 
-# '' when a suite of this class may start beside the running ones, else why not. The memory guard decides separately.
+# '' when a suite of this class may start beside the running ones, else why not.
 function Get-StartBlocker($Policy, [string[]]$Running, [string]$Class) {
     $count = @($Running).Count
     if ($count -eq 0) { return '' }
@@ -204,11 +191,11 @@ function Get-StartBlocker($Policy, [string[]]$Running, [string]$Class) {
     return ''
 }
 
-# Launch: param($Suite) -> a handle with Process, or a finished result. Memory: param($Class) -> '' or why a background suite
-# may not start now (it never waits). Pause: param($Ms). Notify: param($Kind, $Entry) for 'start' and 'finish' of background suites.
-function New-SuiteScheduler($Policy, [scriptblock]$Launch, [scriptblock]$Memory, [scriptblock]$Pause, [scriptblock]$Notify = { }) {
+# Launch: param($Suite) -> a handle with Process, or a finished result. Pause: param($Ms). Notify: param($Kind, $Entry) for
+# 'start' and 'finish' of background suites.
+function New-SuiteScheduler($Policy, [scriptblock]$Launch, [scriptblock]$Pause, [scriptblock]$Notify = { }) {
     [pscustomobject]@{
-        Policy = $Policy; Launch = $Launch; Memory = $Memory; Pause = $Pause; Notify = $Notify
+        Policy = $Policy; Launch = $Launch; Pause = $Pause; Notify = $Notify
         Queue = (New-Object System.Collections.Generic.List[object]); Running = (New-Object System.Collections.Generic.List[object])
         Finished = @{}; Started = (New-Object System.Collections.Generic.List[string])
         Peak = 0; HeavyOverlap = 0; HeavyWaits = 0
@@ -236,8 +223,8 @@ function Start-SchedulerEntry($S, $Suite, [bool]$Foreground) {
     return $entry
 }
 
-# Collects finished background suites, then starts queued ones while the policy and the memory guard allow. One of the test
-# jobs always stays for the suite in list order.
+# Collects finished background suites, then starts queued ones while the policy allows. One of the test jobs always stays for
+# the suite in list order.
 function Step-Scheduler($S, [switch]$ReapOnly) {
     foreach ($entry in $S.Running.ToArray()) {
         if ($entry.Foreground -or -not (Test-HandleDone $entry.Handle)) { continue }
@@ -250,14 +237,14 @@ function Step-Scheduler($S, [switch]$ReapOnly) {
         if (@($S.Running | Where-Object { -not $_.Foreground }).Count -ge $S.Policy.TestJobs - 1) { break }
         $next = $S.Queue[0]
         $class = Get-SuiteClass $next
-        if ((Get-StartBlocker $S.Policy (Get-RunningClasses $S) $class) -or (& $S.Memory $class)) { break }
+        if (Get-StartBlocker $S.Policy (Get-RunningClasses $S) $class) { break }
         $S.Queue.RemoveAt(0)
         [void](Start-SchedulerEntry $S $next $false)
     }
 }
 
 # Runs one suite of the list in order and returns its handle: the background run when it already started, else a foreground
-# run once no job slot or heavy suite stands in the way (the memory guard holds the start itself).
+# run once no job slot or heavy suite stands in the way.
 function Invoke-SchedulerSuite($S, $Suite) {
     $name = $Suite.Name
     for ($i = 0; $i -lt $S.Queue.Count; $i++) { if ($S.Queue[$i].Name -eq $name) { $S.Queue.RemoveAt($i); break } }

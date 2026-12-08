@@ -10,6 +10,8 @@
 #include "level_abort.h"
 #include "jpt_level_world.h"
 #include "stream_vfile.h"
+#include "file_readahead.h"
+#include "linux_memory.h"
 
 #include <errno.h>
 #include <fcntl.h>
@@ -22,6 +24,7 @@
 #include <time.h>
 #include <unistd.h>
 
+#include "frame_metrics.h"
 #include "guest_memory.h"
 #include "guest_ptr.h"
 #include "host_os.h"
@@ -857,6 +860,7 @@ static uint64_t k_CreateFileA(const uint32_t* a, void* u) {
     }
     if (fd < 0) return set_error(error_of_errno()), INVALID_HANDLE;
     if (flags & O_CREAT) jpt_vpath_invalidate(s_vpath, host);
+    if (disposition == OPEN_EXISTING) readahead_note(host);
     memset(&h, 0, sizeof h);
     h.kind = H_FILE;
     h.fd = fd;
@@ -891,6 +895,50 @@ int hle_file_fd(uint32_t handle) {
     return h ? h->fd : -1;
 }
 
+/* A disk transfer can block for tens of milliseconds, a cold 11 KB audio chunk included; as on Windows, the other guest
+ * threads run meanwhile. Below this size the transfer comes from the page cache and keeping the machine is cheaper. */
+#define FILE_IO_RELEASE_BYTES 0x400u
+
+#define SLOW_IO_MS 20u
+#define SLOW_IO_LOGS 24u
+
+static void note_slow_io(const char* name, size_t len, uint64_t began) {
+    static unsigned logged;
+    const double ms = (double)(jpt_counter() - began) * 1000.0 / (double)jpt_counter_frequency();
+    if (ms < SLOW_IO_MS || logged >= SLOW_IO_LOGS) return;
+    logged++;
+    lx_log("hle", "slow file transfer: %.1f ms for %llu bytes of %s", ms, (unsigned long long)len, name ? name : "?");
+}
+
+static ssize_t file_io_released(int fd, void* buf, size_t len, int writing, const char* name) {
+    lx_blocking_t b;
+    ssize_t n;
+    int saved;
+    uint64_t began;
+    if (len < FILE_IO_RELEASE_BYTES) return writing ? write(fd, buf, len) : read(fd, buf, len);
+    lx_blocking_begin(&b);
+    began = jpt_counter();
+    n = writing ? write(fd, buf, len) : read(fd, buf, len);
+    saved = errno;
+    note_slow_io(name, len, began);
+    lx_blocking_end(&b);
+    errno = saved;
+    return n;
+}
+
+static int vfile_read_released(stream_vfile_t* v, void* buf, uint32_t len, uint32_t* got, const char* name) {
+    lx_blocking_t b;
+    uint64_t began;
+    int ok;
+    if (len < FILE_IO_RELEASE_BYTES || stream_vfile_is_memory(v)) return stream_vfile_read(v, buf, len, got);
+    lx_blocking_begin(&b);
+    began = jpt_counter();
+    ok = stream_vfile_read(v, buf, len, got);
+    note_slow_io(name, len, began);
+    lx_blocking_end(&b);
+    return ok;
+}
+
 static uint64_t k_ReadFile(const uint32_t* a, void* u) {
     handle_t* h = file_of(a[0]);
     void* buf = a[2] ? gm_ptr_checked(a[1], a[2], 1) : NULL;
@@ -900,13 +948,17 @@ static uint64_t k_ReadFile(const uint32_t* a, void* u) {
     if (a[2] && !buf) return set_error(ERROR_INVALID_PARAMETER), 0;
     if (h->vfile) {
         uint32_t got = 0;
-        if (!stream_vfile_read(h->vfile, buf, a[2], &got)) return set_error(ERROR_READ_FAULT), 0;
+        if (!vfile_read_released(h->vfile, buf, a[2], &got, h->guest_name)) return set_error(ERROR_READ_FAULT), 0;
         if (a[3]) gp_write_u32(a[3], got);
+        fm_count(FM_FILE_READS, 1);
+        fm_count(FM_FILE_READ_BYTES, got);
         return 1;
     }
-    n = a[2] ? read(h->fd, buf, a[2]) : 0;
+    n = a[2] ? file_io_released(h->fd, buf, a[2], 0, h->guest_name) : 0;
     if (n < 0) return set_error(error_of_errno()), 0;
     if (a[3]) gp_write_u32(a[3], (uint32_t)n);
+    fm_count(FM_FILE_READS, 1);
+    fm_count(FM_FILE_READ_BYTES, (uint64_t)n);
     return 1;
 }
 
@@ -918,7 +970,7 @@ static uint64_t k_WriteFile(const uint32_t* a, void* u) {
     if (!h) return set_error(ERROR_INVALID_HANDLE), 0;
     if (a[2] && !buf) return set_error(ERROR_INVALID_PARAMETER), 0;
     if (h->vfile) return set_error(ERROR_ACCESS_DENIED), 0;
-    n = a[2] ? write(h->fd, buf, a[2]) : 0;
+    n = a[2] ? file_io_released(h->fd, (void*)buf, a[2], 1, h->guest_name) : 0;
     if (n < 0) return set_error(error_of_errno()), 0;
     if (a[3]) gp_write_u32(a[3], (uint32_t)n);
     return 1;
@@ -1336,6 +1388,8 @@ void hle_set_guest_arguments(const char* arguments) {
     snprintf(s_guest_arguments, sizeof s_guest_arguments, "%s", arguments ? arguments : "");
 }
 
+uint32_t hle_image_base(void) { return s_image_base; }
+
 void hle_init(jpt_vpath_t* vpath, uint32_t image_base, const char* exe_guest_path) {
     char command_line[sizeof s_guest_arguments + 32];
     s_vpath = vpath;
@@ -1349,6 +1403,8 @@ void hle_init(jpt_vpath_t* vpath, uint32_t image_base, const char* exe_guest_pat
     hle_ddraw_init();
     hle_smack_init();
     stream_catalog_init(stream_log);
+    readahead_set_log(stream_log);
+    readahead_set_pressure(lx_memory_low_now);
     snprintf(s_exe_path, sizeof s_exe_path, "%s", exe_guest_path ? exe_guest_path : "");
     s_nmodules = 0;
     for (size_t i = 0; i < sizeof k_known_modules / sizeof k_known_modules[0] && s_nmodules < MAX_MODULES; i++)
@@ -1356,6 +1412,7 @@ void hle_init(jpt_vpath_t* vpath, uint32_t image_base, const char* exe_guest_pat
 }
 
 void hle_shutdown(void) {
+    readahead_stop();
     hos_wrlock(&s_lock);
     for (int i = 0; i < MAX_HANDLES; i++) {
         close_handle_object(&s_handles[i]);

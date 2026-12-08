@@ -1,0 +1,31 @@
+recomp32: back-edge compiler barrier for plain guest memory (opt-in)
+
+- RECOMP_MEM_PLAIN_BARRIER, with RECOMP_MEM_PLAIN, makes RECOMP_BACKEDGE a compiler barrier, so guest loads in a loop are
+  issued again on every iteration; without it nothing changes.
+
+---
+
+diff --git a/runtime/recomp32/recomp_types.h b/runtime/recomp32/recomp_types.h
+--- a/runtime/recomp32/recomp_types.h
++++ b/runtime/recomp32/recomp_types.h
+@@ -1498,7 +1498,20 @@
+ #ifndef RECOMP_YIELD_EVERY
+ #define RECOMP_YIELD_EVERY 0x10000u
+ #endif
++/* RECOMP_MEM_PLAIN_BARRIER (with RECOMP_MEM_PLAIN): every back edge is also a compiler barrier, so a guest load in a loop
++ * is issued again on each iteration. It orders nothing between threads and makes no race defined: guest threads are
++ * ordered by the machine lock the yield hook takes, and a host thread's write needs its own synchronisation. */
++#if defined(RECOMP_MEM_PLAIN) && defined(RECOMP_MEM_PLAIN_BARRIER)
++#if defined(__clang__) || defined(__GNUC__)
++#define RECOMP_MEM_BARRIER() __asm__ __volatile__("" ::: "memory")
++#else
++#define RECOMP_MEM_BARRIER() _ReadWriteBarrier()
++#endif
++#else
++#define RECOMP_MEM_BARRIER() ((void)0)
++#endif
+ #define RECOMP_BACKEDGE() do { \
++    RECOMP_MEM_BARRIER(); \
+     if (++g_backedges >= RECOMP_YIELD_EVERY && recomp_yield_hook) { \
+         g_backedges = 0; \
+         RECOMP_REGS_OUT_ONLY(); recomp_yield_hook(); RECOMP_REGS_IN(); \

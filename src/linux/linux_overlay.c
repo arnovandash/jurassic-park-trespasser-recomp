@@ -47,6 +47,12 @@ void lx_overlay_set_gpu_panel(int on) {
 
 int lx_overlay_panel_due(void) { return O.panel_due; }
 
+int lx_overlay_build_panel_gpu(struct dmp_gpu_draw_s* out, int width, int height) {
+    if (!O.panel_due) return 0;
+    return lx_panel_build_gpu(out, width, height, O.panel_dpi, O.panel_scene_set ? O.panel_scene : NULL,
+                              O.panel_counter[0] ? O.panel_counter : NULL);
+}
+
 #ifdef _WIN32
 int lx_overlay_draw_panel_d3d11(void* device, void* context, void* target, int width, int height) {
     if (!O.panel_due) return 0;

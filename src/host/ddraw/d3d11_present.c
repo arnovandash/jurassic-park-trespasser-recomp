@@ -12,6 +12,7 @@
 #include "d3d11_render_thread.h"
 #include "frame_metrics.h"
 #include "frame_pacing.h"
+#include "jpt_frame_pacer.h"
 #include "render_host.h"
 #include "jpt_display.h"
 #include "jpt_gpu.h"
@@ -21,7 +22,7 @@
 #include "text_layer.h"
 
 #include <d3d11.h>
-#include <dxgi1_3.h>
+#include <dxgi1_5.h>
 #include <stdio.h>
 #include <stdlib.h>
 
@@ -48,6 +49,9 @@ typedef struct {
     UINT text_w, text_h;
     uint32_t* text_scratch;
     size_t text_scratch_cap;
+    unsigned text_version, text_table_serial, table_serial;
+    const uint32_t* text_table;
+    tl_rect_t text_region;
     UINT chain_flags;
     HANDLE latency_object;
     HRESULT queued_failure;
@@ -141,6 +145,27 @@ static void describe_device_adapter(void) {
     if (dxgi_device) IDXGIDevice_Release(dxgi_device);
 }
 
+int d3d11_present_memory(uint64_t* budget, uint64_t* usage) {
+    IDXGIDevice* dxgi_device = NULL;
+    IDXGIAdapter* adapter = NULL;
+    IDXGIAdapter3* adapter3 = NULL;
+    DXGI_QUERY_VIDEO_MEMORY_INFO info;
+    int ok = 0;
+    if (!s_p.device) return 0;
+    if (SUCCEEDED(ID3D11Device_QueryInterface(s_p.device, &IID_IDXGIDevice, (void**)&dxgi_device)) &&
+        SUCCEEDED(IDXGIDevice_GetAdapter(dxgi_device, &adapter)) &&
+        SUCCEEDED(IDXGIAdapter_QueryInterface(adapter, &IID_IDXGIAdapter3, (void**)&adapter3)) &&
+        SUCCEEDED(IDXGIAdapter3_QueryVideoMemoryInfo(adapter3, 0, DXGI_MEMORY_SEGMENT_GROUP_LOCAL, &info)) && info.Budget) {
+        *budget = info.Budget;
+        *usage = info.CurrentUsage;
+        ok = 1;
+    }
+    if (adapter3) IDXGIAdapter3_Release(adapter3);
+    if (adapter) IDXGIAdapter_Release(adapter);
+    if (dxgi_device) IDXGIDevice_Release(dxgi_device);
+    return ok;
+}
+
 static void release_staging(void) {
     for (int i = 0; i < STAGING_COUNT; i++)
         if (s_p.staging[i]) {
@@ -160,6 +185,7 @@ static void release_text_layer(void) {
     s_p.text_srv = NULL;
     s_p.text_tex = NULL;
     s_p.text_w = s_p.text_h = 0;
+    s_p.text_version = 0;
 }
 
 static void release_latency_object(void) {
@@ -236,6 +262,18 @@ int present_device(ID3D11Device** device, ID3D11DeviceContext** context) {
 
 unsigned present_device_generation(void) { return s_p.generation; }
 
+static int tearing_supported(IDXGIFactory* factory) {
+    IDXGIFactory5* factory5 = NULL;
+    BOOL allowed = FALSE;
+    int supported = 0;
+    if (SUCCEEDED(IDXGIFactory_QueryInterface(factory, &IID_IDXGIFactory5, (void**)&factory5))) {
+        supported = SUCCEEDED(IDXGIFactory5_CheckFeatureSupport(factory5, DXGI_FEATURE_PRESENT_ALLOW_TEARING, &allowed,
+                                                                sizeof allowed)) && allowed;
+        IDXGIFactory5_Release(factory5);
+    }
+    return supported;
+}
+
 static int create_swapchain(HWND window, UINT width, UINT height) {
     IDXGIDevice* dxgi_device = NULL;
     IDXGIAdapter* adapter = NULL;
@@ -251,9 +289,11 @@ static int create_swapchain(HWND window, UINT width, UINT height) {
         if (SUCCEEDED(IDXGIFactory_QueryInterface(factory, &IID_IDXGIFactory2, (void**)&factory2))) {
             static const DXGI_SWAP_EFFECT effects[] = { DXGI_SWAP_EFFECT_FLIP_DISCARD, DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL };
             static const char* const names[] = { "flip discard", "flip sequential" };
-            for (int i = 0; i < 2 && !s_p.swapchain; i++) {
+            const UINT tearing = tearing_supported(factory) ? DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING : 0;
+            for (int i = 0; i < 4 && !s_p.swapchain; i++) {
                 DXGI_SWAP_CHAIN_DESC1 desc;
                 IDXGISwapChain1* chain = NULL;
+                const UINT chain_tearing = i < 2 ? tearing : 0;
                 memset(&desc, 0, sizeof desc);
                 desc.Width = width;
                 desc.Height = height;
@@ -262,14 +302,14 @@ static int create_swapchain(HWND window, UINT width, UINT height) {
                 desc.BufferUsage = DXGI_USAGE_RENDER_TARGET_OUTPUT;
                 desc.BufferCount = 2;
                 desc.Scaling = DXGI_SCALING_STRETCH;
-                desc.SwapEffect = effects[i];
+                desc.SwapEffect = effects[i & 1];
                 desc.AlphaMode = DXGI_ALPHA_MODE_IGNORE;
-                desc.Flags = s_low_latency ? DXGI_SWAP_CHAIN_FLAG_FRAME_LATENCY_WAITABLE_OBJECT : 0;
+                desc.Flags = (s_low_latency ? DXGI_SWAP_CHAIN_FLAG_FRAME_LATENCY_WAITABLE_OBJECT : 0) | chain_tearing;
                 hr = IDXGIFactory2_CreateSwapChainForHwnd(factory2, (IUnknown*)s_p.device, window, &desc, NULL, NULL, &chain);
                 if (SUCCEEDED(hr)) {
                     s_p.swapchain = (IDXGISwapChain*)chain;
                     s_p.chain_flags = desc.Flags;
-                    effect = names[i];
+                    effect = names[i & 1];
                 }
             }
         }
@@ -301,8 +341,10 @@ static int create_swapchain(HWND window, UINT width, UINT height) {
     if (adapter) IDXGIAdapter_Release(adapter);
     if (dxgi_device) IDXGIDevice_Release(dxgi_device);
     if (!s_p.swapchain) return 0;
-    host_log("d3d11", "windowed swap chain on window 0x%08X: %ux%u B8G8R8A8, %s, no exclusive full screen",
-             (uint32_t)(uintptr_t)window, width, height, effect);
+    host_log("d3d11", "windowed swap chain on window 0x%08X: %ux%u B8G8R8A8, %s, no exclusive full screen, %s",
+             (uint32_t)(uintptr_t)window, width, height, effect,
+             (s_p.chain_flags & DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING) ? "tearing allowed without VSync"
+                                                                    : "no tearing support, the compositor paces Present");
     if (s_low_latency) limit_latency();
     window_host_presentation_target(1);
     return 1;
@@ -331,6 +373,12 @@ static void limit_latency(void) {
 
 static void latency_wait(void) {
     if (s_p.latency_object) WaitForSingleObjectEx(s_p.latency_object, 1000, TRUE);
+}
+
+static UINT present_flags(UINT sync_interval) {
+    return jpt_present_may_tear((int)sync_interval, (s_p.chain_flags & DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING) != 0)
+               ? DXGI_PRESENT_ALLOW_TEARING
+               : 0;
 }
 
 static void pace_frame(void) { frame_pacing_end_frame(s_p.latency_object ? latency_wait : NULL); }
@@ -432,6 +480,7 @@ static int build_table(const DDPIXELFORMAT* format, const DDGAMMARAMP* gamma) {
                        expand_channel(v, format->dwBBitMask, gamma->blue);
     s_p.table_format = *format;
     s_p.table_ready = 1;
+    s_p.table_serial++;
     return 1;
 }
 
@@ -480,22 +529,30 @@ int present_take_text_layer(void** texture, int* legacy_w, int* legacy_h, int* l
         s_p.text_w = desc.Width;
         s_p.text_h = desc.Height;
     }
-    pixels = (size_t)(region.right - region.left) * (size_t)(region.bottom - region.top);
-    if (pixels > s_p.text_scratch_cap) {
-        free(s_p.text_scratch);
-        s_p.text_scratch = (uint32_t*)malloc(pixels * sizeof *s_p.text_scratch);
-        s_p.text_scratch_cap = s_p.text_scratch ? pixels : 0;
-        if (!s_p.text_scratch) return 0;
-    }
-    tl_expand(&region, table, s_p.text_scratch, (size_t)(region.right - region.left));
     box.left = (UINT)(region.left - source.left);
     box.top = (UINT)(region.top - source.top);
     box.front = 0;
     box.right = (UINT)(region.right - source.left);
     box.bottom = (UINT)(region.bottom - source.top);
     box.back = 1;
-    d3d11rt_update_subresource((ID3D11Resource*)s_p.text_tex, 0, &box, s_p.text_scratch, (UINT)(region.right - region.left) * 4, 0,
-                               D3D11RT_DATA_OTHER);
+    /* The game redraws its captions every frame: the texture already holds an unchanged layer. */
+    if (v.version != s_p.text_version || table != s_p.text_table || s_p.text_table_serial != s_p.table_serial ||
+        memcmp(&region, &s_p.text_region, sizeof region)) {
+        pixels = (size_t)(region.right - region.left) * (size_t)(region.bottom - region.top);
+        if (pixels > s_p.text_scratch_cap) {
+            free(s_p.text_scratch);
+            s_p.text_scratch = (uint32_t*)malloc(pixels * sizeof *s_p.text_scratch);
+            s_p.text_scratch_cap = s_p.text_scratch ? pixels : 0;
+            if (!s_p.text_scratch) return 0;
+        }
+        tl_expand(&region, table, s_p.text_scratch, (size_t)(region.right - region.left));
+        d3d11rt_update_subresource((ID3D11Resource*)s_p.text_tex, 0, &box, s_p.text_scratch, (UINT)(region.right - region.left) * 4,
+                                   0, D3D11RT_DATA_OTHER);
+        s_p.text_version = v.version;
+        s_p.text_table = table;
+        s_p.text_table_serial = s_p.table_serial;
+        s_p.text_region = region;
+    }
     *texture = s_p.text_srv;
     *legacy_w = (int)s_p.text_w;
     *legacy_h = (int)s_p.text_h;
@@ -575,9 +632,9 @@ void d3d11_present_frame(HWND window, const BYTE* bits, LONG pitch, const RECT* 
     window_host_frame_commit(generation);
     fm_frame_rendered();
     QueryPerformanceCounter(&call);
-    hr = IDXGISwapChain_Present(s_p.swapchain, vsync && s_vsync ? 1 : 0, 0);
+    hr = IDXGISwapChain_Present(s_p.swapchain, vsync && s_vsync ? 1 : 0, present_flags(vsync && s_vsync ? 1 : 0));
     handle_present_result(hr);
-    if (hr != S_OK) return;
+    if (!jpt_present_completed(hr)) return;
     fm_note_present(ms_since(call));
     d3dr_frame_presented(ms_since(start));
     window_host_frame_presented();
@@ -611,7 +668,7 @@ ID3D11RenderTargetView* present_target(HWND window, UINT width, UINT height) {
 /* A frame the render thread presented, delivered on the guest thread in order. */
 static void queued_frame_presented(const d3d11rt_presented_t* p) {
     fm_frame_rendered();
-    if (p->hr != S_OK) {
+    if (!jpt_present_completed(p->hr)) {
         if (FAILED(p->hr) && !s_p.queued_failure) s_p.queued_failure = p->hr;
         return;
     }
@@ -635,7 +692,7 @@ int present_submit(int vsync, unsigned generation) {
     }
     window_host_frame_commit(generation);
     d3d11rt_on_presented(queued_frame_presented);
-    if (d3d11rt_present(s_p.swapchain, vsync && s_vsync ? 1 : 0, 0)) {
+    if (d3d11rt_present(s_p.swapchain, vsync && s_vsync ? 1 : 0, present_flags(vsync && s_vsync ? 1 : 0))) {
         hr = s_p.queued_failure;
         s_p.queued_failure = S_OK;
         if (FAILED(hr)) {
@@ -647,9 +704,9 @@ int present_submit(int vsync, unsigned generation) {
     }
     fm_frame_rendered();
     QueryPerformanceCounter(&start);
-    hr = IDXGISwapChain_Present(s_p.swapchain, vsync && s_vsync ? 1 : 0, 0);
+    hr = IDXGISwapChain_Present(s_p.swapchain, vsync && s_vsync ? 1 : 0, present_flags(vsync && s_vsync ? 1 : 0));
     handle_present_result(hr);
-    if (hr != S_OK) return 0;
+    if (!jpt_present_completed(hr)) return 0;
     fm_note_present(ms_since(start));
     d3dr_frame_presented(ms_since(start));
     window_host_frame_presented();

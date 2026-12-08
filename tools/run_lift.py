@@ -121,12 +121,12 @@ def scan_generated(folder, entries, selfmod):
     return sorted(bad), lines, unimplemented
 
 
-def write_header(out, entries, hooks):
+def write_header(out, entries, hooks, regions=()):
     with open(out / "recomp_funcs.h", "w", newline="\n") as f:
         f.write(BANNER + "#pragma once\n#include <stdint.h>\n\n"
                 "void recomp_not_lifted(uint32_t va);\n"
                 "#define RECOMP_NOT_LIFTED(va) recomp_not_lifted(va)\n\n")
-        f.write(lift_hooks.header_text(hooks) + "\n")
+        f.write(lift_hooks.header_text(hooks, regions) + "\n")
         for _, name in entries:
             f.write(f"void {name}(void);\n")
 
@@ -190,7 +190,9 @@ def main():
     print(f"[*] decoder fixups applied: {fixups}")
 
     lifter = Lifter(iat_map=iat, lifted=set(byaddr), precise_carry=True, precise_sbb=True)
-    lift_hooks.install(lifter, lift_hooks.listed_hooks())
+    regions = lift_hooks.listed_regions()
+    lift_hooks.install(lifter, lift_hooks.listed_hooks(), regions)
+    lifter.regions = regions
     out = create_staging(args.staging_root)
     sweep_staging(args.staging_root, keep=out, legacy_dir=args.gen_dir)
     try:
@@ -254,6 +256,7 @@ def run(args, out, md, code, cs, ce, selfmod, byaddr, chosen, lifter, t0, exe, i
                 leaders.add(addr)
             if not insns:
                 raise ValueError("no instructions decoded")
+            lift_hooks.prepare_regions(lifter, insns, leaders, lifter.regions)
             body = lift_function_linear(lifter, name, insns, leaders, addr,
                                         alias_entries=claim_aliases(addr, reached))
         except Exception as exc:  # noqa: BLE001 -- recorded and reported, never hidden
@@ -301,7 +304,7 @@ def run(args, out, md, code, cs, ce, selfmod, byaddr, chosen, lifter, t0, exe, i
         sys.exit("listed in src/host/guest_override_list.h but not lifted: " +
                  ", ".join(f"0x{a:08X}" for a in sorted(stable - renamed)))
 
-    write_header(out, entries, lift_hooks.listed_hooks())
+    write_header(out, entries, lift_hooks.listed_hooks(), lift_hooks.listed_regions())
     write_dispatch(out, entries, (cs, ce), selfmod)
     selfmod_report = lift_selfmod.emit(out, exe, info, {addr for addr, _ in entries})
     print(f"[*] SelfMod lifted: {selfmod_report['entries']} entries, {selfmod_report['patch_sites']} patch sites")

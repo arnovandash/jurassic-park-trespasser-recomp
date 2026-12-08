@@ -28,4 +28,12 @@ void lx_text_glyph(float scale, uint8_t ch, int bold, int x, int baseline, lx_te
 int lx_text_unicode_advance(float scale, int codepoint);
 void lx_text_unicode_glyph(float scale, int codepoint, int x, int baseline, lx_text_pixel_fn put, void* ctx);
 
+/* Advances and coverage are cached by scale and code point (a bounded table and a 4 MB arena that start over when full). */
+typedef struct {
+    uint64_t hits, misses, flushes;
+    size_t bytes;
+} lx_text_cache_stats_t;
+void lx_text_cache_stats(lx_text_cache_stats_t* out);
+void lx_text_cache_reset(void);
+
 #endif

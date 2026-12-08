@@ -3,6 +3,7 @@
  * bounds, cancellation and inline runs; the shader/pipeline cache file's validation; and the threaded frame metrics
  * (overlapping Present, queue high water by packet and by frame).
  */
+#include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -156,6 +157,17 @@ static void test_pool_run_and_wait(void) {
     CHECK(all_once, "every job ran exactly once");
     CHECK(st.run_on_workers + st.run_inline == (unsigned long long)handled, "runs %llu + %llu == %d", st.run_on_workers,
           st.run_inline, handled);
+    {
+        unsigned long long on_workers = 0;
+        double busy = 0.0;
+        for (unsigned i = 0; i < JPT_WP_MAX_THREADS; i++) on_workers += st.worker_jobs[i], busy += st.worker_ms[i];
+        CHECK(on_workers == st.run_on_workers && fabs(busy - st.worker_busy_ms) < 0.001,
+              "the per-worker rows add up to the totals (%llu jobs of %llu, %.3f of %.3f ms)", on_workers, st.run_on_workers, busy,
+              st.worker_busy_ms);
+        CHECK(st.wall_ms > 0.0 && busy <= st.wall_ms * (double)st.threads + 1.0 && st.start_wait_max_ms >= 0.0 &&
+                  st.start_wait_ms >= 0.0 && st.job_max_ms >= 0.0 && st.inline_ms >= 0.0,
+              "busy time fits the wall time of the workers (%.3f of %.3f ms x %u)", busy, st.wall_ms, st.threads);
+    }
     jpt_wp_destroy(p);
 }
 
@@ -340,11 +352,13 @@ static void test_resources_line(void) {
     fm_count(FM_COPY_HISTORY_BYTES, 1048576u * 14u);
     fm_count(FM_REC_GEOMETRY_BYTES, 1048576u / 2u);
     fm_count(FM_REC_FRAMES, 1);
+    fm_count(FM_TEXTURE_BANDED_UPLOADS, 2);
     fm_frame_presented(16.0, 0);
     fm_summary(FM_SCOPE_SESSION, &s);
     CHECK(fm_format_resources(&s, 3, line, sizeof line) == 1, "a frame with resource work has a resources line");
     CHECK(strstr(line, "texture preparation 0.400 ms") && strstr(line, "3 worker threads") &&
-              strstr(line, "history 14.00 MB") && strstr(line, "geometry 0.500 MB") && !strstr(line, "jobs"),
+              strstr(line, "history 14.00 MB") && strstr(line, "geometry 0.500 MB") && !strstr(line, "jobs") &&
+              strstr(line, "2.00 textures in row bands on the workers"),
           "resources line: %s", line);
     fm_reset();
     fm_frame_presented(0.0, 0);
@@ -404,6 +418,52 @@ static void test_queue_high_water_kinds(void) {
     jpt_rq_destroy(q);
 }
 
+static double now_us(void) {
+#ifdef _WIN32
+    LARGE_INTEGER t, f;
+    QueryPerformanceCounter(&t);
+    QueryPerformanceFrequency(&f);
+    return (double)t.QuadPart * 1e6 / (double)f.QuadPart;
+#else
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (double)ts.tv_sec * 1e6 + (double)ts.tv_nsec * 1e-3;
+#endif
+}
+
+static int ascending(const void* a, const void* b) {
+    const double x = *(const double*)a, y = *(const double*)b;
+    return x < y ? -1 : x > y;
+}
+
+/* How long handing a job to an idle worker takes: the floor a parallel split of per-frame work has to beat. */
+static void report_dispatch_latency(void) {
+    enum { SAMPLES = 200 };
+    jpt_wp_config_t cfg = { 2, 0 };
+    jpt_worker_pool_t* p = jpt_wp_create(&cfg);
+    static double us[SAMPLES];
+    volatile long done = 0;
+    int taken = 0;
+    CHECK(p != NULL, "latency pool starts");
+    if (!p) return;
+    for (int i = 0; i < SAMPLES; i++) {
+        sleep_ms(2);
+        const double t0 = now_us();
+        jpt_wp_job_t* job = jpt_wp_submit(p, 0, count_job, (void*)&done);
+        if (!job) continue;
+        while (!jpt_wp_finished(p, job) && now_us() - t0 < 1e6) {}
+        us[taken++] = now_us() - t0;
+        jpt_wp_wait(p, job);
+        jpt_wp_release(p, job);
+    }
+    jpt_wp_destroy(p);
+    CHECK(taken == SAMPLES, "every latency job was taken");
+    if (!taken) return;
+    qsort(us, (size_t)taken, sizeof us[0], ascending);
+    printf("worker dispatch, submit to finished with idle workers: median %.1f us, 90th percentile %.1f us\n",
+           us[taken / 2], us[taken * 9 / 10]);
+}
+
 int main(void) {
     test_pool_lifecycle();
     test_pool_run_and_wait();
@@ -415,6 +475,7 @@ int main(void) {
     test_threaded_guest_time();
     test_resources_line();
     test_queue_high_water_kinds();
+    report_dispatch_latency();
     printf("resource_tests: %d checks, %d failures\n", g_checks, g_failures);
     return g_failures ? 1 : 0;
 }

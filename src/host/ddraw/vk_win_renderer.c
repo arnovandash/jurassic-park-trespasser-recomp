@@ -987,6 +987,7 @@ static void layer_opts_from_stage(const jpt_present_stage_cmd_t* st, const float
     out->apply_gamma = st ? st->apply_gamma : 0;
     out->point_filter = st ? (st->filter == JPT_PRESENT_FILTER_POINT) : 0;
     out->norm_rect = norm_rect;
+    out->window_rect = 0;
 }
 
 static void submit_frontend_and_ui_layers_untimed(const jpt_present_plan_t* plan);
@@ -1232,6 +1233,7 @@ static void submit_host_overlays_untimed(const jpt_present_plan_t* plan) {
         if (built >= 0) {
             int drawn = 0;
             if (built > 0) {
+                memset(&ud, 0, sizeof ud);
                 memcpy(ud.display_pos, gd.display_pos, sizeof ud.display_pos);
                 memcpy(ud.display_size, gd.display_size, sizeof ud.display_size);
                 ud.target_w = gd.target_w;
@@ -1570,6 +1572,9 @@ static void feed_frame_metrics(void) {
         double n = (double)(now.gpu_samples - prev.gpu_samples);
         fm_gpu_sample(grew_ms(now.gpu_total_ms, prev.gpu_total_ms) / n);
         fm_gpu_elapsed_sample(grew_ms(now.gpu_elapsed_ms, prev.gpu_elapsed_ms) / n);
+        fm_gpu_stage_sample_sums(grew_ms(now.gpu_scene_ms, prev.gpu_scene_ms), grew_ms(now.gpu_post_ms, prev.gpu_post_ms),
+                                 grew_ms(now.gpu_ao_ms, prev.gpu_ao_ms),
+                                 grew_ms(now.gpu_layers_ms, prev.gpu_layers_ms) + grew_ms(now.gpu_present_ms, prev.gpu_present_ms), n);
     }
     prev = now;
 }
@@ -3413,7 +3418,7 @@ static int vk_win_flip_untimed(dd_surface_t* front, int vsync) {
     d->gamma_changed = 0;
 
     if (V.still_active && V.still_rgba) {
-        jpt_vk_layer_opts_t vopts = { 0, 0, 0, 0, NULL };
+        jpt_vk_layer_opts_t vopts = { 0, 0, 0, 0, NULL, 0 };
         if (!(V.still_reuse && V.still_resident &&
               jpt_vk_renderer_reactivate_layer(V.vk, JPT_LAYER_VIDEO, (uint32_t)V.still_w, (uint32_t)V.still_h, &vopts))) {
             jpt_vk_renderer_submit_layer_ex(V.vk, JPT_LAYER_VIDEO, V.still_rgba, (uint32_t)V.still_w,
@@ -3530,7 +3535,7 @@ static void vk_win_present_frame_untimed(HWND window, const BYTE* bits, LONG pit
     V.last_flip_valid = 0;
     V.still_resident = 0;
     {
-        jpt_vk_layer_opts_t vopts = { 0, 0, 0, 0, NULL };
+        jpt_vk_layer_opts_t vopts = { 0, 0, 0, 0, NULL, 0 };
         jpt_vk_renderer_submit_layer_ex(V.vk, JPT_LAYER_VIDEO, rgba, w, h, &vopts);
     }
     submit_subtitle_layer(sub, (int)V.win_w, (int)V.win_h, &plan);
@@ -3615,7 +3620,7 @@ static int vk_win_present_video_hd_untimed(HWND window, const uint8_t* rgba, int
     V.still_resident = 0;
     jpt_vk_renderer_clear(V.vk, 1, 0xFF000000u, 0, 0.0f, 0, 0);
     {
-        jpt_vk_layer_opts_t vopts = { 1, 0, 0, 0, norm_rect };
+        jpt_vk_layer_opts_t vopts = { 1, 0, 0, 0, norm_rect, 0 };
         jpt_vk_renderer_submit_layer_ex(V.vk, JPT_LAYER_VIDEO, rgba, (uint32_t)w, (uint32_t)h, &vopts);
     }
     submit_subtitle_layer(subtitle, (int)V.win_w, (int)V.win_h, &plan);

@@ -601,6 +601,9 @@ int scene_fog_clear(int32_t* bands, float* values, unsigned count, float* terrai
 float engine_cull_distance(float radius, float max_at, float scale, float cap);
 /* fixed_split: the host corrects the split's products (engine_limits.c), so the budget may pass 45 MB. */
 unsigned engine_texture_budget_mb(unsigned game_mb, int modern, int fixed_split);
+/* JPT_TEXTURE_BUDGET_MB, an experiment over the modern budget with the host's split: 96, 128, 192, 256, 384 or 512; 0 for
+ * anything else. The engine still takes no more than the video memory DirectDraw reports. */
+unsigned engine_texture_budget_request(const char* value);
 /* How CDirect3D splits a texture budget (bUseNonLocalMemory 0x00506DD0, bAllocateNonLocalMemory 0x00506EB0,
  * CAGPTextureMemManager::AllocateMemory 0x00514FE0). Without fixed_split, in the engine's own signed 32-bit
  * arithmetic: `accepted` is bIsActive (0x00515080), whose failure turns Direct3D off; `overflow` says a product

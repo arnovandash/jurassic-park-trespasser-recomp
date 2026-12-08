@@ -8,6 +8,7 @@
 
 #include "guest_memory.h"
 #include "guest_ptr.h"
+#include "guest_thunks.h"
 #include "host_code.h"
 #include "host_os.h"
 #include "jpt_render_queue.h"
@@ -16,6 +17,14 @@
 #include "linux_log.h"
 #include "linux_shutdown.h"
 #include "recomp_types.h"
+#include "span_kernels.h"
+
+#if defined(_MSC_VER)
+#include <intrin.h>
+#elif defined(__x86_64__)
+#include <cpuid.h>
+#include <x86intrin.h>
+#endif
 
 #define GUEST_STACK_GUARD 0x1000u
 #define FPU_CONTROL_DEFAULT 0x027F
@@ -28,6 +37,8 @@ int64_t g_sti64buf[X87_RING], *g_sti64p = g_sti64buf + X87_RING / 2;
 uint16_t g_fpu_cw = FPU_CONTROL_DEFAULT;
 uint32_t g_fs_base, g_gs_base, g_es_base;
 ptrdiff_t g_mem_base;
+/* The lifted C declares it const (lifted_mem_base.h): written here once, before any lifted code runs. */
+uintptr_t g_recomp_mem_base;
 uint32_t g_cur_func;
 uint32_t g_icall_trace[ICALL_TRACE_SIZE], g_icall_from[ICALL_TRACE_SIZE];
 uint32_t g_icall_trace_idx, g_icall_count;
@@ -69,6 +80,18 @@ static HOS_THREAD_LOCAL uint32_t t_import_va;
 static HOS_THREAD_LOCAL lx_selfmod_interceptor_t t_selfmod_interceptor;
 static uint32_t s_selfmod_lo, s_selfmod_hi;
 static lx_diag_t s_orphan_diag;
+/* Read by the sampling profiler on its own thread (linux_guest_profile.c) while the guest runs: plain stores here. */
+static const lx_thread_t* volatile s_holder;
+static volatile uint32_t s_import_in;
+
+const lx_thread_t* lx_spine_holder(void) { return s_holder; }
+uint32_t lx_spine_import_in(void) { return s_import_in; }
+
+unsigned lx_spine_tables(lx_table_t* out, unsigned cap) {
+    unsigned n = s_ntables < cap ? s_ntables : cap;
+    for (unsigned i = 0; i < n; i++) out[i] = s_tables[i].table;
+    return n;
+}
 
 void recomp_x87_recentre(void) {
     double v[8];
@@ -171,11 +194,69 @@ unsigned lx_reached_imports(const uint32_t** vas) {
 
 uint32_t lx_guest_eip(void) { return g_cur_func; }
 
+/* The split reads the time stamp counter when it is invariant (two reads per import, ~14000 imports a frame): a few
+ * nanoseconds instead of the system clock's ~30. Ticks become nanoseconds with the ratio of each frame's interval. */
+static int s_tsc;
+static double s_ns_per_tick = 1.0;
+
+static int tsc_invariant(void) {
+#if defined(_MSC_VER) && (defined(_M_X64) || defined(_M_IX86))
+    int r[4];
+    __cpuid(r, (int)0x80000000);
+    if ((unsigned)r[0] < 0x80000007u) return 0;
+    __cpuid(r, (int)0x80000007);
+    return (r[3] >> 8) & 1;
+#elif defined(__x86_64__)
+    unsigned a, b, c, d;
+    if (!__get_cpuid(0x80000000u, &a, &b, &c, &d) || a < 0x80000007u) return 0;
+    if (!__get_cpuid(0x80000007u, &a, &b, &c, &d)) return 0;
+    return (d >> 8) & 1;
+#else
+    return 0;
+#endif
+}
+
+static inline int64_t split_now(void) {
+#if defined(_M_X64) || defined(__x86_64__)
+    if (s_tsc) return (int64_t)__rdtsc();
+#endif
+    return jpt_rq_now_ns();
+}
+
+double lx_spine_ns_per_tick(void) { return s_ns_per_tick; }
+
+/* Nanoseconds per unit of the thread's processor time; 0 when it cannot be read. */
+static double s_cpu_ns_per_unit;
+
+/* Busy for about 2 ms once: the first frame needs a ratio before any interval has been measured. The thread runs the whole
+ * time, so its processor time over the same interval gives the rate of a cycle count (a preemption would only raise it). */
+static void calibrate_split_clock(void) {
+    static int done;
+    int64_t t0, n0, t1, n1;
+    uint64_t c0 = 0, c1 = 0;
+    int cpu;
+    if (done) return;
+    done = 1;
+    s_tsc = tsc_invariant();
+    s_ns_per_tick = 1.0;
+    cpu = hos_thread_cpu(&c0);
+    t0 = split_now(), n0 = jpt_rq_now_ns();
+    do n1 = jpt_rq_now_ns();
+    while (n1 - n0 < 2000000);
+    t1 = split_now();
+    if (cpu == HOS_CPU_NS) s_cpu_ns_per_unit = 1.0;
+    else if (cpu == HOS_CPU_CYCLES && hos_thread_cpu(&c1) == cpu && c1 > c0) s_cpu_ns_per_unit = (double)(n1 - n0) / (double)(c1 - c0);
+    if (!s_tsc) return;
+    if (t1 > t0) s_ns_per_tick = (double)(n1 - n0) / (double)(t1 - t0);
+    else s_tsc = 0;
+}
+
 typedef struct {
-    int64_t ns[LX_TIME_MODES];
-    int64_t since;
+    int64_t ticks[LX_TIME_MODES];
+    int64_t since, take_ticks, take_ns;
     unsigned long long imports, clock_reads;
-    int mode;
+    uint64_t cpu_at;
+    int mode, cpu_known;
 } time_split_t;
 
 static HOS_THREAD_LOCAL time_split_t t_split;
@@ -183,7 +264,7 @@ static HOS_THREAD_LOCAL time_split_t t_split;
 /* Charges the time since the last switch to the mode it was in; returns that mode. */
 static int split_to(int mode, int64_t now) {
     const int was = t_split.mode;
-    if (t_split.since) t_split.ns[was] += now - t_split.since;
+    if (t_split.since) t_split.ticks[was] += now - t_split.since;
     t_split.since = now;
     t_split.mode = mode;
     t_split.clock_reads++;
@@ -191,15 +272,26 @@ static int split_to(int mode, int64_t now) {
 }
 
 void lx_spine_take_time_split(lx_time_split_t* out) {
-    const int64_t now = jpt_rq_now_ns();
+    const int64_t now = split_now(), now_ns = jpt_rq_now_ns();
     const int mode = t_split.mode;
+    double ns_per_tick = s_ns_per_tick;
+    uint64_t cpu = 0;
+    const int cpu_read = s_cpu_ns_per_unit > 0.0 && hos_thread_cpu(&cpu) != HOS_CPU_NONE;
+    out->cpu_ms = cpu_read && t_split.cpu_known && cpu >= t_split.cpu_at ? (double)(cpu - t_split.cpu_at) * s_cpu_ns_per_unit / 1e6 : -1.0;
     split_to(mode, now);
-    for (int i = 0; i < LX_TIME_MODES; i++) out->ms[i] = (double)t_split.ns[i] / 1e6;
+    if (t_split.take_ticks && now > t_split.take_ticks && now_ns - t_split.take_ns >= 1000000)
+        ns_per_tick = (double)(now_ns - t_split.take_ns) / (double)(now - t_split.take_ticks);
+    if (s_tsc) s_ns_per_tick = ns_per_tick;
+    for (int i = 0; i < LX_TIME_MODES; i++) out->ms[i] = (double)t_split.ticks[i] * ns_per_tick / 1e6;
     out->imports = t_split.imports;
     out->clock_reads = t_split.clock_reads;
     memset(&t_split, 0, sizeof t_split);
     t_split.mode = mode;
     t_split.since = now;
+    t_split.take_ticks = now;
+    t_split.take_ns = now_ns;
+    t_split.cpu_at = cpu;
+    t_split.cpu_known = cpu_read;
 }
 
 double lx_spine_clock_cost_ns(void) {
@@ -208,11 +300,135 @@ double lx_spine_clock_cost_ns(void) {
         enum { READS = 4096 };
         const int64_t begin = jpt_rq_now_ns();
         volatile int64_t sink = 0;
-        for (int i = 0; i < READS; i++) sink += jpt_rq_now_ns();
+        for (int i = 0; i < READS; i++) sink += split_now();
         cost = (double)(jpt_rq_now_ns() - begin) / (READS + 1);
         (void)sink;
     }
     return cost;
+}
+
+#define IMPORT_COST_SLOTS 8192u
+#define IMPORT_COST_TOP 14u
+
+typedef struct {
+    unsigned long long calls, ticks;
+} import_cost_t;
+
+/* [scope][thunk slot]; the pointer is set only on the profiled thread, so other guest threads pay one null test. */
+static HOS_THREAD_LOCAL import_cost_t* t_import_cost;
+static HOS_THREAD_LOCAL unsigned t_import_gameplay;
+static import_cost_t* s_import_tables;
+static unsigned long long s_import_frames[2], s_import_unlisted;
+static double s_import_update_ns;
+
+static void import_cost_add(uint32_t va, int64_t ticks) {
+    import_cost_t* c = t_import_cost;
+    uint32_t i;
+    if (!c) return;
+    i = (va - GM_THUNK_LO) / HT_STRIDE;
+    if (va < GM_THUNK_LO || i >= IMPORT_COST_SLOTS) {
+        s_import_unlisted++;
+        return;
+    }
+    c[i].calls++;
+    c[i].ticks += (unsigned long long)ticks;
+    if (t_import_gameplay) {
+        c[IMPORT_COST_SLOTS + i].calls++;
+        c[IMPORT_COST_SLOTS + i].ticks += (unsigned long long)ticks;
+    }
+}
+
+void lx_spine_import_profile_enable(int on) {
+    if (!on) {
+        t_import_cost = NULL;
+        return;
+    }
+    if (!s_import_tables) s_import_tables = (import_cost_t*)calloc(2u * IMPORT_COST_SLOTS, sizeof *s_import_tables);
+    if (!s_import_tables) return;
+    if (s_import_update_ns <= 0.0) {
+        enum { UPDATES = 1 << 16 };
+        const int64_t begin = jpt_rq_now_ns();
+        t_import_cost = s_import_tables;
+        for (unsigned i = 0; i < UPDATES; i++) import_cost_add(GM_THUNK_LO + (i & 255u) * HT_STRIDE, 1);
+        s_import_update_ns = (double)(jpt_rq_now_ns() - begin) / UPDATES;
+        memset(s_import_tables, 0, 2u * IMPORT_COST_SLOTS * sizeof *s_import_tables);
+        s_import_unlisted = 0;
+        t_import_gameplay = 0;
+    }
+    t_import_cost = s_import_tables;
+}
+
+void lx_spine_import_profile_frame(int gameplay) {
+    if (!t_import_cost) return;
+    t_import_gameplay = gameplay != 0;
+    s_import_frames[0]++;
+    if (gameplay) s_import_frames[1]++;
+}
+
+static unsigned import_top(const import_cost_t* table, unsigned* order, unsigned max, unsigned long long* calls, double* ms) {
+    unsigned n = 0;
+    *calls = 0;
+    *ms = 0.0;
+    for (unsigned i = 0; i < IMPORT_COST_SLOTS; i++) {
+        unsigned at;
+        if (!table[i].calls) continue;
+        *calls += table[i].calls;
+        *ms += (double)table[i].ticks * s_ns_per_tick / 1e6;
+        for (at = n; at > 0 && table[order[at - 1]].ticks < table[i].ticks; at--)
+            if (at < max) order[at] = order[at - 1];
+        if (at < max) {
+            order[at] = i;
+            if (n < max) n++;
+        }
+    }
+    return n;
+}
+
+unsigned lx_spine_import_costs(int scope, lx_import_cost_t* out, unsigned max) {
+    unsigned order[IMPORT_COST_TOP], n;
+    unsigned long long calls;
+    double ms;
+    if (!s_import_tables || scope < 0 || scope > 1) return 0;
+    n = import_top(s_import_tables + (size_t)scope * IMPORT_COST_SLOTS, order, max < IMPORT_COST_TOP ? max : IMPORT_COST_TOP, &calls, &ms);
+    for (unsigned k = 0; k < n; k++) {
+        const import_cost_t* e = &s_import_tables[(size_t)scope * IMPORT_COST_SLOTS + order[k]];
+        out[k].name = ht_name(GM_THUNK_LO + order[k] * HT_STRIDE);
+        out[k].calls = e->calls;
+        out[k].ms = (double)e->ticks * s_ns_per_tick / 1e6;
+    }
+    return n;
+}
+
+void lx_spine_log_import_profile(void) {
+    static const char* const names[2] = { "session", "gameplay" };
+    double gameplay_calls_per_frame = 0.0;
+    if (!s_import_tables) return;
+    for (int scope = 1; scope >= 0; scope--) {
+        const import_cost_t* table = s_import_tables + (size_t)scope * IMPORT_COST_SLOTS;
+        unsigned order[IMPORT_COST_TOP], n;
+        unsigned long long calls;
+        double ms, frames = s_import_frames[scope] ? (double)s_import_frames[scope] : 1.0;
+        char line[1800];
+        size_t used;
+        n = import_top(table, order, IMPORT_COST_TOP, &calls, &ms);
+        if (!calls) continue;
+        if (scope == 1) gameplay_calls_per_frame = (double)calls / frames;
+        used = (size_t)snprintf(line, sizeof line,
+                                "imports of the presenting guest thread, %s (%llu frames): %.1f calls and %.3f ms per frame inclusive (waits and "
+                                "guest callbacks included); each: calls per frame, ms per frame, ns per call: ",
+                                names[scope], s_import_frames[scope], (double)calls / frames, ms / frames);
+        for (unsigned k = 0; k < n && used < sizeof line; k++) {
+            const import_cost_t* e = &table[order[k]];
+            const char* name = ht_name(GM_THUNK_LO + order[k] * HT_STRIDE);
+            used += (size_t)snprintf(line + used, sizeof line - used, "%s%s %.1f, %.3f, %.0f", k ? "; " : "", name ? name : "?",
+                                     (double)e->calls / frames, (double)e->ticks * s_ns_per_tick / 1e6 / frames,
+                                     (double)e->ticks * s_ns_per_tick / (double)e->calls);
+        }
+        lx_log("perf-detail", "%s", line);
+    }
+    lx_log("perf-detail", "import profile cost: one table update %.1f ns (measured, hot cache), %.3f ms per gameplay frame at %.0f imports per "
+           "frame; %llu imports outside the %u-slot table", s_import_update_ns, s_import_update_ns * gameplay_calls_per_frame / 1e6,
+           gameplay_calls_per_frame, s_import_unlisted, IMPORT_COST_SLOTS);
 }
 
 /* Guest threads waiting for the machine lock. The lock is not fair, so a thread that only polls (never sleeps or waits) would keep
@@ -223,61 +439,23 @@ static unsigned s_import_calls;
 #define YIELD_EVERY 64
 #define YIELD_NS 100000
 
-/* DEBUG_SAULO: temporary attribution of the guest frame time (15 FPS run); every update runs under the machine lock. */
-#define DBG_SLOTS 1024u
-#define DBG_TOP 8
-#define DBG_PERIOD_NS 10000000000ll
-static struct {
-    struct {
-        uint32_t va;
-        uint64_t calls;
-        int64_t ns;
-    } slot[DBG_SLOTS];
-    uint64_t yields, waits;
-    int64_t yield_ns, wait_ns, since;
-} s_dbg;
-
-static void dbg_report(int64_t now) {
-    lx_log("DEBUG_SAULO", "guest %.1f s: %llu yields %.1f ms, %llu machine lock entries waited %.1f ms",
-           (double)(now - s_dbg.since) / 1e9, (unsigned long long)s_dbg.yields, (double)s_dbg.yield_ns / 1e6,
-           (unsigned long long)s_dbg.waits, (double)s_dbg.wait_ns / 1e6);
-    for (int n = 0; n < DBG_TOP; n++) {
-        unsigned best = 0;
-        for (unsigned i = 1; i < DBG_SLOTS; i++)
-            if (s_dbg.slot[i].ns > s_dbg.slot[best].ns) best = i;
-        if (!s_dbg.slot[best].ns) break;
-        lx_log("DEBUG_SAULO", "  %s: %llu calls, %.1f ms inclusive", ht_name(s_dbg.slot[best].va),
-               (unsigned long long)s_dbg.slot[best].calls, (double)s_dbg.slot[best].ns / 1e6);
-        s_dbg.slot[best].ns = 0;
-    }
-    memset(&s_dbg, 0, sizeof s_dbg);
-    s_dbg.since = now;
-}
-
-static void dbg_import(uint32_t va, int64_t begin, int64_t now) {
-    unsigned i = (va >> 2) & (DBG_SLOTS - 1u);
-    for (unsigned probe = 0; probe < DBG_SLOTS; probe++, i = (i + 1u) & (DBG_SLOTS - 1u)) {
-        if (s_dbg.slot[i].va && s_dbg.slot[i].va != va) continue;
-        s_dbg.slot[i].va = va;
-        s_dbg.slot[i].calls++;
-        s_dbg.slot[i].ns += now - begin;
-        break;
-    }
-    if (!s_dbg.since) s_dbg.since = begin;
-    else if (now - s_dbg.since >= DBG_PERIOD_NS) dbg_report(now);
-}
-
 static void import_trampoline(void) {
     uint32_t va = t_import_va, esp = g_esp, eax = 0, edx = 0;
-    int64_t begin = jpt_rq_now_ns();
+    const uint32_t outer = s_import_in;
+    const int64_t begin = split_now();
     const int was = split_to(LX_TIME_IMPORTS, begin);
+    s_import_in = va;
     t_split.imports++;
     note_reached(va);
     lx_crash_import(va);
     if (lx_shutdown_state() == LX_QUIT_REQUESTED) lx_shutdown_poll();
     if (ht_is_raw(va)) {
+        int64_t end;
         ht_call_raw(va);
-        split_to(was, jpt_rq_now_ns());
+        s_import_in = outer;
+        end = split_now();
+        split_to(was, end);
+        import_cost_add(va, end - begin);
         return;
     }
     if (__atomic_load_n(&s_waiting, __ATOMIC_RELAXED) && (++s_import_calls & (YIELD_EVERY - 1)) == 0) {
@@ -286,15 +464,13 @@ static void import_trampoline(void) {
         lx_blocking_begin(&b);
         nanosleep(&pause, NULL);
         lx_blocking_end(&b);
-        s_dbg.yields++;
-        s_dbg.yield_ns += t_split.since - begin;
-        begin = t_split.since;
     }
     if (!ht_invoke_ex(va, &esp, g_ecx, &eax, &edx)) lx_abort(LX_FATAL_ABI, va, ht_name(va));
+    s_import_in = outer;
     {
-        const int64_t end = jpt_rq_now_ns();
-        dbg_import(va, begin, end);
+        const int64_t end = split_now();
         split_to(was, end);
+        import_cost_add(va, end - begin);
     }
     g_esp = esp;
     g_eax = eax;
@@ -308,7 +484,11 @@ static void bad_dispatch_trampoline(void) {
 static int is_import(uint32_t va) { return ht_is_thunk(va); }
 
 recomp_func_t recomp_lookup(uint32_t va) {
-    if (t_selfmod_interceptor && va >= s_selfmod_lo && va < s_selfmod_hi) return t_selfmod_interceptor(va);
+    if (va >= s_selfmod_lo && va < s_selfmod_hi) {
+        recomp_func_t kernel;
+        if (t_selfmod_interceptor) return t_selfmod_interceptor(va);
+        if ((kernel = span_kernels_find(va))) return kernel;
+    }
     return lx_find_entry(va);
 }
 
@@ -326,6 +506,7 @@ void lx_spine_init(lx_table_t main_table, lx_table_t selfmod_table) {
     lx_spine_add_table(main_table);
     lx_spine_add_table(selfmod_table);
     g_mem_base = (ptrdiff_t)(uintptr_t)gm_base();
+    g_recomp_mem_base = (uintptr_t)gm_base();
     g_recomp_site_lo = main_table.count ? main_table.entries[0].va : 0;
     g_recomp_site_hi = main_table.count ? main_table.entries[main_table.count - 1].va + 1 : 0;
     /* SelfMod targets are resolved at every call, as on x86, so a span can be intercepted (lx_spine_intercept_selfmod). */
@@ -335,6 +516,7 @@ void lx_spine_init(lx_table_t main_table, lx_table_t selfmod_table) {
     g_recomp_fixed_lo = g_recomp_fixed_span = 0;
     recomp_is_import = is_import;
     if (!s_machine) s_machine = jpt_cs_new();
+    calibrate_split_clock();
 }
 
 lx_thread_t* lx_thread_new(uint32_t stack_bytes) {
@@ -370,39 +552,109 @@ uint32_t lx_thread_stack_top(const lx_thread_t* t) { return t->stack_hi; }
 uint32_t lx_thread_tib(const lx_thread_t* t) { return t->tib; }
 lx_thread_t* lx_thread_current(void) { return t_current; }
 
+/* A hold or a wait this long is a stall worth naming. These are read and written only with the machine held. */
+#define LONG_STALL_NS 8000000.0
+#define LONG_WAIT_LOGS 24u
+
+static int64_t s_hold_since;
+static struct {
+    int64_t end;
+    double ms;
+    uint32_t import_va, func, tib;
+} s_long_hold;
+static lx_long_wait_t s_long_wait;
+
+static double ticks_ms(int64_t ticks) { return (double)ticks * s_ns_per_tick / 1e6; }
+
+static void note_release(uint32_t import_va) {
+    const int64_t now = split_now();
+    const double held = s_hold_since ? ticks_ms(now - s_hold_since) : 0.0;
+    if (held * 1e6 < LONG_STALL_NS) return;
+    s_long_hold.end = now;
+    s_long_hold.ms = held;
+    s_long_hold.import_va = import_va;
+    s_long_hold.func = g_cur_func;
+    s_long_hold.tib = t_current ? t_current->tib : 0;
+}
+
+/* The presenting thread is the one that takes its time split each frame. */
+static void note_wait(int64_t begin, int64_t end) {
+    const double waited = ticks_ms(end - begin);
+    const int held_by_one = s_long_hold.end >= begin;
+    const char* name;
+    if (waited * 1e6 < LONG_STALL_NS || !t_split.take_ticks) return;
+    s_long_wait.waits++;
+    s_long_wait.wait_ms = waited;
+    s_long_wait.hold_ms = held_by_one ? s_long_hold.ms : 0.0;
+    s_long_wait.import_va = held_by_one ? s_long_hold.import_va : 0;
+    s_long_wait.func = held_by_one ? s_long_hold.func : 0;
+    if (s_long_wait.waits > LONG_WAIT_LOGS) return;
+    name = held_by_one && s_long_hold.import_va ? ht_name(s_long_hold.import_va) : NULL;
+    if (held_by_one)
+        lx_log("spine", "machine wait of %.1f ms on the presenting thread: the holder (TIB 0x%08X) kept it %.1f ms, in %s%s, last lifted function sub_%08X",
+               waited, s_long_hold.tib, s_long_hold.ms, name ? name : "lifted code", name ? " (an import)" : "", s_long_hold.func);
+    else
+        lx_log("spine", "machine wait of %.1f ms on the presenting thread: no single hold of 8 ms or more ended meanwhile", waited);
+}
+
+void lx_spine_last_long_wait(lx_long_wait_t* out) { *out = s_long_wait; }
+
+#define LONG_RELEASE_NS 20000000.0
+#define LONG_RELEASE_LOGS 48u
+
+static void note_released(const lx_blocking_t* b) {
+    static unsigned logged;
+    const double ms = ticks_ms(split_now() - b->since);
+    const char* name;
+    if (ms * 1e6 < LONG_RELEASE_NS || !t_split.take_ticks || logged >= LONG_RELEASE_LOGS) return;
+    logged++;
+    name = b->import_va ? ht_name(b->import_va) : NULL;
+    lx_log("spine", "machine released %.1f ms on the presenting thread, in %s, last lifted function sub_%08X", ms,
+           name ? name : "lifted code", g_cur_func);
+}
+
 /* mode: what this thread does once it holds the machine. */
 static void enter_machine(int mode) {
-    const int64_t begin = jpt_rq_now_ns();
+    const int64_t begin = split_now();
     int64_t end;
     split_to(LX_TIME_MACHINE_WAIT, begin);
     __atomic_add_fetch(&s_waiting, 1, __ATOMIC_RELAXED);
     jpt_cs_enter(s_machine);
     __atomic_sub_fetch(&s_waiting, 1, __ATOMIC_RELAXED);
-    end = jpt_rq_now_ns();
+    end = split_now();
+    s_hold_since = end;
+    note_wait(begin, end);
     split_to(mode, end);
-    s_dbg.waits++;
-    s_dbg.wait_ns += end - begin;
 }
 
 void lx_thread_attach(lx_thread_t* t) {
     enter_machine(LX_TIME_LIFTED);
     load_regs(&t->regs);
     t_current = t;
+    s_holder = t;
 }
 
 void lx_thread_detach(void) {
     if (!t_current) return;
+    note_release(0);
     save_regs(&t_current->regs);
     t_current = NULL;
+    s_holder = NULL;
     jpt_cs_leave(s_machine);
 }
 
 void lx_blocking_begin(lx_blocking_t* b) {
     b->thread = t_current;
     if (!b->thread) return;
-    b->time_mode = split_to(LX_TIME_RELEASED, jpt_rq_now_ns());
+    /* Recorded draws are replayed by the thread that recorded them, before another guest thread can take the machine. */
+    ht_batch_flush();
+    note_release(s_import_in);
+    b->import_va = s_import_in;
+    b->since = split_now();
+    b->time_mode = split_to(LX_TIME_RELEASED, b->since);
     save_regs(&b->thread->regs);
     t_current = NULL;
+    s_holder = NULL;
     jpt_cs_leave(s_machine);
 }
 
@@ -411,6 +663,8 @@ void lx_blocking_end(lx_blocking_t* b) {
     enter_machine(b->time_mode);
     load_regs(&b->thread->regs);
     t_current = b->thread;
+    s_holder = b->thread;
+    note_released(b);
 }
 
 static void push32(uint32_t value) {
@@ -438,9 +692,12 @@ uint32_t lx_call_guest(uint32_t va, int convention, int argc, const uint32_t* ar
     g_ecx = convention == LX_THISCALL ? this_ecx : g_ecx;
     after_call = stdcall_like ? saved_esp : saved_esp - 4u * (uint32_t)argc;
     if (fn) {
-        const int was = split_to(LX_TIME_LIFTED, jpt_rq_now_ns());
+        const uint32_t import_in = s_import_in;
+        const int was = split_to(LX_TIME_LIFTED, split_now());
+        s_import_in = 0;
         fn();
-        split_to(was, jpt_rq_now_ns());
+        s_import_in = import_in;
+        split_to(was, split_now());
     } else {
         t_import_va = va;
         import_trampoline();

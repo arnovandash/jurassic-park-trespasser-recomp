@@ -17,7 +17,7 @@ void gpu_polygons_host_intercept(gpu_polygons_span_fn interceptor);
 gpu_polygon_status_t gpu_polygons_host_prepare(uint32_t surface, const gpu_texture_polygon_t* p);
 int gpu_polygons_host_draw(uint32_t surface, const gpu_texture_polygon_t* p);
 
-/* JPT_GPU_POLYGONS=0 and JPT_GPU_BUMP=0 keep each kind on the CPU; only the 1.0.116 lift has the span addresses. */
+/* JPT_GPU_POLYGONS=0 and JPT_GPU_BUMP=0 keep each kind on the CPU; the GPU path is enabled for the 1.0.116 lift only. */
 void gpu_polygons_init(int lift_116);
 /* DrawPolygon of this CScreenRenderDWI begins. */
 void gpu_polygons_draw_begin(uint32_t screen_render);
@@ -27,5 +27,14 @@ int gpu_polygons_primitive(unsigned kind, recomp_func_t primitive);
 /* The screen Lock while a primitive runs: 1 when the Lock is skipped. */
 int gpu_polygons_lock(uint32_t raster);
 void gpu_polygons_summary(void);
+
+/* The wall time of each primitive polygon by how it ended (inside DrawPolygon's own time): the GPU drew it, the CPU drew it after
+ * the screen Lock refused the GPU path, it went to a raster in memory (never locked the screen), or the GPU draw was dropped. */
+enum { GPU_OUTCOME_GPU, GPU_OUTCOME_CPU_LOCKED, GPU_OUTCOME_MEMORY, GPU_OUTCOME_DROPPED, GPU_OUTCOMES };
+typedef struct {
+    unsigned long long polygons[GPU_OUTCOMES];
+    double ms[GPU_OUTCOMES];
+} gpu_polygon_cost_t;
+void gpu_polygons_cost(unsigned kind, gpu_polygon_cost_t* out);
 
 #endif

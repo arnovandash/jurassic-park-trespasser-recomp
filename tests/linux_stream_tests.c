@@ -23,6 +23,7 @@
 #include "l10n_assets.h"
 #include "linux_hle.h"
 #include "stream_vfile.h"
+#include "file_readahead.h"
 
 static int g_checks, g_failures, g_unavailable;
 
@@ -358,6 +359,59 @@ static void test_read_only_file_and_foreign_files(void) {
     }
 }
 
+static int memory_short(void) { return 1; }
+
+static void test_readahead(void) {
+    static uint8_t data[600 * 1024];
+    readahead_stats_t s;
+    char big[400], small[400], other[400], missing[400];
+    const char* nul = NULL;
+    readahead_stop();
+    CHECK(readahead_wanted("x/Stream.TPA") && readahead_wanted("level.spz") && readahead_wanted("a.b/c.grf") && readahead_wanted("pe.PID"),
+          "game data is read ahead, whatever the case of its extension");
+    CHECK(!readahead_wanted("movie.smk") && !readahead_wanted("noextension") && !readahead_wanted("a.tpa/file") &&
+              !readahead_wanted("x.tpax") && !readahead_wanted(nul),
+          "other files are not");
+    snprintf(big, sizeof big, "%s/ahead.spz", s_root);
+    snprintf(small, sizeof small, "%s/ahead.grf", s_root);
+    snprintf(other, sizeof other, "%s/ahead.txt", s_root);
+    snprintf(missing, sizeof missing, "%s/absent.pid", s_root);
+    write_file(big, data, sizeof data);
+    write_file(small, data, 100);
+    write_file(other, data, 100);
+    readahead_note(other);
+    readahead_stats(&s);
+    CHECK(s.queued == 0, "an unwanted file is not queued (%u)", s.queued);
+    readahead_note(big);
+    readahead_note(big);
+    readahead_note(small);
+    readahead_note(missing);
+    CHECK(readahead_drain(10000), "the queue drains");
+    readahead_stats(&s);
+    CHECK(s.queued == 3 && s.done == 3 && s.failed == 1 && s.over_budget == 0, "each file once, the missing one counted (%u/%u/%u/%u)",
+          s.queued, s.done, s.failed, s.over_budget);
+    CHECK(s.bytes == sizeof data + 100, "every byte of the two files was read (%llu)", (unsigned long long)s.bytes);
+    readahead_stop();
+    readahead_stats(&s);
+    CHECK(s.queued == 0 && s.bytes == 0, "stop forgets the queue");
+    readahead_note(small);
+    CHECK(readahead_drain(10000), "and it starts again");
+    readahead_stats(&s);
+    CHECK(s.done == 1 && s.bytes == 100, "(%u, %llu)", s.done, (unsigned long long)s.bytes);
+    readahead_stop();
+    readahead_set_pressure(memory_short);
+    readahead_note(big);
+    CHECK(readahead_drain(10000), "short memory still drains the queue");
+    readahead_stats(&s);
+    CHECK(s.under_pressure == 1 && s.bytes == 0 && s.failed == 0, "nothing is read while memory is short (%u, %llu)", s.under_pressure,
+          (unsigned long long)s.bytes);
+    readahead_set_pressure(NULL);
+    readahead_stop();
+    unlink(big);
+    unlink(small);
+    unlink(other);
+}
+
 /* ---- the player's retail Stream.tpa */
 
 typedef struct {
@@ -581,6 +635,7 @@ int main(int argc, char** argv) {
     test_synthetic_pool();
     test_limits_and_lifetime();
     test_read_only_file_and_foreign_files();
+    test_readahead();
     hle_shutdown();
     jpt_vpath_free(vp);
 

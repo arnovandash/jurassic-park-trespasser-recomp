@@ -1,0 +1,39 @@
+recomp32: plain guest memory accesses for lifted code (opt-in)
+
+- RECOMP_MEM_PLAIN drops volatile from MEM8/16/32/64, MEMF and MEMD, so the compiler can forward, merge and drop
+  guest loads and stores within one thread. Without it the accesses stay volatile.
+- For lifted code built without type-based aliasing; host code keeps the volatile accesses.
+
+---
+
+diff --git a/runtime/recomp32/recomp_types.h b/runtime/recomp32/recomp_types.h
+index 23bde03..e9eaf53 100644
+--- a/runtime/recomp32/recomp_types.h
++++ b/runtime/recomp32/recomp_types.h
+@@ -243,12 +243,20 @@ void     recomp_sti(void);
+ void     recomp_hlt(void);
+ void     recomp_set_seg(int sreg, uint32_t selector);
+ 
+-#define MEM8(addr)   (*(volatile uint8_t  *)ADDR(addr))
+-#define MEM16(addr)  (*(volatile uint16_t *)ADDR(addr))
+-#define MEM32(addr)  (*(volatile uint32_t *)ADDR(addr))
+-#define MEM64(addr)  (*(volatile uint64_t *)ADDR(addr))
+-#define MEMF(addr)   (*(volatile float    *)ADDR(addr))
+-#define MEMD(addr)   (*(volatile double   *)ADDR(addr))
++/* RECOMP_MEM_PLAIN (lifted code only, built without type-based aliasing): plain guest loads and stores, which the compiler
++ * may forward, merge or drop as one thread's instructions allow. Another thread's stores are seen after a call, a hook or
++ * a yield, which is where a host hands the guest over. */
++#ifdef RECOMP_MEM_PLAIN
++#define RECOMP_MEM_QUAL
++#else
++#define RECOMP_MEM_QUAL volatile
++#endif
++#define MEM8(addr)   (*(RECOMP_MEM_QUAL uint8_t  *)ADDR(addr))
++#define MEM16(addr)  (*(RECOMP_MEM_QUAL uint16_t *)ADDR(addr))
++#define MEM32(addr)  (*(RECOMP_MEM_QUAL uint32_t *)ADDR(addr))
++#define MEM64(addr)  (*(RECOMP_MEM_QUAL uint64_t *)ADDR(addr))
++#define MEMF(addr)   (*(RECOMP_MEM_QUAL float    *)ADDR(addr))
++#define MEMD(addr)   (*(RECOMP_MEM_QUAL double   *)ADDR(addr))
+ 
+ /* Set 32-bit values in memory (for rep stosd) */
+ static inline void MEMSET32(void* dst, uint32_t val, uint32_t count) {

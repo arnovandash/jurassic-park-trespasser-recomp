@@ -26,6 +26,10 @@ double jpt_fps_target(int limit, int vsync, double refresh_hz) {
     return fps;
 }
 
+int jpt_present_may_tear(int sync_interval, int chain_allows_tearing) { return sync_interval == 0 && chain_allows_tearing != 0; }
+
+int jpt_present_completed(long hr) { return hr == 0L || (unsigned long)hr == 0x087A0001ul; }
+
 unsigned jpt_frame_queue_depth(int threaded, unsigned frame_queue, int low_latency) {
     if (!threaded) return 0u;
     if (low_latency || frame_queue < 2u) return 1u;

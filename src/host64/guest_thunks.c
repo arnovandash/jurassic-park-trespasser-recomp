@@ -12,7 +12,7 @@ typedef struct {
     const char* name;
     ht_fn_t fn;
     void* user;
-    int argc, conv;
+    int argc, conv, batch_safe;
 } thunk_t;
 
 typedef struct {
@@ -22,6 +22,16 @@ typedef struct {
 
 static thunk_t* s_thunks;
 static int s_nthunks;
+static const int* s_batch_pending;
+static void (*s_batch_flush)(uint32_t va);
+static const char* const* s_safe_names;
+static unsigned s_safe_count;
+
+static int name_is_safe(const char* name) {
+    for (unsigned i = 0; name && i < s_safe_count; i++)
+        if (!strcmp(name, s_safe_names[i])) return 1;
+    return 0;
+}
 static object_t s_objects[MAX_OBJECTS];
 static int s_nobjects, s_live;
 static hos_rwlock_t s_lock = HOS_RWLOCK_INIT;
@@ -51,6 +61,7 @@ uint32_t ht_register(const char* name, ht_fn_t fn, int argc, int conv, void* use
         t->user = user;
         t->argc = argc;
         t->conv = conv;
+        t->batch_safe = name_is_safe(name);
         va = GM_THUNK_LO + HT_STRIDE * (uint32_t)s_nthunks++;
     }
     hos_unlock_wr(&s_lock);
@@ -65,6 +76,26 @@ static const thunk_t* lookup(uint32_t va) {
 }
 
 int ht_is_thunk(uint32_t va) { return lookup(va) != NULL; }
+
+void ht_batch_hook(const int* pending, void (*flush)(uint32_t va)) {
+    s_batch_pending = pending;
+    s_batch_flush = flush;
+}
+
+void ht_batch_flush(void) {
+    if (s_batch_pending && *s_batch_pending) s_batch_flush(0);
+}
+
+void ht_batch_safe_named(const char* const* names, unsigned count) {
+    s_safe_names = names;
+    s_safe_count = names ? count : 0;
+    for (int i = 0; i < s_nthunks; i++)
+        if (name_is_safe(s_thunks[i].name)) s_thunks[i].batch_safe = 1;
+}
+
+void ht_batch_safe(uint32_t va) {
+    if (lookup(va)) s_thunks[(va - GM_THUNK_LO) / HT_STRIDE].batch_safe = 1;
+}
 
 int ht_is_raw(uint32_t va) {
     const thunk_t* t = lookup(va);
@@ -89,6 +120,7 @@ int ht_invoke_ex(uint32_t va, uint32_t* esp, uint32_t ecx, uint32_t* eax, uint32
     uint32_t* stack_args = args;
     uint64_t r;
     if (!t) return 0;
+    if (s_batch_pending && *s_batch_pending && !t->batch_safe) s_batch_flush(va);
     if (t->conv == HT_THISCALL) {
         args[0] = ecx;
         stack_args = args + 1;

@@ -22,6 +22,8 @@ void lx_gdi_set_text_hook(int (*hook)(uint32_t hdc, int x, int y, uint32_t text,
 void lx_gdi_set_text_layer(int (*drawing)(void));
 /* The text hook is about to draw into this device box of hdc (tutorial prompts' tp_text_box). */
 void lx_gdi_text_box(uint32_t hdc, int x0, int y0, int x1, int y1);
+/* sink() hears of every GDI write before it is made: the surface's top row and the box it can change (NULL: anywhere). */
+void lx_gdi_set_draw_sink(void (*sink)(const uint8_t* bits, const int32_t* box));
 /* An aliased copy of a guest font at an lfHeight; a bold stand-in when the token is stale. */
 uint32_t lx_gdi_font_resized(uint32_t font, int height);
 int lx_gdi_text_width(uint32_t font, const char* s, int count);

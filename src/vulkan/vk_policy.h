@@ -68,6 +68,7 @@ typedef struct {
     int32_t graphics_queue_family;
     int32_t present_queue_family;
     int has_swapchain_ext;
+    int has_memory_budget; /* VK_EXT_memory_budget */
     int has_anisotropy;
     float max_anisotropy;
     int has_fill_non_solid;
@@ -198,6 +199,8 @@ int jpt_vk_plan_image_barrier(VkImageLayout old_layout, VkImageLayout new_layout
 
 void jpt_vk_compute_geometry(uint32_t guest_w, uint32_t guest_h, uint32_t internal_w, uint32_t internal_h,
                              uint32_t window_w, uint32_t window_h, int stretch, jpt_vk_frame_geometry_t* out);
+/* norm (x0, y0, x1, y1 in [0..1] of the whole window) in the window's pixels, each edge rounded to the nearest. */
+void jpt_vk_window_area(const float norm[4], uint32_t window_w, uint32_t window_h, jpt_render_rect_t* out);
 
 int jpt_vk_lifetime_is_clean(const jpt_vk_lifetime_t* lt);
 int jpt_vk_lifetime_total_objects(const jpt_vk_lifetime_t* lt);

@@ -15,7 +15,8 @@ typedef struct {
 
 typedef struct {
     fm_hist_t interval;
-    unsigned long long rendered, stalls, gpu_n, elapsed_n, threaded;
+    unsigned long long rendered, stalls, gpu_n, elapsed_n, threaded, stage_n;
+    double stage_sum[FM_GPU_STAGES];
     double cpu_sum, cpu_max, present_sum, present_max, gpu_sum, gpu_max, elapsed_sum, elapsed_max;
     double producer_sum, pacing_sum, swap_sum;
     unsigned depth_max;
@@ -23,9 +24,25 @@ typedef struct {
     double timers[FM_TIMERS];
 } fm_acc_t;
 
+const double fm_pacing_limit_ms[FM_PACING_LIMITS] = { 16.67, 20.0, 25.0, 33.33, 50.0, 100.0 };
+const unsigned fm_pacing_span_s[FM_PACING_SPANS] = { 1u, 5u, 10u };
+
+#define PACING_BUCKET_MS 100.0
+#define PACING_BUCKETS 100u /* the longest span */
+
+typedef struct {
+    fm_pacing_t out;
+    double sum[PACING_BUCKETS];
+    unsigned n[PACING_BUCKETS];
+    unsigned head, filled, open_n;
+    double open_sum;
+    int memory_low;
+    double memory_mb;
+} fm_pace_t;
+
 static struct {
     int started, detail, render_thread;
-    double last_now, window_start[2], pending_present, pending_producer, pending_pacing, pending_swap;
+    double first_now, last_now, window_start[2], pending_present, pending_producer, pending_pacing, pending_swap;
     unsigned depth;
     unsigned gameplay_run;
     int last_gameplay;
@@ -36,6 +53,7 @@ static struct {
     double section_prev[PS_COUNT];
     fm_acc_t open[FM_SCOPES];
     fm_acc_t last[2];
+    fm_pace_t pace;
 } F;
 
 static void hist_add(fm_hist_t* h, double ms) {
@@ -108,6 +126,12 @@ void fm_set_detail(int on) { F.detail = on != 0; }
 
 int fm_detail(void) { return F.detail; }
 
+static int s_deep;
+
+void fm_set_deep(int on) { s_deep = on != 0; }
+
+int fm_deep(void) { return s_deep; }
+
 void fm_count(fm_counter_t c, uint64_t n) {
     if ((unsigned)c < FM_COUNTERS) F.counters[c] += n;
 }
@@ -136,6 +160,27 @@ static void gpu_add(double ms, int elapsed) {
 void fm_gpu_sample(double ms) { gpu_add(ms, 0); }
 
 void fm_gpu_elapsed_sample(double ms) { gpu_add(ms, 1); }
+
+void fm_gpu_stage_sample(const double* ms) {
+    for (int s = 0; s < FM_SCOPES; s++) {
+        fm_acc_t* a = &F.open[s];
+        if (s == FM_SCOPE_GAMEPLAY && F.gameplay_run < FM_WARMUP_FRAMES) continue;
+        a->stage_n++;
+        for (int k = 0; k < FM_GPU_STAGES; k++)
+            if (ms[k] > 0.0 && ms[k] < 1e6) a->stage_sum[k] += ms[k];
+    }
+}
+
+void fm_gpu_stage_sample_sums(double scene_ms, double post_ms, double ao_ms, double window_ms, double samples) {
+    double stages[FM_GPU_STAGES] = { 0 }, compose;
+    if (!(samples >= 1.0)) return;
+    compose = post_ms - ao_ms - window_ms;
+    stages[FM_GPU_SCENE] = scene_ms / samples;
+    stages[FM_GPU_COMPOSE] = compose > 0.0 ? compose / samples : 0.0;
+    stages[FM_GPU_AO] = ao_ms / samples;
+    stages[FM_GPU_WINDOW] = window_ms / samples;
+    fm_gpu_stage_sample(stages);
+}
 
 int fm_gpu_ring_next(const fm_gpu_ring_t* r, int wanted) {
     if (!wanted || r->open || r->pending[r->next % FM_GPU_RING]) return -1;
@@ -195,6 +240,9 @@ void fm_sample_sections(void) {
     fm_time(FM_T_PHYSICS, d[PS_PHYSICS_HUMAN_IDOF] + d[PS_PHYSICS_ANIMAL_IDOF]);
     fm_time(FM_T_AI, d[PS_AI]);
     fm_time(FM_T_CPU_POLYGONS, d[PS_CPU_POLYGONS]);
+    fm_time(FM_T_RASTER_LOCK, d[PS_RASTER_LOCK]);
+    fm_time(FM_T_DRAW_RECORD, d[PS_DRAW_RECORD]);
+    fm_time(FM_T_DRAW_REPLAY, d[PS_DRAW_REPLAY]);
 }
 
 static void frame_into(fm_acc_t* a, double interval, double cpu, double present, int stall) {
@@ -214,6 +262,91 @@ static void frame_into(fm_acc_t* a, double interval, double cpu, double present,
     for (int i = 0; i < FM_TIMERS; i++) a->timers[i] += F.timers[i];
 }
 
+static void pace_restart(void) {
+    F.pace.filled = F.pace.open_n = 0;
+    F.pace.open_sum = 0.0;
+}
+
+/* Spans are whole 100 ms buckets of one gameplay run, so a stall or a menu never joins two runs. */
+static void pace_bucket_closed(double now_ms) {
+    fm_pace_t* p = &F.pace;
+    p->sum[p->head] = p->open_sum;
+    p->n[p->head] = p->open_n;
+    p->head = (p->head + 1u) % PACING_BUCKETS;
+    if (p->filled < PACING_BUCKETS) p->filled++;
+    p->open_sum = 0.0;
+    p->open_n = 0;
+    for (int s = 0; s < FM_PACING_SPANS; s++) {
+        const unsigned want = (unsigned)(fm_pacing_span_s[s] * 1000.0 / PACING_BUCKET_MS + 0.5);
+        double sum = 0.0;
+        unsigned long long n = 0;
+        if (p->filled < want) continue;
+        for (unsigned k = 1; k <= want; k++) {
+            const unsigned at = (p->head + PACING_BUCKETS - k) % PACING_BUCKETS;
+            sum += p->sum[at];
+            n += p->n[at];
+        }
+        if (n && sum / (double)n > p->out.worst_ms[s]) {
+            p->out.worst_ms[s] = sum / (double)n;
+            p->out.worst_end_s[s] = (now_ms - F.first_now) / 1000.0;
+        }
+    }
+}
+
+static void keep_slow(double now_ms, double interval, double cpu, double present) {
+    fm_pacing_t* o = &F.pace.out;
+    fm_slow_frame_t* f;
+    unsigned at = o->kept;
+    if (o->kept == FM_SLOW_KEEP) {
+        if (interval <= o->slow[FM_SLOW_KEEP - 1u].interval_ms) return;
+        at = FM_SLOW_KEEP - 1u;
+    } else {
+        o->kept++;
+    }
+    for (; at > 0 && o->slow[at - 1u].interval_ms < interval; at--) o->slow[at] = o->slow[at - 1u];
+    f = &o->slow[at];
+    f->at_s = (now_ms - F.first_now) / 1000.0;
+    f->interval_ms = interval;
+    f->cpu_ms = cpu;
+    f->present_ms = present;
+    f->queue_wait_ms = F.pending_producer;
+    f->pacing_wait_ms = F.pending_pacing;
+    f->swap_wait_ms = F.pending_swap;
+    f->memory_low = F.pace.memory_low;
+    f->memory_available_mb = F.pace.memory_mb;
+    memcpy(f->timers, F.timers, sizeof f->timers);
+    memcpy(f->counters, F.counters, sizeof f->counters);
+}
+
+static void pace_frame(double now_ms, double interval, double cpu, double present) {
+    fm_pace_t* p = &F.pace;
+    p->out.frames++;
+    p->out.memory_low_frames += p->memory_low != 0;
+    for (int i = 0; i < FM_PACING_LIMITS; i++) p->out.over[i] += interval > fm_pacing_limit_ms[i];
+    {
+        fm_budget_class_t* c = interval > FM_BUDGET_MS ? &p->out.over_budget : &p->out.within_budget;
+        c->frames++;
+        c->interval_ms += interval;
+        for (int i = 0; i < FM_TIMERS; i++) c->timers[i] += F.timers[i];
+        for (int i = 0; i < FM_COUNTERS; i++) c->counters[i] += F.counters[i];
+    }
+    if (interval > FM_SLOW_FRAME_MS) {
+        p->out.slow_frames++;
+        p->out.slow_memory_low += p->memory_low != 0;
+        keep_slow(now_ms, interval, cpu, present);
+    }
+    p->open_sum += interval;
+    p->open_n++;
+    if (p->open_sum >= PACING_BUCKET_MS) pace_bucket_closed(now_ms);
+}
+
+void fm_note_memory(int low, double available_mb) {
+    F.pace.memory_low = low != 0;
+    F.pace.memory_mb = available_mb;
+}
+
+void fm_pacing(fm_pacing_t* out) { *out = F.pace.out; }
+
 static void clear_frame(void) {
     memset(F.counters, 0, sizeof F.counters);
     memset(F.timers, 0, sizeof F.timers);
@@ -232,7 +365,7 @@ unsigned fm_frame_presented(double now_ms, int gameplay) {
     fm_sample_sections();
     if (!F.started) {
         F.started = 1;
-        F.last_now = F.window_start[0] = F.window_start[1] = now_ms;
+        F.first_now = F.last_now = F.window_start[0] = F.window_start[1] = now_ms;
         clear_frame();
         return 0;
     }
@@ -253,11 +386,15 @@ unsigned fm_frame_presented(double now_ms, int gameplay) {
         if (F.gameplay_run >= FM_WARMUP_FRAMES) {
             frame_into(&F.open[FM_SCOPE_GAMEPLAY], interval, cpu, present, 0);
             F.last_gameplay = 1;
+            pace_frame(now_ms, interval, cpu, present);
         } else {
             F.gameplay_run++;
+            F.pace.out.warmup_frames++;
         }
     } else {
         F.gameplay_run = 0;
+        F.pace.out.stall_frames += gameplay != 0;
+        pace_restart();
     }
     clear_frame();
     for (int w = 0; w < 2; w++) {
@@ -297,6 +434,8 @@ void fm_summary(fm_scope_t scope, fm_summary_t* out) {
         out->gpu_ms = a->gpu_sum / (double)a->gpu_n;
         out->gpu_max_ms = a->gpu_max;
     }
+    out->gpu_stage_samples = a->stage_n;
+    for (int k = 0; a->stage_n && k < FM_GPU_STAGES; k++) out->gpu_stage_ms[k] = a->stage_sum[k] / (double)a->stage_n;
     out->gpu_elapsed_samples = a->elapsed_n;
     if (a->elapsed_n) {
         out->gpu_elapsed_ms = a->elapsed_sum / (double)a->elapsed_n;
@@ -356,26 +495,34 @@ void fm_format_timing(const fm_summary_t* s, const char* label, char* out, size_
 void fm_format_work(const fm_summary_t* s, char* out, size_t cap) {
     const double* c = s->per_frame;
     const double* t = s->timer_ms;
-    char textures[64], pipelines[64], inside[24];
+    char textures[112], pipelines[64], inside[24];
+    size_t used;
     if (!cap) return;
     if (c[FM_READBACK_BYTES] > 0.0 && c[FM_READBACK_WANTED_BYTES] > 0.0)
         snprintf(inside, sizeof inside, "%.0f%%", 100.0 * c[FM_READBACK_WANTED_BYTES] / c[FM_READBACK_BYTES]);
     else
         snprintf(inside, sizeof inside, "n/a");
     hit_rate(c[FM_TEXTURE_HITS], c[FM_TEXTURE_MISSES], textures, sizeof textures);
+    used = strlen(textures);
+    if (c[FM_GPU_TEXTURES_CREATED] > 0.0)
+        snprintf(textures + used, sizeof textures - used, "; GPU textures created %.2f per frame", c[FM_GPU_TEXTURES_CREATED]);
     hit_rate(c[FM_PIPELINE_HITS], c[FM_PIPELINE_MISSES], pipelines, sizeof pipelines);
     snprintf(out, cap, "per frame: draw calls %.0f, batches %.1f, state changes %.0f (redundant sets %.0f, batch breaks "
              "%.1f, %.1f of them to the same GPU state), texture/sampler binds %.1f/%.1f | uploads %.2f (%.3f MB, %.2f "
              "skipped as identical), GPU copies %.2f (%.2f MB), readbacks %.3f (%.3f MB, %s inside the asked "
              "rectangle, %.2f ms, %.2f ms waiting for the GPU), CPU accesses served without readback %.2f | CPU polygons "
              "%.1f, GPU polygons %.1f, CPU fallbacks %.2f | texture cache %s, pipeline cache %s | submit %.2f ms, "
-             "uploads %.2f ms, composite %.2f ms | terrain %.2f ms, physics %.2f ms, AI %.2f ms, CPU polygons %.2f ms",
+             "uploads %.2f ms, composite %.2f ms | terrain %.2f ms, physics %.2f ms, AI %.2f ms, DrawPolygon (inclusive of its draws, "
+             "walkers and Locks) %.2f ms, of it CPU polygon Locks %.2f ms over %.0f px per frame | texture uploads: new %.2f, "
+             "whole %.2f, dirty rectangle %.2f, made dynamic %.3f | DrawPrimitive recorded %.2f ms + replayed %.2f ms",
              c[FM_DRAW_CALLS], c[FM_BATCHES], c[FM_STATE_CHANGES], c[FM_STATE_REDUNDANT], c[FM_STATE_BREAKS],
              c[FM_STATE_BREAKS_SAME], c[FM_TEXTURE_BINDS], c[FM_SAMPLER_BINDS], c[FM_UPLOADS], c[FM_UPLOAD_BYTES] / 1048576.0,
              c[FM_UPLOADS_IDENTICAL], c[FM_COPIES], c[FM_COPY_BYTES] / 1048576.0, c[FM_READBACKS],
              c[FM_READBACK_BYTES] / 1048576.0, inside, t[FM_T_READBACK], t[FM_T_SYNC], c[FM_READBACKS_AVOIDED],
              c[FM_CPU_POLYGONS], c[FM_GPU_POLYGONS], c[FM_CPU_FALLBACKS], textures, pipelines, t[FM_T_SUBMIT],
-             t[FM_T_UPLOAD], t[FM_T_COMPOSITE], t[FM_T_TERRAIN], t[FM_T_PHYSICS], t[FM_T_AI], t[FM_T_CPU_POLYGONS]);
+             t[FM_T_UPLOAD], t[FM_T_COMPOSITE], t[FM_T_TERRAIN], t[FM_T_PHYSICS], t[FM_T_AI], t[FM_T_CPU_POLYGONS],
+             t[FM_T_RASTER_LOCK], c[FM_CPU_POLYGON_PIXELS], c[FM_UPLOADS_NEW], c[FM_UPLOADS_FULL], c[FM_UPLOADS_PARTIAL],
+             c[FM_UPLOADS_DEMOTED], t[FM_T_DRAW_RECORD], t[FM_T_DRAW_REPLAY]);
 }
 
 void fm_format_overlay(const fm_summary_t* s, char* out, size_t cap) {
@@ -428,25 +575,54 @@ void fm_set_clock_cost(double ns) { s_clock_ns = ns; }
 int fm_format_guest(const fm_summary_t* s, double clock_ns, char* out, size_t cap) {
     const double* c = s->per_frame;
     const double* t = s->timer_ms;
+    int n;
     if (!cap) return 0;
     out[0] = 0;
     if (!s->frames || c[FM_GUEST_IMPORTS] <= 0.0) return 0;
-    snprintf(out, cap, "guest thread per frame (exclusive): lifted code %.2f ms, host imports %.2f ms (%.0f calls, %.2f us each), "
-             "machine released %.2f ms (sleeps, waits, yields), machine lock wait %.2f ms | profiling about %.3f ms "
-             "(%.0f clock reads of %.0f ns)",
-             t[FM_T_GUEST_LIFTED], t[FM_T_GUEST_IMPORTS], c[FM_GUEST_IMPORTS], 1000.0 * t[FM_T_GUEST_IMPORTS] / c[FM_GUEST_IMPORTS],
-             t[FM_T_GUEST_RELEASED], t[FM_T_GUEST_MACHINE], c[FM_GUEST_CLOCK_READS] * clock_ns / 1e6, c[FM_GUEST_CLOCK_READS], clock_ns);
+    n = snprintf(out, cap, "guest thread per frame (exclusive): lifted code %.2f ms, host imports %.2f ms (%.0f calls, %.2f us each), "
+                 "machine released %.2f ms (sleeps, waits, yields), machine lock wait %.2f ms | profiling about %.3f ms "
+                 "(%.0f clock reads of %.0f ns)",
+                 t[FM_T_GUEST_LIFTED], t[FM_T_GUEST_IMPORTS], c[FM_GUEST_IMPORTS], 1000.0 * t[FM_T_GUEST_IMPORTS] / c[FM_GUEST_IMPORTS],
+                 t[FM_T_GUEST_RELEASED], t[FM_T_GUEST_MACHINE], c[FM_GUEST_CLOCK_READS] * clock_ns / 1e6, c[FM_GUEST_CLOCK_READS], clock_ns);
+    if (t[FM_T_GUEST_ON_CPU] > 0.0 && n > 0 && (size_t)n < cap) {
+        const double working = t[FM_T_GUEST_LIFTED] + t[FM_T_GUEST_IMPORTS];
+        snprintf(out + n, cap - (size_t)n, " | on a processor %.2f ms; lifted code and imports %.2f ms, so at least %.2f ms of them "
+                 "preempted or paging", t[FM_T_GUEST_ON_CPU], working, working > t[FM_T_GUEST_ON_CPU] ? working - t[FM_T_GUEST_ON_CPU] : 0.0);
+    }
     return 1;
 }
 
 int fm_format_flip(const fm_summary_t* s, char* out, size_t cap) {
+    const double* c = s->per_frame;
     const double* t = s->timer_ms;
+    char skipped[96] = "", parallel[64] = "";
     if (!cap) return 0;
     out[0] = 0;
     if (!s->frames || t[FM_T_FLIP_PRESENT] <= 0.0) return 0;
+    if (c[FM_TARGET_FILL_SKIPPED_PIXELS] > 0.0)
+        snprintf(skipped, sizeof skipped, " (%.2f Mpx already marked%s)", c[FM_TARGET_FILL_SKIPPED_PIXELS] / 1e6,
+                 c[FM_TARGET_PARALLEL_FILLS] > 0.0 ? ", in tile bands on the workers" : "");
+    if (c[FM_TARGET_PARALLEL_SCANS] > 0.0)
+        snprintf(parallel, sizeof parallel, " (%.2f compares in bands on the workers)", c[FM_TARGET_PARALLEL_SCANS]);
     snprintf(out, cap, "Flip per frame: target sync %.2f ms, frontend %.2f ms, host layer %.2f ms, renderer frame %.2f ms (of it the HUD and "
-             "menus recorded for the GPU %.2f ms)",
-             t[FM_T_FLIP_TARGET], t[FM_T_FLIP_FRONTEND], t[FM_T_FLIP_HOST_LAYER], t[FM_T_FLIP_PRESENT], t[FM_T_FLIP_PANEL]);
+             "menus recorded for the GPU %.2f ms) | target CPU copy: %.2f Mpx set by captures%s, %.2f Mpx compared%s",
+             t[FM_T_FLIP_TARGET], t[FM_T_FLIP_FRONTEND], t[FM_T_FLIP_HOST_LAYER], t[FM_T_FLIP_PRESENT], t[FM_T_FLIP_PANEL],
+             c[FM_TARGET_FILLED_PIXELS] / 1e6, skipped, c[FM_TARGET_SCANNED_PIXELS] / 1e6, parallel);
+    return 1;
+}
+
+int fm_format_gpu_stages(const fm_summary_t* s, char* out, size_t cap) {
+    const double* g = s->gpu_stage_ms;
+    double sum = 0.0;
+    if (!cap) return 0;
+    out[0] = 0;
+    if (!s->gpu_stage_samples) return 0;
+    for (int k = 0; k < FM_GPU_STAGES; k++) sum += g[k];
+    snprintf(out, cap, "GPU timeline per frame (%llu frames, timestamps read back later): scene draws %.2f ms, water composition "
+             "%.2f, picture copy and gamma %.2f, ambient occlusion and geometry overlay %.2f, window pass %.2f | stages %.2f ms, whole "
+             "frame %.2f ms (waits for the CPU count in the stage that was open)",
+             s->gpu_stage_samples, g[FM_GPU_SCENE], g[FM_GPU_WATER], g[FM_GPU_COMPOSE], g[FM_GPU_AO], g[FM_GPU_WINDOW], sum,
+             s->gpu_elapsed_ms);
     return 1;
 }
 
@@ -473,11 +649,12 @@ int fm_format_resources(const fm_summary_t* s, unsigned workers, char* out, size
                  c[FM_REC_OTHER_BYTES] / mb);
     else
         snprintf(recorded, sizeof recorded, "n/a (no command lists recorded)");
-    snprintf(out, cap, "resources per frame: texture preparation %.3f ms (conversion %.3f, mipmaps %.3f) | GPU copies: "
+    snprintf(out, cap, "resources per frame: texture preparation %.3f ms (conversion %.3f, mipmaps %.3f; %.2f textures in row bands on "
+             "the workers) | GPU copies: "
              "presented-picture history %.2f MB, water scene %.2f MB, MSAA resolves %.2f MB, texture moves %.2f MB | "
              "recorded upload data: %s | shader and pipeline builds %.3f (%.3f from a persistent cache), first use in a "
              "frame %.3f (%.3f ms), %u worker threads",
-             t[FM_T_TEX_PREP_GUEST], t[FM_T_TEX_CONVERT], t[FM_T_TEX_MIPS], c[FM_COPY_HISTORY_BYTES] / mb,
+             t[FM_T_TEX_PREP_GUEST], t[FM_T_TEX_CONVERT], t[FM_T_TEX_MIPS], c[FM_TEXTURE_BANDED_UPLOADS], c[FM_COPY_HISTORY_BYTES] / mb,
              c[FM_COPY_WATER_BYTES] / mb, c[FM_COPY_RESOLVE_BYTES] / mb, c[FM_COPY_TEXTURE_BYTES] / mb, recorded,
              c[FM_SHADER_BUILDS], c[FM_SHADER_CACHE_HITS], c[FM_FIRST_USE_BUILDS], t[FM_T_FIRST_USE_BUILD], workers);
     return 1;
@@ -495,13 +672,150 @@ static void log_scope(fm_log_fn log, fm_scope_t scope, const char* label) {
     if (fm_format_threading(&s, line, sizeof line)) log(line);
     if (fm_format_guest(&s, s_clock_ns, line, sizeof line)) log(line);
     if (fm_format_flip(&s, line, sizeof line)) log(line);
+    if (fm_format_gpu_stages(&s, line, sizeof line)) log(line);
     if (fm_format_resources(&s, s_resource_workers, line, sizeof line)) log(line);
 }
 
+int fm_format_pacing(const fm_pacing_t* p, char* out, size_t cap) {
+    int n;
+    size_t at;
+    if (!cap) return 0;
+    out[0] = 0;
+    if (!p->frames) return 0;
+    n = snprintf(out, cap, "gameplay pacing: %llu frames (+%llu warm-up, +%llu stalls: %llu frames in a level) | over", p->frames,
+                 p->warmup_frames, p->stall_frames, p->frames + p->warmup_frames + p->stall_frames);
+    for (int i = 0; i < FM_PACING_LIMITS && n > 0 && (size_t)n < cap; i++) {
+        at = (size_t)n;
+        n += snprintf(out + at, cap - at, "%s %.2f ms %llu (%.2f%%)", i ? "," : "", fm_pacing_limit_ms[i], p->over[i],
+                      100.0 * (double)p->over[i] / (double)p->frames);
+    }
+    for (int s = 0; s < FM_PACING_SPANS && n > 0 && (size_t)n < cap; s++) {
+        at = (size_t)n;
+        if (p->worst_ms[s] > 0.0)
+            n += snprintf(out + at, cap - at, "%s %u s %.2f ms (%.1f fps) ending at %.1f s", s ? "," : " | slowest sustained",
+                          fm_pacing_span_s[s], p->worst_ms[s], 1000.0 / p->worst_ms[s], p->worst_end_s[s]);
+        else
+            n += snprintf(out + at, cap - at, "%s %u s n/a", s ? "," : " | slowest sustained", fm_pacing_span_s[s]);
+    }
+    if (n > 0 && (size_t)n < cap)
+        snprintf(out + n, cap - (size_t)n, " | frames over %.2f ms with memory low: %llu of %llu (memory low for %llu frames)",
+                 FM_SLOW_FRAME_MS, p->slow_memory_low, p->slow_frames, p->memory_low_frames);
+    return 1;
+}
+
+static const struct {
+    fm_timer_t t;
+    const char* name;
+} k_held[] = {
+    { FM_T_GUEST_LIFTED, "lifted" },       { FM_T_GUEST_IMPORTS, "imports" },     { FM_T_GUEST_RELEASED, "released" },
+    { FM_T_GUEST_MACHINE, "machine wait" }, { FM_T_TERRAIN, "terrain" },          { FM_T_PHYSICS, "physics" },
+    { FM_T_AI, "AI" },                     { FM_T_CPU_POLYGONS, "DrawPolygon" }, { FM_T_RASTER_LOCK, "CPU polygon Locks" },
+    { FM_T_DRAW_RECORD, "draw record" },   { FM_T_DRAW_REPLAY, "draw replay" },
+    { FM_T_UPLOAD, "upload" },
+    { FM_T_READBACK, "readback" },         { FM_T_SYNC, "GPU sync" },             { FM_T_FLIP_TARGET, "Flip target" },
+    { FM_T_FLIP_PRESENT, "Flip renderer" }, { FM_T_TEX_PREP_GUEST, "texture prep" }, { FM_T_FIRST_USE_BUILD, "first-use builds" },
+};
+
+static const struct {
+    fm_counter_t c;
+    const char* name;
+} k_budget_counters[] = {
+    { FM_DRAW_CALLS, "draw calls" }, { FM_BATCHES, "batches" }, { FM_CPU_POLYGONS, "CPU polygons" }, { FM_GUEST_IMPORTS, "imports" },
+    { FM_UPLOADS, "uploads" },       { FM_FILE_READS, "file reads" },
+};
+
+#define BUDGET_TIMERS (sizeof k_held / sizeof k_held[0])
+#define BUDGET_COUNTERS (sizeof k_budget_counters / sizeof k_budget_counters[0])
+
+int fm_format_budget(const fm_pacing_t* p, char* out, size_t cap) {
+    const fm_budget_class_t *in = &p->within_budget, *over = &p->over_budget;
+    double in_ms, over_ms, grow[BUDGET_TIMERS];
+    size_t order[BUDGET_TIMERS], n, at;
+    int w;
+    if (!cap) return 0;
+    out[0] = 0;
+    if (!over->frames) return 0;
+    in_ms = in->frames ? in->interval_ms / (double)in->frames : 0.0;
+    over_ms = over->interval_ms / (double)over->frames;
+    for (size_t i = 0; i < BUDGET_TIMERS; i++) {
+        const double a = in->frames ? in->timers[k_held[i].t] / (double)in->frames : 0.0;
+        grow[i] = over->timers[k_held[i].t] / (double)over->frames - a;
+        order[i] = i;
+    }
+    for (size_t i = 1; i < BUDGET_TIMERS; i++)
+        for (size_t k = i; k > 0 && grow[order[k]] > grow[order[k - 1u]]; k--) {
+            const size_t swap = order[k];
+            order[k] = order[k - 1u];
+            order[k - 1u] = swap;
+        }
+    w = snprintf(out, cap, "gameplay frame budget %.2f ms: inside %llu frames (%.1f%%) mean %.2f ms | over %llu (%.1f%%) mean %.2f ms | growth of an over-budget frame:",
+                 FM_BUDGET_MS, in->frames, 100.0 * (double)in->frames / (double)(in->frames + over->frames), in_ms, over->frames,
+                 100.0 * (double)over->frames / (double)(in->frames + over->frames), over_ms);
+    for (n = 0; n < 5 && w > 0 && (size_t)w < cap && grow[order[n]] > 0.005; n++) {
+        const size_t i = order[n];
+        at = (size_t)w;
+        w += snprintf(out + at, cap - at, "%s %s %+.2f ms", n ? "," : "", k_held[i].name, grow[i]);
+    }
+    if (n == 0 && w > 0 && (size_t)w < cap) w += snprintf(out + (size_t)w, cap - (size_t)w, " no measured timer");
+    for (size_t i = 0; i < BUDGET_COUNTERS && w > 0 && (size_t)w < cap; i++) {
+        const fm_counter_t c = k_budget_counters[i].c;
+        at = (size_t)w;
+        w += snprintf(out + at, cap - at, "%s %s %.1f -> %.1f", i ? "," : " | per frame inside -> over:", k_budget_counters[i].name,
+                      in->frames ? (double)in->counters[c] / (double)in->frames : 0.0, (double)over->counters[c] / (double)over->frames);
+    }
+    return 1;
+}
+
+void fm_format_slow_frame(const fm_slow_frame_t* f, unsigned rank, char* out, size_t cap) {
+    int top[3] = { -1, -1, -1 };
+    char held[160] = "", memory[64], on_cpu[64] = "", waits[96] = "";
+    size_t used = 0;
+    if (!cap) return;
+    if (f->timers[FM_T_GUEST_ON_CPU] > 0.0)
+        snprintf(on_cpu, sizeof on_cpu, ", guest thread on a processor %.2f ms", f->timers[FM_T_GUEST_ON_CPU]);
+    if (f->queue_wait_ms > 0.0 || f->pacing_wait_ms > 0.0 || f->swap_wait_ms > 0.0)
+        snprintf(waits, sizeof waits, ", waited: queue %.2f ms, pacing %.2f ms, swap chain %.2f ms", f->queue_wait_ms,
+                 f->pacing_wait_ms, f->swap_wait_ms);
+    for (int i = 0; i < (int)(sizeof k_held / sizeof k_held[0]); i++) {
+        const double ms = f->timers[k_held[i].t];
+        if (ms <= 0.0) continue;
+        for (int k = 0; k < 3; k++) {
+            if (top[k] >= 0 && f->timers[k_held[top[k]].t] >= ms) continue;
+            for (int m = 2; m > k; m--) top[m] = top[m - 1];
+            top[k] = i;
+            break;
+        }
+    }
+    for (int k = 0; k < 3 && top[k] >= 0 && used < sizeof held; k++)
+        used += (size_t)snprintf(held + used, sizeof held - used, "%s%s %.2f ms", k ? ", " : "", k_held[top[k]].name,
+                                 f->timers[k_held[top[k]].t]);
+    if (f->memory_available_mb > 0.0 || f->memory_low)
+        snprintf(memory, sizeof memory, "memory %s, %.0f MB available", f->memory_low ? "low" : "normal", f->memory_available_mb);
+    else
+        snprintf(memory, sizeof memory, "memory n/a");
+    snprintf(out, cap, "slow frame #%u at %.3f s: %.2f ms (CPU %.2f ms, present %.2f ms%s%s) | largest: %s | %llu draws, %llu uploads "
+             "(%.1f KB), %llu readbacks, %llu shader builds, %llu file reads (%.1f KB) | %s",
+             rank, f->at_s, f->interval_ms, f->cpu_ms, f->present_ms, on_cpu, waits, top[0] >= 0 ? held : "n/a",
+             (unsigned long long)f->counters[FM_DRAW_CALLS], (unsigned long long)f->counters[FM_UPLOADS],
+             f->counters[FM_UPLOAD_BYTES] / 1024.0, (unsigned long long)f->counters[FM_READBACKS],
+             (unsigned long long)f->counters[FM_SHADER_BUILDS], (unsigned long long)f->counters[FM_FILE_READS],
+             f->counters[FM_FILE_READ_BYTES] / 1024.0, memory);
+}
+
 void fm_log_summary(fm_log_fn log) {
+    fm_pacing_t p;
+    char line[1600];
     if (!log) return;
     log_scope(log, FM_SCOPE_SESSION, "session");
     log_scope(log, FM_SCOPE_GAMEPLAY, "gameplay (after 120 frames in a level, stalls left out)");
+    fm_pacing(&p);
+    if (!fm_format_pacing(&p, line, sizeof line)) return;
+    log(line);
+    if (fm_format_budget(&p, line, sizeof line)) log(line);
+    for (unsigned i = 0; i < p.kept; i++) {
+        fm_format_slow_frame(&p.slow[i], i + 1u, line, sizeof line);
+        log(line);
+    }
 }
 
 int fm_overlay_next(int mode) { return mode >= 0 && mode < FM_OVERLAY_MODES - 1 ? mode + 1 : FM_OVERLAY_OFF; }

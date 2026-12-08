@@ -48,6 +48,7 @@ GUEST_OVERRIDE(00475F60, REQUIRED) /* CPartition::bAddChild, official Patch 1.1 
 GUEST_OVERRIDE(00477A40, REQUIRED) /* CPartition::bInRange (engine_limits.c) */
 GUEST_OVERRIDE(00477E00, REQUIRED) /* combined culling (engine_limits.c) */
 GUEST_OVERRIDE(00478A30, REQUIRED) /* CPartition::bFlagCacheable (engine_limits.c) */
+GUEST_OVERRIDE(0048F760, OPTIONAL) /* mesh points to camera space (geometry_kernels.c) */
 GUEST_OVERRIDE(00492200, REQUIRED) /* CTextureNode::SetTextureMemSize (engine_limits.c) */
 GUEST_OVERRIDE(0049E530, REQUIRED) /* CQuadRootTIN::Update (terrain_quality.c) */
 GUEST_OVERRIDE(004EDFA0, REQUIRED) /* physics box set-up, official Patch 1.1 fix (patch117_physics.c) */
@@ -68,11 +69,16 @@ GUEST_OVERRIDE(00514FE0, REQUIRED) /* CAGPTextureMemManager::AllocateMemory (eng
 GUEST_OVERRIDE(005194F0, OPTIONAL) /* CMesh::Render (geometry_guest.c) */
 GUEST_OVERRIDE(0051FD90, REQUIRED) /* CCamera::SetProperties (widescreen.c) */
 GUEST_OVERRIDE(005242C0, OPTIONAL) /* CSkyRender::DrawD3D, Enhanced sky (ce_graphics.c) */
+GUEST_OVERRIDE(0052B250, OPTIONAL) /* render polygon sort, quicksort loop (polygon_sort.c) */
+GUEST_OVERRIDE(0052B340, OPTIONAL) /* render polygon sort, insertion sort (polygon_sort.c) */
+GUEST_OVERRIDE(0052B3B0, OPTIONAL) /* render polygon sort, unguarded insertion sort (polygon_sort.c) */
+GUEST_OVERRIDE(0053A4A0, OPTIONAL) /* render polygon bounds (render_bounds.c) */
 GUEST_OVERRIDE(00543830, REQUIRED) /* bShouldCache (engine_limits.c) */
 GUEST_OVERRIDE(00547710, REQUIRED) /* CRenderCache::SetTextureMemSize (engine_limits.c) */
 GUEST_OVERRIDE(005477E0, REQUIRED) /* CRenderCache::SetParameters (engine_limits.c) */
 GUEST_OVERRIDE(00559240, OPTIONAL) /* Direct3D polygon submission (polygon_submit.c) */
 GUEST_OVERRIDE(0055A4E0, REQUIRED) /* UploadPolygonArray (texture_streaming.c) */
+GUEST_OVERRIDE(0055DD20, OPTIONAL) /* render polygon occlusion pass (polygon_partition.c) */
 GUEST_OVERRIDE(0055F540, REQUIRED) /* CScreenRenderDWI::DrawPolygon (cpu_polygons.c) */
 GUEST_OVERRIDE(00563890, REQUIRED) /* flat primitive (cpu_polygons.c) */
 GUEST_OVERRIDE(005668C0, REQUIRED) /* texture primitive, linear (cpu_polygons.c) */
@@ -87,5 +93,6 @@ GUEST_OVERRIDE(00607E90, OPTIONAL) /* CWorld::DeferredLoad, CE level transitions
 GUEST_OVERRIDE(0060E3F0, OPTIONAL) /* water texture rows (water_kernels.c) */
 GUEST_OVERRIDE(0060FC10, REQUIRED) /* CEntityWater::CPriv::Integrate (physics_fixes.c) */
 GUEST_OVERRIDE(00614F50, REQUIRED) /* CInstance::pcLoad, scenes of Trespasser CE (scene_scripts.c) */
+GUEST_OVERRIDE(00626B92, OPTIONAL) /* msvcrt _ftol import thunk (linux_msvcrt.c) */
 GUEST_OVERRIDE(00630D90, OPTIONAL) /* object occlusion test (occlusion_kernel.c) */
 GUEST_OVERRIDE(00638670, OPTIONAL) /* CSimWaveVar2D step (water_kernels.c) */

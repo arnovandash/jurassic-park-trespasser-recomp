@@ -32,6 +32,14 @@ void d3d11_seam_texture_destroy(uint64_t id);
 void d3d11_seam_scissor(int enabled, int32_t x, int32_t y, uint32_t w, uint32_t h);
 int d3d11_seam_draw(const jpt_render_state_t* state, int prim, const jpt_render_vertex_t* vertices, uint32_t count,
                     const uint16_t* indices, uint32_t index_count);
+/* The guest's own vertices (fvf, legacy pixels), translated once into the batch as the x86 renderer does. */
+/* Draws whose state is shaded take vertices with vertex_shade.h words; materials below count never change. */
+int d3d11_seam_shade_ready(void);
+void d3d11_seam_shade_materials(const uint32_t (*materials)[4], uint32_t count);
+/* 1024 entries and 4 constants (vertex_shade_fog_params_t) a table; tables below count never change. */
+void d3d11_seam_shade_fog(const float* tables, const float* params, uint32_t count);
+int d3d11_seam_draw_guest(const jpt_render_state_t* state, int prim, uint32_t fvf, const void* vertices, uint32_t count,
+                          const uint16_t* indices, uint32_t index_count);
 void d3d11_seam_clear(int color, uint32_t argb, int depth, float z);
 void d3d11_seam_select_waves(uint32_t slot);
 /* waves: the slot's wave field (two floats a texel), NULL when it did not change. */

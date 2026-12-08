@@ -15,6 +15,10 @@ void hle_ddraw_init(void);
 void hle_ddraw_shutdown(void);
 
 unsigned lx_ddraw_device_count(void);
+/* GetAvailableVidMem's total and free bytes: the renderer's local video memory budget, as the x86 host gives the adapter's
+ * dedicated memory, within the DWORD the engine reads as signed; 256 MB while the renderer cannot tell (budget 0). */
+#define LX_DDRAW_VIDMEM_UNKNOWN 0x10000000u
+uint32_t lx_ddraw_video_memory(uint64_t budget);
 unsigned lx_ddraw_surface_count(void);
 unsigned lx_ddraw_present_count(void);
 /* Times the guest restored the display mode (it does so when its window is deactivated and again when it is activated). */

@@ -11,6 +11,7 @@
 #include "jpt_config.h"
 
 #include <math.h>
+#include <stdlib.h>
 #include <string.h>
 
 #define CACHE_MIN_DISTANCE GVA(0x0064E458)      /* bShouldCache's fMinDistanceToCache (.rdata) */
@@ -178,11 +179,21 @@ static void apply_data(void) {
 
 /* The engine divides this budget with signed 32-bit products: a value it cannot divide is never handed to it. */
 static void large_mem_alloc(void) {
-    unsigned budget;
+    unsigned budget, asked;
     engine_texture_layout_t layout;
     s_large_mem_lifted();
     if (g_alias_entry) return;
     budget = engine_texture_budget_mb(g_eax, s_modern, s_fixed_split);
+    asked = s_modern && s_fixed_split && budget == ENGINE_TEXTURE_MB_MODERN
+                ? engine_texture_budget_request(getenv("JPT_TEXTURE_BUDGET_MB"))
+                : 0;
+    if (asked && asked != budget) {
+        layout = engine_texture_layout(asked, 0xFFFFFFFFu, 1);
+        host_log("graphics", "JPT_TEXTURE_BUDGET_MB %u: %s (regular %ld KB, image cache %ld KB)", asked,
+                 layout.accepted && !layout.overflow ? "used" : "refused, the split cannot hold it",
+                 (long)(layout.regular / 1024), (long)(layout.image_cache / 1024));
+        if (layout.accepted && !layout.overflow) budget = asked;
+    }
     layout = engine_texture_layout(budget, 0xFFFFFFFFu, s_modern && s_fixed_split);
     if (layout.accepted && !layout.overflow) g_eax = budget;
 }

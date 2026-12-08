@@ -31,6 +31,9 @@ const uint8_t* lx_overlay_layer(int w, int h, float dpi_scale, const float* scen
 void lx_overlay_set_gpu_panel(int on);
 /* The last lx_overlay_layer left the panel to the renderer. */
 int lx_overlay_panel_due(void);
+/* That panel as draw lists for a GPU renderer at the layer's size (lx_panel_build_gpu); 0 when nothing is due. */
+struct dmp_gpu_draw_s;
+int lx_overlay_build_panel_gpu(struct dmp_gpu_draw_s* out, int width, int height);
 #ifdef _WIN32
 /* Draws it on the Direct3D 11 device into target (width x height, the layer's size), as lx_panel_draw_d3d11. */
 int lx_overlay_draw_panel_d3d11(void* device, void* context, void* target, int width, int height);

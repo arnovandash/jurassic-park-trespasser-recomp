@@ -31,6 +31,7 @@
 #include "perf_sections.h"
 #include "renderer_backend.h"
 #ifdef JPT_HOST64
+#include "../abi/static_assert.h"
 #include "d3d11_seam.h"
 #include "video_gpu.h"
 #endif
@@ -307,6 +308,7 @@ static struct {
     unsigned batch_arrays;
     d3dr_texture_t* batch_tex;
     int batch_has_texture;
+    int batch_shaded;            /* some vertex of the batch carries D3D11_LAYER_SHADED */
     int batch_overlay;           /* ao_overlay_draw of the batch */
     int batch_effect;            /* EFFECT_* */
     dd_surface_t* batch_water;   /* the water texture of an EFFECT_WATER batch */
@@ -318,6 +320,18 @@ static struct {
         unsigned vb_epoch;
         lit_vertex_t* verts; /* parallel to verts in an EFFECT_LIT batch */
     } lit;
+    struct {
+        ID3D11VertexShader* vs;
+        ID3D11InputLayout* layout;
+        ID3D11Buffer* cb;
+        ID3D11Buffer* fog_cb;
+        uint32_t count, uploaded, fog_count, fog_uploaded;
+        struct {
+            uint32_t materials[1024][4];
+            float fog_params[16][4];
+        } constants;
+        float fog_tables[16][1024];
+    } shade;
     /* What flush() last bound; any other binding clears valid. */
     struct {
         int valid;
@@ -454,8 +468,13 @@ typedef struct {
     dd_surface_t surface; /* no pixels: its GPU copy is made by the seam */
 } seam_texture_t;
 
+#ifdef JPT_HOST64
+#define SEAM_STATE_WORDS ((offsetof(jpt_render_state_t, tex_mip_filter) - offsetof(jpt_render_state_t, z_enable)) / sizeof(uint32_t) + 1u)
+JPT_STATIC_ASSERT(SEAM_STATE_WORDS == 23u, seam_states_contiguous);
+#endif
+
 static struct {
-    int active, frame_open, water, ao_gameplay;
+    int active, frame_open, water, ao_gameplay, shaded;
     dd_device_t dd;
     dd_surface_t target, zbuffer, waves[FX_WAVE_TEXTURES];
     d3d_device_t dev;
@@ -478,6 +497,8 @@ static struct {
 #ifdef JPT_HOST64
     struct video_gpu* video;
     ID3D11DeviceContext* video_ctx;
+    int applied_valid;
+    uint32_t applied[SEAM_STATE_WORDS];
 #endif
 } S;
 
@@ -850,6 +871,32 @@ static void stencil_writes(D3D11_DEPTH_STENCIL_DESC* d, D3D11_STENCIL_OP pass) {
     d->BackFace = d->FrontFace;
 }
 
+/* Without these the shaded draws are refused to the caller, which computes the colours itself. */
+static void create_shade_objects(const D3D11_INPUT_ELEMENT_DESC* tl_elements) {
+    static const D3D11_INPUT_ELEMENT_DESC words = { "COLOR", 2, DXGI_FORMAT_R32G32_UINT, 0, 16, D3D11_INPUT_PER_VERTEX_DATA, 0 };
+    ID3DBlob* code = R.code[D3D11_SHADER_VS_TL_SHADED];
+    D3D11_INPUT_ELEMENT_DESC elements[6];
+    D3D11_BUFFER_DESC bd;
+    memcpy(elements, tl_elements, 5 * sizeof *elements);
+    elements[5] = words;
+    memset(&bd, 0, sizeof bd);
+    bd.ByteWidth = sizeof R.shade.constants;
+    bd.Usage = D3D11_USAGE_DEFAULT;
+    bd.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
+    R.shade.uploaded = R.shade.fog_uploaded = 0;
+    if (FAILED(ID3D11Device_CreateVertexShader(R.dev, ID3D10Blob_GetBufferPointer(code), ID3D10Blob_GetBufferSize(code), NULL,
+                                               &R.shade.vs)) ||
+        FAILED(ID3D11Device_CreateInputLayout(R.dev, elements, 6, ID3D10Blob_GetBufferPointer(code), ID3D10Blob_GetBufferSize(code),
+                                              &R.shade.layout)) ||
+        FAILED(ID3D11Device_CreateBuffer(R.dev, &bd, NULL, &R.shade.cb)) ||
+        (bd.ByteWidth = sizeof R.shade.fog_tables, FAILED(ID3D11Device_CreateBuffer(R.dev, &bd, NULL, &R.shade.fog_cb)))) {
+        SAFE_RELEASE(R.shade.vs);
+        SAFE_RELEASE(R.shade.layout);
+        SAFE_RELEASE(R.shade.cb);
+        SAFE_RELEASE(R.shade.fog_cb);
+    }
+}
+
 static int create_static_objects(void) {
     static const D3D11_INPUT_ELEMENT_DESC elements[] = {
         { "POSITION", 0, DXGI_FORMAT_R32G32B32A32_FLOAT, 0, 0, D3D11_INPUT_PER_VERTEX_DATA, 0 },
@@ -872,7 +919,7 @@ static int create_static_objects(void) {
                                              ID3D10Blob_GetBufferSize(R.code[D3D11_SHADER_VS_POLY]), NULL, &R.vs_poly);
     for (int i = D3D11_SHADER_PS_FIXED; i < D3D11_SHADER_COUNT && SUCCEEDED(hr); i++)
         if (i != D3D11_SHADER_VS_QUAD && i != D3D11_SHADER_VS_POLY && i != D3D11_SHADER_VS_LIT &&
-            i != D3D11_SHADER_VS_GEOMETRY)
+            i != D3D11_SHADER_VS_GEOMETRY && i != D3D11_SHADER_VS_TL_SHADED)
             hr = ID3D11Device_CreatePixelShader(R.dev, ID3D10Blob_GetBufferPointer(R.code[i]),
                                                 ID3D10Blob_GetBufferSize(R.code[i]), NULL, &R.ps[i]);
     if (SUCCEEDED(hr))
@@ -903,6 +950,7 @@ static int create_static_objects(void) {
         log_hr("shader object creation", hr);
         return 0;
     }
+    create_shade_objects(elements);
     R.vb_size = VB_INITIAL;
     R.ib_size = IB_INITIAL;
     R.vb = make_buffer(R.vb_size, D3D11_BIND_VERTEX_BUFFER);
@@ -965,6 +1013,7 @@ static void release_poly_resources(void);
 static void gpu_span_release(void);
 static void frame_gpu_release(void);
 static void frame_gpu_begin(void);
+static void frame_gpu_mark(fm_gpu_stage_t stage);
 static void frame_gpu_after_present(ID3D11DeviceContext* immediate);
 
 static void release_static_objects(void) {
@@ -988,6 +1037,10 @@ static void release_static_objects(void) {
     SAFE_RELEASE(R.cb_frame);
     SAFE_RELEASE(R.cb_draw);
     SAFE_RELEASE(R.cb_pass);
+    SAFE_RELEASE(R.shade.fog_cb);
+    SAFE_RELEASE(R.shade.vs);
+    SAFE_RELEASE(R.shade.layout);
+    SAFE_RELEASE(R.shade.cb);
     for (int a = 0; a < 2; a++)
         for (int b = 0; b < 14; b++)
             for (int c = 0; c < 14; c++) SAFE_RELEASE(R.blend[a][b][c]);
@@ -3324,6 +3377,7 @@ static void end_batch(void) {
     R.nverts = R.nindices = 0;
     R.batch_arrays = 0;
     R.batch_has_texture = 0;
+    R.batch_shaded = 0;
     R.batch_serial++;
 }
 
@@ -3342,6 +3396,20 @@ static void note_batch_break(const d3dt_draw_constants_t* dc, int effect) {
     R.break_last = R.break_pending;
     R.break_pending = 0;
     if (R.break_last) R.break_sig = sig;
+}
+
+static void bind_shaded(void) {
+    if (R.shade.uploaded != R.shade.count || R.shade.fog_uploaded != R.shade.fog_count) {
+        ID3D11DeviceContext_UpdateSubresource(RCTX, (ID3D11Resource*)R.shade.cb, 0, NULL, &R.shade.constants, 0, 0);
+        if (R.shade.fog_uploaded != R.shade.fog_count)
+            ID3D11DeviceContext_UpdateSubresource(RCTX, (ID3D11Resource*)R.shade.fog_cb, 0, NULL, R.shade.fog_tables, 0, 0);
+        R.shade.uploaded = R.shade.count;
+        R.shade.fog_uploaded = R.shade.fog_count;
+    }
+    ID3D11DeviceContext_IASetInputLayout(RCTX, R.shade.layout);
+    ID3D11DeviceContext_VSSetShader(RCTX, R.shade.vs, NULL, 0);
+    ID3D11DeviceContext_VSSetConstantBuffers(RCTX, D3D11_SHADE_SLOT, 1, &R.shade.cb);
+    ID3D11DeviceContext_VSSetConstantBuffers(RCTX, D3D11_SHADE_FOG_SLOT, 1, &R.shade.fog_cb);
 }
 
 static void flush(void) {
@@ -3419,12 +3487,17 @@ static void flush(void) {
     if (effect == EFFECT_SKY && !sky_ready()) effect = EFFECT_NONE;
     bind_draw_states(dev, t, has_depth, sampled ? samplers : NULL, &vp, &scissor);
     note_batch_break(&dc, effect);
+    if (R.batch_shaded) bind_shaded();
     record_water_mask(dev, t, has_depth, effect, effect_views, vb_offset, lit_offset, ib_offset);
     if (effect == EFFECT_WATER) effect = EFFECT_NONE;
     if (effect) effect_bind(effect, effect_views);
     if (effect == EFFECT_LIT) draw_lit(vb_offset, lit_offset, ib_offset);
     else ID3D11DeviceContext_DrawIndexed(RCTX, R.nindices, ib_offset / 4u, (INT)(vb_offset / stride));
     if (effect) effect_unbind(effect);
+    if (R.batch_shaded) {
+        ID3D11DeviceContext_IASetInputLayout(RCTX, R.layout);
+        ID3D11DeviceContext_VSSetShader(RCTX, R.vs_tl, NULL, 0);
+    }
     if (writes_depth) {
         t->ao_scene = 1;
         if (dc.flags & D3D11_PS_FOG) memcpy(t->ao_fog, dc.fog, sizeof t->ao_fog);
@@ -3499,6 +3572,10 @@ static void log_once(unsigned char* flag, const char* fmt, DWORD a, DWORD b) {
 }
 
 static int64_t s_draw_stage[3];
+
+/* The seam's part of a sampled draw (the one d3d11_be_draw times as well): states before it, bookkeeping after it. */
+static double s_seam_ms[2];
+static unsigned long long s_seam_sampled;
 
 static HRESULT draw_translate(d3d_device_t* dev, int type, DWORD fvf, const void* vertices, DWORD count,
                               const WORD* indices, DWORD index_count) {
@@ -3594,6 +3671,10 @@ static HRESULT draw_translate(d3d_device_t* dev, int type, DWORD fvf, const void
     if (tex) tex->batch = R.batch_serial;
     layer = d3dt_world_layer(tex && tex->pool ? tex->slice : 0, (uint32_t)slot, srv ? tex_flags : 0,
                              d3dt_vertex_sampler(dev->stage[0][D3DTSS_ADDRESSU], dev->stage[0][D3DTSS_ADDRESSV]));
+    if (seam_device(dev) && S.shaded && effect != EFFECT_LIT) {
+        layer |= D3D11_LAYER_SHADED;
+        R.batch_shaded = 1;
+    }
     if (!ensure_capacity(count, (indices ? index_count : count) * 3) || (effect == EFFECT_LIT && !lit_capacity(count))) return DDERR_OUTOFMEMORY;
     base = R.nverts;
     for (DWORD i = 0; i < count; i++, src += stride) {
@@ -4858,7 +4939,8 @@ static struct {
 /* A frame's GPU timeline, from its first GPU work to just before Present, read only once ready. The GPU may wait for the
  * CPU inside that span, so it is reported as elapsed time, never as GPU work. */
 static struct {
-    ID3D11Query *disjoint[FM_GPU_RING], *begin[FM_GPU_RING], *end[FM_GPU_RING];
+    ID3D11Query *disjoint[FM_GPU_RING], *begin[FM_GPU_RING], *end[FM_GPU_RING], *mark[FM_GPU_RING][FM_GPU_WINDOW];
+    unsigned char marks[FM_GPU_RING]; /* stages whose timestamp was written, one bit each */
     fm_gpu_ring_t ring;
     int failed;
 } s_frame_gpu;
@@ -4869,7 +4951,8 @@ static struct {
 #define GPU_RESULTS_MAX 16u
 static SRWLOCK s_gpu_lock = SRWLOCK_INIT;
 static struct {
-    double frame[GPU_RESULTS_MAX], span[GPU_RESULTS_MAX];
+    double frame[GPU_RESULTS_MAX], span[GPU_RESULTS_MAX], stage[GPU_RESULTS_MAX][FM_GPU_STAGES];
+    unsigned char staged[GPU_RESULTS_MAX];
     unsigned frames, spans;
 } s_gpu_results;
 
@@ -4878,6 +4961,7 @@ static void frame_gpu_release(void) {
         SAFE_RELEASE(s_frame_gpu.disjoint[i]);
         SAFE_RELEASE(s_frame_gpu.begin[i]);
         SAFE_RELEASE(s_frame_gpu.end[i]);
+        for (unsigned k = 0; k < FM_GPU_WINDOW; k++) SAFE_RELEASE(s_frame_gpu.mark[i][k]);
     }
     memset(&s_frame_gpu, 0, sizeof s_frame_gpu);
 }
@@ -4894,17 +4978,54 @@ static int read_span(ID3D11DeviceContext* ctx, ID3D11Query* disjoint, ID3D11Quer
     return 1;
 }
 
+static int query_u64(ID3D11DeviceContext* ctx, ID3D11Query* q, UINT64* value) {
+    return ID3D11DeviceContext_GetData(ctx, (ID3D11Asynchronous*)q, value, sizeof *value, D3D11_ASYNC_GETDATA_DONOTFLUSH) == S_OK;
+}
+
+/* The frame's elapsed time and, when stage timestamps were written, its stages: each ends at its mark, the window pass at
+ * the frame's end. -1: not ready, 0: unusable. */
+static int read_frame(ID3D11DeviceContext* ctx, int i, double* ms, double* stage, int* staged) {
+    D3D11_QUERY_DATA_TIMESTAMP_DISJOINT dj;
+    UINT64 first, last, at, prev;
+    const unsigned set = s_frame_gpu.marks[i];
+    double tick;
+    memset(stage, 0, FM_GPU_STAGES * sizeof stage[0]);
+    *staged = 0;
+    if (ID3D11DeviceContext_GetData(ctx, (ID3D11Asynchronous*)s_frame_gpu.disjoint[i], &dj, sizeof dj, D3D11_ASYNC_GETDATA_DONOTFLUSH) != S_OK ||
+        !query_u64(ctx, s_frame_gpu.begin[i], &first) || !query_u64(ctx, s_frame_gpu.end[i], &last))
+        return -1;
+    prev = first;
+    for (unsigned k = 0; k < FM_GPU_WINDOW; k++) {
+        if (!(set & (1u << k))) continue;
+        if (!query_u64(ctx, s_frame_gpu.mark[i][k], &at)) return -1;
+        stage[k] = at >= prev ? (double)(at - prev) : 0.0;
+        prev = at >= prev ? at : prev;
+        *staged = 1;
+    }
+    if (dj.Disjoint || !dj.Frequency || last < first) return 0;
+    tick = 1000.0 / (double)dj.Frequency;
+    stage[FM_GPU_WINDOW] = last >= prev ? (double)(last - prev) : 0.0;
+    for (unsigned k = 0; k < FM_GPU_STAGES; k++) stage[k] *= tick;
+    *ms = (double)(last - first) * tick;
+    return 1;
+}
+
 /* immediate: the immediate context, owned by the calling thread. */
 static void gpu_collect_on(ID3D11DeviceContext* immediate) {
     AcquireSRWLockExclusive(&s_gpu_lock);
     for (int i = 0; i < FM_GPU_RING; i++) {
-        double ms;
-        int got;
+        double ms, stage[FM_GPU_STAGES];
+        int got, staged;
         if (!s_frame_gpu.ring.pending[i]) continue;
-        got = read_span(immediate, s_frame_gpu.disjoint[i], s_frame_gpu.begin[i], s_frame_gpu.end[i], &ms);
+        got = read_frame(immediate, i, &ms, stage, &staged);
         if (got < 0) continue;
         fm_gpu_ring_collected(&s_frame_gpu.ring, i);
-        if (got && s_gpu_results.frames < GPU_RESULTS_MAX) s_gpu_results.frame[s_gpu_results.frames++] = ms;
+        if (got && s_gpu_results.frames < GPU_RESULTS_MAX) {
+            const unsigned n = s_gpu_results.frames++;
+            s_gpu_results.frame[n] = ms;
+            s_gpu_results.staged[n] = (unsigned char)staged;
+            memcpy(s_gpu_results.stage[n], stage, sizeof stage);
+        }
     }
     for (unsigned i = 0; i < GPU_SPAN_RING; i++) {
         double ms;
@@ -4922,7 +5043,8 @@ static void frame_gpu_after_present(ID3D11DeviceContext* immediate) { gpu_collec
 
 /* Guest thread: reads what is ready (directly when it owns the immediate context) and feeds the metrics. */
 static void gpu_take_results(void) {
-    double frame[GPU_RESULTS_MAX], span[GPU_RESULTS_MAX];
+    double frame[GPU_RESULTS_MAX], span[GPU_RESULTS_MAX], stage[GPU_RESULTS_MAX][FM_GPU_STAGES];
+    unsigned char staged[GPU_RESULTS_MAX];
     unsigned frames, spans;
     if (!d3d11rt_active()) gpu_collect_on(RCTX);
     AcquireSRWLockExclusive(&s_gpu_lock);
@@ -4930,9 +5052,14 @@ static void gpu_take_results(void) {
     spans = s_gpu_results.spans;
     memcpy(frame, s_gpu_results.frame, frames * sizeof frame[0]);
     memcpy(span, s_gpu_results.span, spans * sizeof span[0]);
+    memcpy(stage, s_gpu_results.stage, frames * sizeof stage[0]);
+    memcpy(staged, s_gpu_results.staged, frames);
     s_gpu_results.frames = s_gpu_results.spans = 0;
     ReleaseSRWLockExclusive(&s_gpu_lock);
-    for (unsigned i = 0; i < frames; i++) fm_gpu_elapsed_sample(frame[i]);
+    for (unsigned i = 0; i < frames; i++) {
+        fm_gpu_elapsed_sample(frame[i]);
+        if (staged[i]) fm_gpu_stage_sample(stage[i]);
+    }
     for (unsigned i = 0; i < spans; i++) {
         R.detail.assao_gpu_last = span[i];
         perf_stat_add(&R.detail.assao_gpu, span[i]);
@@ -4941,14 +5068,18 @@ static void gpu_take_results(void) {
 
 static int frame_gpu_queries(int i) {
     D3D11_QUERY_DESC d = { D3D11_QUERY_TIMESTAMP_DISJOINT, 0 }, t = { D3D11_QUERY_TIMESTAMP, 0 };
+    int made;
     if (s_frame_gpu.disjoint[i]) return 1;
-    if (SUCCEEDED(ID3D11Device_CreateQuery(R.dev, &d, &s_frame_gpu.disjoint[i])) &&
-        SUCCEEDED(ID3D11Device_CreateQuery(R.dev, &t, &s_frame_gpu.begin[i])) &&
-        SUCCEEDED(ID3D11Device_CreateQuery(R.dev, &t, &s_frame_gpu.end[i])))
-        return 1;
+    made = SUCCEEDED(ID3D11Device_CreateQuery(R.dev, &d, &s_frame_gpu.disjoint[i])) &&
+               SUCCEEDED(ID3D11Device_CreateQuery(R.dev, &t, &s_frame_gpu.begin[i])) &&
+               SUCCEEDED(ID3D11Device_CreateQuery(R.dev, &t, &s_frame_gpu.end[i]));
+    for (unsigned k = 0; made && k < FM_GPU_WINDOW; k++)
+        made = SUCCEEDED(ID3D11Device_CreateQuery(R.dev, &t, &s_frame_gpu.mark[i][k]));
+    if (made) return 1;
     SAFE_RELEASE(s_frame_gpu.disjoint[i]);
     SAFE_RELEASE(s_frame_gpu.begin[i]);
     SAFE_RELEASE(s_frame_gpu.end[i]);
+    for (unsigned k = 0; k < FM_GPU_WINDOW; k++) SAFE_RELEASE(s_frame_gpu.mark[i][k]);
     s_frame_gpu.failed = 1;
     host_log("d3d11", "GPU timestamp queries unavailable: GPU elapsed time not measured");
     return 0;
@@ -4960,12 +5091,23 @@ static void frame_gpu_begin(void) {
     gpu_take_results();
     AcquireSRWLockExclusive(&s_gpu_lock);
     i = fm_gpu_ring_next(&s_frame_gpu.ring, fm_detail());
-    if (i >= 0 && frame_gpu_queries(i)) fm_gpu_ring_opened(&s_frame_gpu.ring, i);
-    else i = -1;
+    if (i >= 0 && frame_gpu_queries(i)) {
+        fm_gpu_ring_opened(&s_frame_gpu.ring, i);
+        s_frame_gpu.marks[i] = 0;
+    } else {
+        i = -1;
+    }
     ReleaseSRWLockExclusive(&s_gpu_lock);
     if (i < 0) return;
     ID3D11DeviceContext_Begin(RCTX, (ID3D11Asynchronous*)s_frame_gpu.disjoint[i]);
     ID3D11DeviceContext_End(RCTX, (ID3D11Asynchronous*)s_frame_gpu.begin[i]);
+}
+
+static void frame_gpu_mark(fm_gpu_stage_t stage) {
+    const int i = (int)s_frame_gpu.ring.open - 1;
+    if (i < 0 || stage >= FM_GPU_WINDOW) return;
+    ID3D11DeviceContext_End(RCTX, (ID3D11Asynchronous*)s_frame_gpu.mark[i][stage]);
+    s_frame_gpu.marks[i] |= (unsigned char)(1u << stage);
 }
 
 static void frame_gpu_end(void) {
@@ -5687,6 +5829,11 @@ static void log_translate_split(void) {
              (unsigned long long)R.translate_calls, d[0] / frames, d[1] / frames, d[2] / frames,
              (d[0] - d[1] - d[2] > 0.0 ? d[0] - d[1] - d[2] : 0.0) / frames, d[3] / frames, d[4] / frames, d[5] / frames,
              R.detail.texture_array_full_batches / frames);
+    if (s_seam_sampled)
+        host_log("perf-detail", "DrawPrimitive seam around the translation (%llu draws timed): state comparison and bookkeeping before "
+                 "%.0f ns, clearing after %.0f ns per draw; the translation itself %.0f ns per draw (stages above, nested uploads and flushes "
+                 "included)", s_seam_sampled, s_seam_ms[0] * 1e6 / (double)s_seam_sampled, s_seam_ms[1] * 1e6 / (double)s_seam_sampled,
+                 R.detail.draw_sampled ? d[0] * 1e6 / ((double)R.detail.draw_sampled * TRANSLATE_SAMPLE) : 0.0);
 }
 
 static void log_stable_breakdown(void) {
@@ -6341,9 +6488,13 @@ static void seam_set(DWORD* slot, int change, DWORD state, DWORD value) {
 #define SEAM_RS(name, value) seam_set(&r[D3DRENDERSTATE_##name], D3DR_CHANGE_RENDER, D3DRENDERSTATE_##name, (DWORD)(value))
 #define SEAM_TSS(name, value) seam_set(&s[D3DTSS_##name], D3DR_CHANGE_STAGE, D3DTSS_##name, (DWORD)(value))
 
+/* Only this function writes the seam device's states, so a draw whose states match the last applied ones changes none. */
 static void seam_apply_state(const jpt_render_state_t* st) {
     DWORD* r = S.dev.render;
     DWORD* s = S.dev.stage[0];
+    if (S.applied_valid && !memcmp(S.applied, &st->z_enable, sizeof S.applied)) return;
+    memcpy(S.applied, &st->z_enable, sizeof S.applied);
+    S.applied_valid = 1;
     SEAM_RS(ZENABLE, st->z_enable);
     SEAM_RS(ZWRITEENABLE, st->z_write);
     SEAM_RS(ZFUNC, st->z_func);
@@ -6511,7 +6662,7 @@ uint64_t d3d11_seam_texture_create(const jpt_render_tex_desc_t* desc, const void
         free(e);
         return 0;
     }
-    fm_count(FM_TEXTURE_MISSES, 1);
+    fm_count(FM_GPU_TEXTURES_CREATED, 1);
     seam_upload_all(t, pixels);
     e->surface.gpu_texture = t;
     S.textures[i] = e;
@@ -6564,16 +6715,82 @@ void d3d11_seam_scissor(int enabled, int32_t x, int32_t y, uint32_t w, uint32_t 
     S.scissor = r;
 }
 
+/* The draw's texture through *tex (NULL: none); 0 when the draw cannot be made. */
+static int seam_draw_open(const jpt_render_state_t* st, const void* vertices, uint32_t count, seam_texture_t** tex) {
+    *tex = NULL;
+    if (!S.frame_open || !S.t || !target_usable(S.t) || !st || !vertices || !count || count > 0x100000u) return 0;
+    if (st->has_texture && (*tex = seam_texture(st->texture_id)) != NULL && !seam_gpu(*tex)) *tex = NULL;
+    return !st->has_texture || *tex;
+}
+
+static int seam_submit(const jpt_render_state_t* st, seam_texture_t* tex, int prim, DWORD fvf, const void* vertices, uint32_t count,
+                       const uint16_t* indices, uint32_t index_count) {
+    HRESULT hr;
+    const int sampled = fm_deep() && ((R.translate_calls + 1u) & (TRANSLATE_SAMPLE - 1u)) == 0;
+    int64_t t0 = 0, t1 = 0, t2 = 0;
+    if (sampled) t0 = ticks();
+    seam_apply_state(st);
+    if (!!st->sky_mode != !!R.fx.sky_drawing) {
+        if (st->sky_mode) d3d11_be_sky_begin(S.sky);
+        else d3d11_be_sky_end();
+    }
+    S.water = st->water_mode != 0 && R.fx.waves[S.wave_slot].surface == &S.waves[S.wave_slot];
+    S.shaded = st->shaded != 0 && R.shade.vs != NULL;
+    S.lit = st->lit;
+    S.normal = st->lit && st->normal_id ? seam_gpu(seam_texture(st->normal_id)) : NULL;
+    S.dev.texture = tex ? &tex->surface : NULL;
+    if (sampled) t1 = ticks();
+    hr = d3d11_be_draw(&S.dev, prim, fvf, vertices, count, indices, indices ? index_count : 0);
+    if (sampled) t2 = ticks();
+    S.dev.texture = NULL;
+    S.lit = NULL;
+    S.normal = NULL;
+    S.water = 0;
+    S.shaded = 0;
+    if (sampled) {
+        s_seam_sampled++;
+        s_seam_ms[0] += ticks_ms(t0, t1);
+        s_seam_ms[1] += ticks_ms(t2, ticks());
+    }
+    return SUCCEEDED(hr);
+}
+
+int d3d11_seam_shade_ready(void) { return R.shade.vs != NULL; }
+
+void d3d11_seam_shade_materials(const uint32_t (*materials)[4], uint32_t count) {
+    const uint32_t most = (uint32_t)(sizeof R.shade.constants.materials / sizeof R.shade.constants.materials[0]);
+    if (count > most) count = most;
+    if (count <= R.shade.count) return;
+    memcpy(R.shade.constants.materials[R.shade.count], materials[R.shade.count],
+           (count - R.shade.count) * sizeof R.shade.constants.materials[0]);
+    R.shade.count = count;
+}
+
+void d3d11_seam_shade_fog(const float* tables, const float* params, uint32_t count) {
+    const uint32_t most = (uint32_t)(sizeof R.shade.fog_tables / sizeof R.shade.fog_tables[0]);
+    if (count > most) count = most;
+    if (count <= R.shade.fog_count) return;
+    memcpy(R.shade.fog_tables[R.shade.fog_count], tables + (size_t)R.shade.fog_count * 1024u,
+           (count - R.shade.fog_count) * sizeof R.shade.fog_tables[0]);
+    memcpy(R.shade.constants.fog_params[R.shade.fog_count], params + (size_t)R.shade.fog_count * 4u,
+           (count - R.shade.fog_count) * sizeof R.shade.constants.fog_params[0]);
+    R.shade.fog_count = count;
+}
+
+int d3d11_seam_draw_guest(const jpt_render_state_t* st, int prim, uint32_t fvf, const void* vertices, uint32_t count,
+                          const uint16_t* indices, uint32_t index_count) {
+    seam_texture_t* tex;
+    if (!seam_draw_open(st, vertices, count, &tex)) return 0;
+    return seam_submit(st, tex, prim, (DWORD)fvf, vertices, count, indices, index_count);
+}
+
 int d3d11_seam_draw(const jpt_render_state_t* st, int prim, const jpt_render_vertex_t* vertices, uint32_t count,
                     const uint16_t* indices, uint32_t index_count) {
     d3dr_target_t* t = S.t;
-    seam_texture_t* tex = NULL;
+    seam_texture_t* tex;
     jpt_render_vertex_t* legacy;
     float sx, sy;
-    HRESULT hr;
-    if (!S.frame_open || !t || !target_usable(t) || !st || !vertices || !count || count > 0x100000u) return 0;
-    if (st->has_texture && (tex = seam_texture(st->texture_id)) != NULL && !seam_gpu(tex)) tex = NULL;
-    if (st->has_texture && !tex) return 0;
+    if (!seam_draw_open(st, vertices, count, &tex)) return 0;
     if (S.rows_cap < (size_t)count * sizeof *legacy) {
         uint32_t* grown = (uint32_t*)realloc(S.rows, (size_t)count * sizeof *legacy);
         if (!grown) return 0;
@@ -6588,22 +6805,8 @@ int d3d11_seam_draw(const jpt_render_state_t* st, int prim, const jpt_render_ver
         legacy[i].sx *= sx;
         legacy[i].sy *= sy;
     }
-    seam_apply_state(st);
-    if (!!st->sky_mode != !!R.fx.sky_drawing) {
-        if (st->sky_mode) d3d11_be_sky_begin(S.sky);
-        else d3d11_be_sky_end();
-    }
-    S.water = st->water_mode != 0 && R.fx.waves[S.wave_slot].surface == &S.waves[S.wave_slot];
-    S.lit = st->lit;
-    S.normal = st->lit && st->normal_id ? seam_gpu(seam_texture(st->normal_id)) : NULL;
-    S.dev.texture = tex ? &tex->surface : NULL;
-    hr = d3d11_be_draw(&S.dev, prim, D3DFVF_XYZRHW | D3DFVF_DIFFUSE | D3DFVF_SPECULAR | D3DFVF_TEX1, legacy, count,
-                       indices, indices ? index_count : 0);
-    S.dev.texture = NULL;
-    S.lit = NULL;
-    S.normal = NULL;
-    S.water = 0;
-    return SUCCEEDED(hr);
+    return seam_submit(st, tex, prim, D3DFVF_XYZRHW | D3DFVF_DIFFUSE | D3DFVF_SPECULAR | D3DFVF_TEX1, legacy, count, indices,
+                       index_count);
 }
 
 void d3d11_seam_clear(int color, uint32_t argb, int depth, float z) {
@@ -6885,7 +7088,9 @@ int d3d11_seam_present_scene(const d3d11_seam_present_t* p) {
     if (!seam_view_ok(p) || !S.frame_open || !t || !target_usable(t) || !window_host_frames_allowed()) return 0;
     if (R.batch_dev == &S.dev) flush_for(FLUSH_FRAME);
     if (R.fx.sky_drawing) d3d11_be_sky_end();
+    frame_gpu_mark(FM_GPU_SCENE);
     picture = compose_water(t);
+    frame_gpu_mark(FM_GPU_WATER);
     keep_last_frame(t, picture == t->water_output_srv ? t->water_output : t->single);
     R.ao.frame = ao_frame_for(t) ? t : NULL;
     d3d11rt_resume();
@@ -6895,12 +7100,14 @@ int d3d11_seam_present_scene(const d3d11_seam_present_t* p) {
         R.bound.valid = 0;
         set_pass(k_full_rect, k_full_uv, NULL, 0.0f);
         draw_pass(R.ps[D3D11_SHADER_PS_PRESENT], picture, R.point_clamp, R.blend_none, NULL, t->width, t->height, NULL);
+        frame_gpu_mark(FM_GPU_COMPOSE);
         if (R.ao.frame) apply_ambient_occlusion(R.ao.frame, S.frame_rtv, picture);
         if (jpt_geometry_enabled() && S.ao_gameplay) {
             const jpt_geometry_packet_t* geometry = jpt_geometry_consume(jpt_session_world_generation(), R.generation);
             if (draw_geometry(S.frame_rtv, t->width, t->height, geometry) == 2 && jpt_geometry_uploaded())
                 host_log("geometry", "D3D11 uploaded mesh %08X, world %u (cached across frames)", geometry->mesh, geometry->world);
         }
+        frame_gpu_mark(FM_GPU_AO);
         unbind_views();
         presented = seam_present_window(p, S.frame_srv, t->width, t->height, D3D11_SHADER_PS_COPY);
     } else {

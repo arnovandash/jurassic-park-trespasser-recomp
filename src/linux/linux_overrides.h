@@ -21,6 +21,8 @@ void lx_overrides_reset(void);
 override_counts_t lx_overrides_counts(void);
 /* The state (override_state_t) of the override at va, -1 when it is not listed or no run is active. */
 int lx_overrides_state(uint32_t va);
+/* The lifted body behind the stable entry at va (NULL when it is not listed or no run is active). */
+override_fn_t lx_overrides_lifted(uint32_t va);
 /* The Linux log lines of what was installed and refused; 0 when a required override that was attempted is missing. */
 int guest_overrides_check(void);
 unsigned lx_lift_hook_count(jpt_lift_t lift);

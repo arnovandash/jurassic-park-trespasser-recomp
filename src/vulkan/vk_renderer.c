@@ -32,6 +32,10 @@
 #define JPT_VK_TS_MAX_SEGMENTS 24u
 #define JPT_VK_TS_TOTAL (JPT_VK_TS_COUNT + 2u * JPT_VK_TS_MAX_SEGMENTS)
 #define JPT_VK_DEPTH_BIAS_UNITS_PER_STEP 84.0f
+#define SHADE_BYTES (1024u * 16u)
+#define SHADE_FOG_TABLES 16u
+/* The constants of every table, then the tables. */
+#define SHADE_FOG_BYTES (SHADE_FOG_TABLES * 16u + SHADE_FOG_TABLES * 1024u * 4u)
 
 typedef struct {
     float sx, sy, sz, rhw;
@@ -147,6 +151,7 @@ typedef struct {
     int apply_gamma;  /* 0 = copy.frag, 1 = present.frag */
     int point_filter; /* 0 = linear, 1 = nearest */
     float norm_rect[4]; /* x0, y0, x1, y1 in [0..1] inside target/present rect */
+    int window_rect;    /* norm_rect is in the whole window */
     uint32_t w, h;
     VkImage image;
     jpt_vk_allocation_t alloc;
@@ -247,6 +252,9 @@ struct jpt_vk_renderer_s {
 
     /* Layouts & Descriptor Pools */
     VkDescriptorSetLayout world_dsl;
+    VkBuffer shade_buf; /* material colours of tl_shaded.vert: entries are only ever appended */
+    jpt_vk_allocation_t shade_alloc;
+    uint32_t shade_count, shade_fog_count;
     VkPipelineLayout world_pl;
     /* Bindless world textures: set 1 of bindless_pl holds every texture view at a stable index (0 is the fallback);
      * an index is reused only after the frames that drew with it have finished. */
@@ -287,6 +295,8 @@ struct jpt_vk_renderer_s {
     uint32_t ui_cmd_count, ui_cmd_cap, ui_frame_index;
     uint32_t ui_target_w, ui_target_h;
     float ui_scale[2], ui_translate[2];
+    float ui_area[4];
+    int ui_has_area;
     uint8_t* ui_expand;
     size_t ui_expand_cap;
     int ui_active;
@@ -1049,7 +1059,7 @@ static void world_ds_invalidate(jpt_vk_renderer_t* r) {
 
 static int create_layouts_and_descriptors(jpt_vk_renderer_t* r) {
     const jpt_vk_loader_t* vk = &r->ctx.vk;
-    VkDescriptorSetLayoutBinding wb[4];
+    VkDescriptorSetLayoutBinding wb[6];
     VkDescriptorSetLayoutCreateInfo wci;
     VkPushConstantRange pcr;
     VkPipelineLayoutCreateInfo plci;
@@ -1072,10 +1082,18 @@ static int create_layouts_and_descriptors(jpt_vk_renderer_t* r) {
     wb[3].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
     wb[3].descriptorCount = 1;
     wb[3].stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT;
+    wb[4].binding = 4;
+    wb[4].descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
+    wb[4].descriptorCount = 1;
+    wb[4].stageFlags = VK_SHADER_STAGE_VERTEX_BIT;
+    wb[5].binding = 5;
+    wb[5].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+    wb[5].descriptorCount = 1;
+    wb[5].stageFlags = VK_SHADER_STAGE_VERTEX_BIT;
 
     memset(&wci, 0, sizeof wci);
     wci.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO;
-    wci.bindingCount = 4;
+    wci.bindingCount = 6;
     wci.pBindings = wb;
     if (vk->vkCreateDescriptorSetLayout(r->ctx.device, &wci, NULL, &r->world_dsl) != VK_SUCCESS) return 0;
 
@@ -1821,7 +1839,7 @@ static VkResult build_world_pipeline(const jpt_vk_renderer_t* r, const jpt_vk_pi
                             : (key->shader_kind == JPT_VK_SHADER_LIT)   ? JPT_VK_SH_LIT_FRAG
                                                                         : JPT_VK_SH_FIXED_FRAG;
     VkPipelineShaderStageCreateInfo stages[2];
-    const int lit = key->shader_kind == JPT_VK_SHADER_LIT;
+    const int lit = key->shader_kind == JPT_VK_SHADER_LIT, shaded = !lit && key->reserved[1] != 0;
     VkVertexInputBindingDescription vbind = { 0, lit ? sizeof(vk_lit_vertex_t) : sizeof(vk_gpu_vertex_t), VK_VERTEX_INPUT_RATE_VERTEX };
     VkVertexInputAttributeDescription vattr[9];
     VkPipelineVertexInputStateCreateInfo vi;
@@ -1839,7 +1857,7 @@ static VkResult build_world_pipeline(const jpt_vk_renderer_t* r, const jpt_vk_pi
     memset(stages, 0, sizeof stages);
     stages[0].sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
     stages[0].stage = VK_SHADER_STAGE_VERTEX_BIT;
-    stages[0].module = r->shaders[lit ? JPT_VK_SH_LIT_VERT : JPT_VK_SH_TL_VERT];
+    stages[0].module = r->shaders[lit ? JPT_VK_SH_LIT_VERT : shaded ? JPT_VK_SH_TL_SHADED_VERT : JPT_VK_SH_TL_VERT];
     stages[0].pName = "main";
     stages[1].sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
     stages[1].stage = VK_SHADER_STAGE_FRAGMENT_BIT;
@@ -1870,12 +1888,16 @@ static VkResult build_world_pipeline(const jpt_vk_renderer_t* r, const jpt_vk_pi
     vattr[7].offset = (uint32_t)offsetof(vk_lit_vertex_t, lit.shade);
     vattr[8].format = VK_FORMAT_R32_UINT;
     vattr[8].offset = (uint32_t)offsetof(vk_lit_vertex_t, normal);
+    if (shaded) {
+        vattr[5].format = VK_FORMAT_R32G32_UINT;
+        vattr[5].offset = (uint32_t)offsetof(vk_gpu_vertex_t, diffuse);
+    }
 
     memset(&vi, 0, sizeof vi);
     vi.sType = VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO;
     vi.vertexBindingDescriptionCount = 1;
     vi.pVertexBindingDescriptions = &vbind;
-    vi.vertexAttributeDescriptionCount = lit ? 9 : 5;
+    vi.vertexAttributeDescriptionCount = lit ? 9 : shaded ? 6 : 5;
     vi.pVertexAttributeDescriptions = vattr;
 
     memset(&ia, 0, sizeof ia);
@@ -2425,10 +2447,12 @@ static void drain_retired_images(jpt_vk_renderer_t* r, int force_all) {
 
 static int create_world_desc_pool(jpt_vk_renderer_t* r, vk_frame_rings_t* ring) {
     const jpt_vk_loader_t* vk = &r->ctx.vk;
-    VkDescriptorPoolSize sizes[3] = {
+    VkDescriptorPoolSize sizes[5] = {
+        { VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, JPT_VK_WORLD_POOL_SETS },
         { VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, 16u * JPT_VK_WORLD_POOL_SETS },
         { VK_DESCRIPTOR_TYPE_SAMPLER, 5u * JPT_VK_WORLD_POOL_SETS },
         { VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 2u * JPT_VK_WORLD_POOL_SETS },
+        { VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, JPT_VK_WORLD_POOL_SETS },
     };
     VkDescriptorPoolCreateInfo dpci;
     VkDescriptorPool pool = VK_NULL_HANDLE;
@@ -2442,7 +2466,7 @@ static int create_world_desc_pool(jpt_vk_renderer_t* r, vk_frame_rings_t* ring) 
     memset(&dpci, 0, sizeof dpci);
     dpci.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO;
     dpci.maxSets = JPT_VK_WORLD_POOL_SETS;
-    dpci.poolSizeCount = 3;
+    dpci.poolSizeCount = 4;
     dpci.pPoolSizes = sizes;
     if (vk->vkCreateDescriptorPool(r->ctx.device, &dpci, NULL, &pool) != VK_SUCCESS) return 0;
     r->ctx.lifetime.descriptor_pools++;
@@ -2467,7 +2491,9 @@ static VkDescriptorSet acquire_world_descriptor_set(jpt_vk_renderer_t* r, const 
     VkDescriptorImageInfo imgs[16];
     VkDescriptorImageInfo water_ii;
     VkDescriptorImageInfo dummy_ii;
-    VkWriteDescriptorSet writes[3];
+    VkWriteDescriptorSet writes[5];
+    VkDescriptorBufferInfo shade_bi, fog_bi;
+    uint32_t write_count = 3;
     double t0;
 
     if (r->last_world_ds != VK_NULL_HANDLE && r->last_water_view == r->water_waves_view &&
@@ -2542,7 +2568,26 @@ static VkDescriptorSet acquire_world_descriptor_set(jpt_vk_renderer_t* r, const 
     writes[2].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
     writes[2].pImageInfo = &dummy_ii;
 
-    r->ctx.vk.vkUpdateDescriptorSets(r->ctx.device, 3, writes, 0, NULL);
+    if (r->shade_buf != VK_NULL_HANDLE) {
+        shade_bi.buffer = r->shade_buf;
+        shade_bi.offset = 0;
+        shade_bi.range = SHADE_BYTES;
+        fog_bi.buffer = r->shade_buf;
+        fog_bi.offset = SHADE_BYTES;
+        fog_bi.range = SHADE_FOG_BYTES;
+        writes[3].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+        writes[3].dstSet = ds;
+        writes[3].dstBinding = 4;
+        writes[3].descriptorCount = 1;
+        writes[3].descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
+        writes[3].pBufferInfo = &shade_bi;
+        writes[4] = writes[3];
+        writes[4].dstBinding = 5;
+        writes[4].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+        writes[4].pBufferInfo = &fog_bi;
+        write_count = 5;
+    }
+    r->ctx.vk.vkUpdateDescriptorSets(r->ctx.device, write_count, writes, 0, NULL);
     r->last_world_ds = ds;
     memcpy(r->last_world_views, views, sizeof r->last_world_views);
     r->last_water_view = r->water_waves_view;
@@ -2760,6 +2805,31 @@ static void write_timestamp(jpt_vk_renderer_t* r, uint32_t query) {
     r->ctx.vk.vkCmdWriteTimestamp(r->cmd, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, pool, query);
 }
 
+int jpt_vk_renderer_shade_ready(const jpt_vk_renderer_t* r) { return r && r->shade_buf != VK_NULL_HANDLE; }
+
+void jpt_vk_renderer_shade_materials(jpt_vk_renderer_t* r, const uint32_t (*materials)[4], uint32_t count) {
+    const uint32_t most = SHADE_BYTES / 16u;
+    if (!jpt_vk_renderer_shade_ready(r)) return;
+    if (count > most) count = most;
+    if (count <= r->shade_count) return;
+    memcpy((uint8_t*)r->shade_alloc.mapped + (size_t)r->shade_count * 16u, materials[r->shade_count],
+           (size_t)(count - r->shade_count) * 16u);
+    r->shade_count = count;
+}
+
+void jpt_vk_renderer_shade_fog(jpt_vk_renderer_t* r, const float* tables, const float* params, uint32_t count) {
+    uint8_t* fog;
+    if (!jpt_vk_renderer_shade_ready(r)) return;
+    if (count > SHADE_FOG_TABLES) count = SHADE_FOG_TABLES;
+    if (count <= r->shade_fog_count) return;
+    fog = (uint8_t*)r->shade_alloc.mapped + SHADE_BYTES;
+    memcpy(fog + (size_t)r->shade_fog_count * 16u, params + (size_t)r->shade_fog_count * 4u,
+           (size_t)(count - r->shade_fog_count) * 16u);
+    memcpy(fog + SHADE_FOG_TABLES * 16u + (size_t)r->shade_fog_count * 4096u, tables + (size_t)r->shade_fog_count * 1024u,
+           (size_t)(count - r->shade_fog_count) * 4096u);
+    r->shade_fog_count = count;
+}
+
 jpt_vk_renderer_t* jpt_vk_renderer_create(const jpt_vk_renderer_desc_t* desc, char* err, size_t err_cap) {
     jpt_vk_renderer_t* r;
     jpt_vk_context_desc_t cdesc;
@@ -2808,6 +2878,14 @@ jpt_vk_renderer_t* jpt_vk_renderer_create(const jpt_vk_renderer_desc_t* desc, ch
         jpt_vk_clamp_anisotropy(r->cfg.texture_filter, r->ctx.gpu.has_anisotropy, r->ctx.gpu.max_anisotropy);
     jpt_vk_compute_geometry(r->cfg.guest_w, r->cfg.guest_h, r->cfg.internal_w, r->cfg.internal_h, win_w, win_h,
                             r->cfg.stretch, &r->geom);
+
+    if (jpt_vk_create_buffer(&r->ctx.alloc, SHADE_BYTES + SHADE_FOG_BYTES,
+                             VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT | VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,
+                             VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT, 0, 1, &r->shade_buf,
+                             &r->shade_alloc) != VK_SUCCESS)
+        r->shade_buf = VK_NULL_HANDLE;
+    else
+        memset(r->shade_alloc.mapped, 0, SHADE_BYTES + SHADE_FOG_BYTES);
 
     if (!jpt_vk_swapchain_init(&r->sc, &r->ctx, win_w, win_h, r->cfg.vsync, r->fullscreen) ||
         !jpt_vk_shaders_create(&r->ctx, r->shaders) || !create_samplers(r) || !create_layouts_and_descriptors(r) ||
@@ -2924,6 +3002,7 @@ void jpt_vk_renderer_destroy(jpt_vk_renderer_t* r) {
     }
     destroy_pipe(r, &r->present_pipe);
     destroy_pipe(r, &r->geometry_pipe);
+    if (r->shade_buf != VK_NULL_HANDLE) jpt_vk_destroy_buffer(&r->ctx.alloc, &r->shade_buf, &r->shade_alloc);
     for (unsigned i = 0; i < JPT_VK_FRAMES_IN_FLIGHT + 1u; ++i) {
         vk_geometry_buffer_t* buffer = &r->geometry_buffers[i];
         jpt_vk_destroy_buffer(&r->ctx.alloc, &buffer->buffer, &buffer->allocation);
@@ -4151,14 +4230,14 @@ static uint32_t batch_views_missing(const vk_batch_t* b, VkImageView first, VkIm
     return (first != VK_NULL_HANDLE && batch_find_view(b, first) < 0) + (second != VK_NULL_HANDLE && second != first && batch_find_view(b, second) < 0);
 }
 
-static vk_gpu_vertex_t gpu_vertex(const jpt_render_vertex_t* v, uint32_t layer) {
-    const vk_gpu_vertex_t out = { v->sx, v->sy, v->sz, v->rhw, v->diffuse, v->specular, v->tu, v->tv, layer };
+static vk_gpu_vertex_t gpu_vertex(const jpt_render_vertex_t* v, uint32_t layer, float scale_x, float scale_y) {
+    const vk_gpu_vertex_t out = { v->sx * scale_x, v->sy * scale_y, v->sz, v->rhw, v->diffuse, v->specular, v->tu, v->tv, layer };
     return out;
 }
 
-jpt_vk_draw_result_t jpt_vk_renderer_draw(jpt_vk_renderer_t* r, const jpt_render_state_t* state, jpt_render_prim_t prim,
-                                          const jpt_render_vertex_t* verts, uint32_t vert_count,
-                                          const uint16_t* indices16, const uint32_t* indices32, uint32_t index_count) {
+static jpt_vk_draw_result_t draw_vertices(jpt_vk_renderer_t* r, const jpt_render_state_t* state, jpt_render_prim_t prim,
+                                          const jpt_render_vertex_t* verts, uint32_t vert_count, const uint16_t* indices16,
+                                          const uint32_t* indices32, uint32_t index_count, float scale_x, float scale_y) {
     jpt_vk_pipeline_key_t key;
     VkPipeline pipe;
     vk_frame_rings_t* ring;
@@ -4211,6 +4290,7 @@ jpt_vk_draw_result_t jpt_vk_renderer_draw(jpt_vk_renderer_t* r, const jpt_render
         }
         key.reserved[0] = (uint8_t)bindless;
     }
+    key.reserved[1] = (uint8_t)(state->shaded && r->shade_buf != VK_NULL_HANDLE && key.shader_kind != JPT_VK_SHADER_LIT);
 
     pipe = get_or_create_world_pipeline(r, &key);
     if (pipe == VK_NULL_HANDLE) return skip_draw(r, JPT_VK_SKIP_NO_PIPELINE);
@@ -4319,7 +4399,7 @@ jpt_vk_draw_result_t jpt_vk_renderer_draw(jpt_vk_renderer_t* r, const jpt_render
         const uint32_t normal_word = key.reserved[0] ? encode_layer_word(r, state, normal_slot, 0, normal_bl)
                                                      : encode_layer_word(r, state, normal_slot, batch_view(b, normal_view), 0);
         for (uint32_t i = 0; i < vert_count; i++) {
-            dst[i].v = gpu_vertex(&verts[i], layer_word);
+            dst[i].v = gpu_vertex(&verts[i], layer_word, scale_x, scale_y);
             dst[i].v.diffuse = (verts[i].diffuse & 0xFF000000u) | state->lit->dark;
             dst[i].v.specular = (verts[i].specular & 0xFF000000u) | state->lit->full;
             dst[i].lit = state->lit->vertices[i];
@@ -4327,7 +4407,7 @@ jpt_vk_draw_result_t jpt_vk_renderer_draw(jpt_vk_renderer_t* r, const jpt_render
         }
     } else {
         vk_gpu_vertex_t* dst = (vk_gpu_vertex_t*)((uint8_t*)ring->vb_alloc.mapped + b->vb_off) + b->verts;
-        for (uint32_t i = 0; i < vert_count; i++) dst[i] = gpu_vertex(&verts[i], layer_word);
+        for (uint32_t i = 0; i < vert_count; i++) dst[i] = gpu_vertex(&verts[i], layer_word, scale_x, scale_y);
     }
 
     if (b->active) {
@@ -4349,10 +4429,10 @@ jpt_vk_draw_result_t jpt_vk_renderer_draw(jpt_vk_renderer_t* r, const jpt_render
     ring->ib_used = b->ib_off + (VkDeviceSize)b->indices * sizeof(uint32_t);
 
     if (r->water_mask_active && !state->water_mode && !state->z_write && state->alpha_blend) {
-        int32_t x0 = (int32_t)verts[0].sx, y0 = (int32_t)verts[0].sy;
+        int32_t x0 = (int32_t)(verts[0].sx * scale_x), y0 = (int32_t)(verts[0].sy * scale_y);
         int32_t x1 = x0, y1 = y0;
         for (uint32_t i = 1; i < vert_count; i++) {
-            int32_t x = (int32_t)verts[i].sx, y = (int32_t)verts[i].sy;
+            int32_t x = (int32_t)(verts[i].sx * scale_x), y = (int32_t)(verts[i].sy * scale_y);
             if (x < x0) x0 = x;
             if (y < y0) y0 = y;
             if (x > x1) x1 = x;
@@ -4373,6 +4453,19 @@ jpt_vk_draw_result_t jpt_vk_renderer_draw(jpt_vk_renderer_t* r, const jpt_render
     if (key.reserved[0]) r->stats.bindless_draws++;
     if (r->collect_timings) r->stats.cpu_draw_ms += now_ms() - t0;
     return JPT_VK_DRAW_SUBMITTED;
+}
+
+jpt_vk_draw_result_t jpt_vk_renderer_draw(jpt_vk_renderer_t* r, const jpt_render_state_t* state, jpt_render_prim_t prim,
+                                          const jpt_render_vertex_t* verts, uint32_t vert_count,
+                                          const uint16_t* indices16, const uint32_t* indices32, uint32_t index_count) {
+    return draw_vertices(r, state, prim, verts, vert_count, indices16, indices32, index_count, 1.0f, 1.0f);
+}
+
+jpt_vk_draw_result_t jpt_vk_renderer_draw_scaled(jpt_vk_renderer_t* r, const jpt_render_state_t* state, jpt_render_prim_t prim,
+                                                 const jpt_render_vertex_t* verts, uint32_t vert_count, const uint16_t* indices16,
+                                                 uint32_t index_count, float scale_x, float scale_y) {
+    if (!(scale_x > 0.0f) || !(scale_y > 0.0f)) return r ? skip_draw(r, JPT_VK_SKIP_INVALID) : JPT_VK_SKIP_INVALID;
+    return draw_vertices(r, state, prim, verts, vert_count, indices16, NULL, index_count, scale_x, scale_y);
 }
 
 /* ---- Perspective-textured polygons ---- */
@@ -5179,6 +5272,7 @@ static void apply_layer_opts(vk_layer_tex_t* l, const jpt_vk_layer_opts_t* opts)
     l->blend_mode = opts ? opts->blend_mode : 0;
     l->apply_gamma = opts && opts->apply_gamma ? 1 : 0;
     l->point_filter = opts && opts->point_filter ? 1 : 0;
+    l->window_rect = opts && opts->window_rect ? 1 : 0;
     if (opts && opts->norm_rect) {
         l->norm_rect[0] = opts->norm_rect[0];
         l->norm_rect[1] = opts->norm_rect[1];
@@ -5330,6 +5424,7 @@ void jpt_vk_renderer_submit_layer_rect_rgba(jpt_vk_renderer_t* r, jpt_render_lay
     opts.apply_gamma = 0;
     opts.point_filter = 0;
     opts.norm_rect = norm_rect;
+    opts.window_rect = 0;
     jpt_vk_renderer_submit_layer_ex(r, layer, rgba, src_w, src_h, &opts);
 }
 
@@ -6329,6 +6424,8 @@ int jpt_vk_renderer_submit_ui(jpt_vk_renderer_t* r, const jpt_vk_ui_draw_t* d) {
     r->ui_frame_index = fi;
     r->ui_target_w = d->target_w;
     r->ui_target_h = d->target_h;
+    r->ui_has_area = d->area != NULL;
+    if (d->area) memcpy(r->ui_area, d->area, sizeof r->ui_area);
     jpt_vk_ui_projection(d->display_pos, d->display_size, r->ui_scale, r->ui_translate);
     r->ui_active = 1;
     r->stats.ui_draws += d->cmd_count;
@@ -6353,6 +6450,7 @@ static void record_ui(jpt_vk_renderer_t* r, const jpt_render_rect_t* area) {
     uint32_t bound = 0;
     if (!r->ui_active || r->ui_pipe == VK_NULL_HANDLE || r->ui_pipe_add == VK_NULL_HANDLE) return;
     r->ui_active = 0;
+    if (!area->w || !area->h) return;
     vp.x = (float)area->x;
     vp.y = (float)area->y;
     vp.width = (float)area->w;
@@ -6752,16 +6850,21 @@ int jpt_vk_renderer_end_and_present(jpt_vk_renderer_t* r) {
     for (size_t k = 0; k < sizeof k_layer_order / sizeof k_layer_order[0]; k++) {
         const vk_layer_tex_t* l = &r->layers[k_layer_order[k]];
         if (l->active && l->native_res) {
+            const jpt_render_rect_t window = { 0, 0, r->present_extent.width, r->present_extent.height };
+            const jpt_render_rect_t* at = l->window_rect ? &window : &r->geom.present_rect;
             push.pass_rect[0] = l->norm_rect[0] * 2.0f - 1.0f;
             push.pass_rect[1] = l->norm_rect[1] * 2.0f - 1.0f;
             push.pass_rect[2] = l->norm_rect[2] * 2.0f - 1.0f;
             push.pass_rect[3] = l->norm_rect[3] * 2.0f - 1.0f;
             draw_quad(r, pick_present_layer_pipe(r, l), l->point_filter ? l->desc_point : l->desc_linear, &push,
-                      (uint32_t)r->geom.present_rect.x, (uint32_t)r->geom.present_rect.y, r->geom.present_rect.w,
-                      r->geom.present_rect.h);
+                      (uint32_t)at->x, (uint32_t)at->y, at->w, at->h);
         }
     }
-    record_ui(r, &r->geom.present_rect);
+    {
+        jpt_render_rect_t ui = r->geom.present_rect;
+        if (r->ui_has_area) jpt_vk_window_area(r->ui_area, r->present_extent.width, r->present_extent.height, &ui);
+        record_ui(r, &ui);
+    }
 
     vk->vkCmdEndRenderPass(r->cmd);
 recorded:

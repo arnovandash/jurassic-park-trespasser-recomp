@@ -12,6 +12,7 @@
 #endif
 
 #include "overlay_fixture.h"
+#include "vertex_shade_cases.h"
 #include "jpt_blob_cache.h"
 #include "jpt_config.h"
 #include "jpt_fs.h"
@@ -129,6 +130,28 @@ static void run_offscreen_parity_fixtures(void) {
     CHECK(jpt_vk_renderer_readback_rgba(r, rgba, &rw, &rh, sizeof rgba) && rw == W && rh == H, "readback 1");
     CHECK(near_rgb(px_at(rgba, W, 32, 32), 0, 255, 0, 4), "opaque textured quad green (got %u,%u,%u)",
           px_at(rgba, W, 32, 32)[0], px_at(rgba, W, 32, 32)[1], px_at(rgba, W, 32, 32)[2]);
+
+    {
+        const jpt_render_vertex_t guest_left[4] = {
+            make_v(0, 0, 0.5f, 0xFFFFFFFFu, 0xFF000000u, 0, 0),
+            make_v(16, 0, 0.5f, 0xFFFFFFFFu, 0xFF000000u, 1, 0),
+            make_v(16, 32, 0.5f, 0xFFFFFFFFu, 0xFF000000u, 1, 1),
+            make_v(0, 32, 0.5f, 0xFFFFFFFFu, 0xFF000000u, 0, 1),
+        };
+        CHECK(jpt_vk_renderer_begin_frame(r), "begin_frame 1b");
+        jpt_vk_renderer_clear(r, 1, 0xFF000000u, 1, 0.0f, 1, 0);
+        CHECK(jpt_vk_renderer_draw_scaled(r, &st, JPT_PRIM_TRIANGLEFAN, guest_left, 4, NULL, 0, 0.0f, 2.0f) == JPT_VK_SKIP_INVALID,
+              "a scaled draw needs a positive scale");
+        CHECK(jpt_vk_renderer_draw_scaled(r, &st, JPT_PRIM_TRIANGLEFAN, guest_left, 4, NULL, 0, 2.0f, 2.0f) == JPT_VK_DRAW_SUBMITTED,
+              "guest-pixel vertices scaled as they are copied");
+        CHECK(guest_left[2].sx == 16.0f && guest_left[2].sy == 32.0f, "and the caller's vertices are left as they were");
+        CHECK(jpt_vk_renderer_end_and_present(r), "present 1b");
+        CHECK(jpt_vk_renderer_readback_rgba(r, rgba, &rw, &rh, sizeof rgba), "readback 1b");
+        CHECK(near_rgb(px_at(rgba, W, 16, 32), 0, 255, 0, 4) && near_rgb(px_at(rgba, W, 31, 63), 0, 255, 0, 4) &&
+                  near_rgb(px_at(rgba, W, 33, 32), 0, 0, 0, 4),
+              "the scaled quad covers the target's left half and nothing past it (got %u,%u,%u at 33,32)", px_at(rgba, W, 33, 32)[0],
+              px_at(rgba, W, 33, 32)[1], px_at(rgba, W, 33, 32)[2]);
+    }
 
     /* 2. Alpha-test foliage (ARGB1555 half transparent / half opaque red) */
     uint16_t foliage[4] = { 0x0000u, 0xFC00u, 0x0000u, 0xFC00u }; /* left transparent, right opaque red */
@@ -366,6 +389,56 @@ static void set_quad(jpt_render_vertex_t* q, float x0, float y0, float x1, float
     q[3] = make_v(x0, y1, z, c, 0xFF000000u, 0, 1);
 }
 
+
+/* Colours computed by tl_shaded.vert against the same colours computed on the processor, pixel by pixel. */
+static void run_shaded_vertex_fixture(void) {
+    enum { W = 128, H = 128 };
+    static jpt_render_vertex_t shaded[W * H * 3], exact[W * H * 3];
+    static uint8_t rgba[W * H * 4], want[W * H * 4];
+    uint32_t count, moved, rw = 0, rh = 0;
+    const uint32_t (*materials)[4];
+    jpt_vk_renderer_t* r = open_renderer(W, H, 1);
+    if (!r) return;
+    CHECK(jpt_vk_renderer_shade_ready(r), "no material buffer for shaded vertices");
+    moved = shade_cases(shaded, exact, W, H);
+    CHECK(moved != UINT32_MAX, "a fog alpha could not be encoded within one step");
+    materials = vertex_shade_table(&count);
+    jpt_vk_renderer_shade_fog(r, &vertex_shade_fog.tables[0][0], &vertex_shade_fog.params[0].base, vertex_shade_fog.count);
+    jpt_vk_renderer_shade_materials(r, materials, count);
+    for (int pass = 0; pass < 3; pass++) {
+        jpt_render_state_t st = default_state();
+        unsigned long different = 0, lit = 0;
+        int largest = 0;
+        st.specular_enable = pass > 0;
+        st.fog_enable = pass == 2;
+        st.fog_color = 0xFFFFFFFFu;
+        for (int variant = 0; variant < 2; variant++) {
+            uint8_t* out = variant ? rgba : want;
+            st.shaded = (uint32_t)variant;
+            CHECK(jpt_vk_renderer_begin_frame(r), "shaded frame %d did not open", variant);
+            jpt_vk_renderer_clear(r, 1, 0xFF000000u, 1, 0.0f, 1, 0);
+            jpt_vk_renderer_draw(r, &st, JPT_PRIM_TRIANGLELIST, variant ? shaded : exact, W * H * 3, NULL, NULL, 0);
+            CHECK(jpt_vk_renderer_end_and_present(r) && jpt_vk_renderer_readback_rgba(r, out, &rw, &rh, W * H * 4) && rw == W &&
+                      rh == H, "shaded frame %d readback", variant);
+        }
+        for (size_t i = 0; i < (size_t)W * H; i++) {
+            int differs = 0;
+            lit += (want[i * 4] | want[i * 4 + 1] | want[i * 4 + 2]) != 0;
+            for (int c = 0; c < 3; c++) {
+                const int d = abs((int)rgba[i * 4 + c] - (int)want[i * 4 + c]);
+                differs |= d != 0;
+                largest = d > largest ? d : largest;
+            }
+            different += (unsigned long)differs;
+        }
+        printf("vulkan_render_tests: shaded vertices, pass %d: %lu of %d pixels differ, largest channel difference %d\n", pass,
+               different, W * H, largest);
+        CHECK(lit > W * H / 2u, "only %lu pixels of the reference are lit", lit);
+        CHECK(largest <= (st.fog_enable ? 1 : 0), "pass %d: %lu pixels differ from the processor's colours, by up to %d", pass,
+              different, largest);
+    }
+    jpt_vk_renderer_destroy(r);
+}
 
 static void draw_fill(jpt_vk_renderer_t* r, uint32_t color) {
     jpt_render_vertex_t quad[4];
@@ -1738,7 +1811,7 @@ static void test_overlay_lifetime_zero_stale_pixels(void) {
                 p[2] = k_ov_cols[step][2];
                 p[3] = 255;
             }
-        jpt_vk_layer_opts_t opts = { 1, 1, 0, 1, NULL };
+        jpt_vk_layer_opts_t opts = { 1, 1, 0, 1, NULL, 0 };
 
         /* Show overlay */
         CHECK(jpt_vk_renderer_begin_frame(r), "overlay step %d show: begin", step);
@@ -1819,7 +1892,7 @@ static void test_frontend_colour_gamma_premul_parity(void) {
         }
     }
     jpt_bgra_to_rgba_premul(fe_bgra, fe_rgba, W * H);
-    jpt_vk_layer_opts_t fe_opts = { 1, 2, 1, 1, NULL }; /* native, premul, gamma=1, point=1 */
+    jpt_vk_layer_opts_t fe_opts = { 1, 2, 1, 1, NULL, 0 }; /* native, premul, gamma=1, point=1 */
 
     jpt_render_vertex_t full_quad[4] = {
         make_v(0, 0, 0.5f, 0xFF808080u, 0xFF000000u, 0, 0),
@@ -2486,6 +2559,7 @@ int main(int argc, char** argv) {
     }
     run_last_frame_and_timing_fixtures();
     run_timing_toggle_fixture();
+    run_shaded_vertex_fixture();
     run_ao_cpu_mask_fixture();
     run_ao_fill_and_polygon_fixture();
     run_ao_blended_box_fixture();

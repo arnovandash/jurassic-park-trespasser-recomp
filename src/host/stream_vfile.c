@@ -254,6 +254,7 @@ int stream_vfile_seek(stream_vfile_t* file, int64_t distance, uint32_t method, u
     return 1;
 }
 
+int stream_vfile_is_memory(const stream_vfile_t* file) { return file->memory != NULL; }
 uint64_t stream_vfile_size(const stream_vfile_t* file) { return size_of(file); }
 uint64_t stream_vfile_position(const stream_vfile_t* file) { return file->position; }
 unsigned stream_vfile_live(void) { return COUNTER_GET(S.live); }

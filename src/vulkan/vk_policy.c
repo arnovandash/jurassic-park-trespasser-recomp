@@ -543,6 +543,28 @@ void jpt_vk_compute_geometry(uint32_t guest_w, uint32_t guest_h, uint32_t intern
     }
 }
 
+static int32_t window_edge(float norm, uint32_t size) {
+    if (!(norm > 0.0f)) return 0;
+    if (norm >= 1.0f) return (int32_t)size;
+    return (int32_t)(norm * (float)size + 0.5f);
+}
+
+void jpt_vk_window_area(const float norm[4], uint32_t window_w, uint32_t window_h, jpt_render_rect_t* out) {
+    int32_t x0, y0, x1, y1;
+    if (!out) return;
+    memset(out, 0, sizeof *out);
+    if (!norm) return;
+    x0 = window_edge(norm[0], window_w);
+    y0 = window_edge(norm[1], window_h);
+    x1 = window_edge(norm[2], window_w);
+    y1 = window_edge(norm[3], window_h);
+    if (x1 <= x0 || y1 <= y0) return;
+    out->x = x0;
+    out->y = y0;
+    out->w = (uint32_t)(x1 - x0);
+    out->h = (uint32_t)(y1 - y0);
+}
+
 int jpt_vk_lifetime_total_objects(const jpt_vk_lifetime_t* lt) {
     if (!lt) return 0;
     return lt->textures + lt->image_views + lt->buffers + lt->allocations + lt->pipelines + lt->pipeline_layouts +

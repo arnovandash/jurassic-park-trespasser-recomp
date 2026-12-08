@@ -30,6 +30,8 @@
 #include "dsound_compat.h"
 #include "smacker_compat.h"
 #include "linux_gamepad.h"
+#include "linux_guest_profile.h"
+#include "linux_memory.h"
 #include "linux_guest_quit.h"
 #include "linux_shutdown.h"
 #include "linux_hle.h"
@@ -41,6 +43,7 @@
 #include "linux_log.h"
 #include "linux_modules.h"
 #include "linux_mouse.h"
+#include "linux_replay.h"
 #include "linux_screen.h"
 #include "linux_settings.h"
 #include "linux_smack.h"
@@ -48,6 +51,7 @@
 #include "linux_spine.h"
 #include "linux_user32.h"
 #include "linux_vulkan.h"
+#include "vertex_shade.h"
 
 #define GUEST_STACK_BYTES (2u * 1024u * 1024u)
 
@@ -156,6 +160,17 @@ static lx_boot_status_t finish(lx_boot_result_t* r, lx_boot_status_t status, con
     if (status == LX_BOOT_SETUP_FAILED || status == LX_BOOT_DATA_UNAVAILABLE) jpt_custom_level_deactivate();
     if (detail) snprintf(r->detail, sizeof r->detail, "%.*s", (int)sizeof r->detail - 1, detail);
     return status;
+}
+
+static int draw_batching_off(void) {
+    const char* v = getenv("JPT_DRAW_BATCH");
+    return v && v[0] == '0';
+}
+
+/* Experimental: polygon colours and fog computed by the vertex shaders (vertex_shade.h). Off unless asked for. */
+static int gpu_shading_requested(void) {
+    const char* v = getenv("JPT_GPU_SHADE");
+    return v && v[0] == '1';
 }
 
 static void on_exit_request(uint32_t code) {
@@ -318,6 +333,11 @@ lx_boot_status_t lx_boot_headless(const lx_boot_options_t* o, lx_boot_result_t* 
     lx_settings_set_cache_dir(cache_dir);
     lx_settings_load(o->settings_file, &settings);
     if (o->gpu) lx_d3d_set_gpu(o->gpu);
+    lx_d3d_set_draw_batching(!draw_batching_off());
+    vertex_shade_enable(gpu_shading_requested());
+    lx_log("renderer", "experimental paths: polygon colours and fog in the vertex shader %s (JPT_GPU_SHADE), draw replay thread "
+           "%s (JPT_REPLAY_THREAD)", vertex_shade_enabled() ? "requested" : "off", lx_replay_requested() ? "requested" : "off");
+    lx_log("renderer", "early DrawPrimitive batching: %s", lx_d3d_draw_batching_state());
     if (jpt_custom_level_active()) settings.skip_intro = 1;
     hle_set_exit_handler(on_exit_request);
     prepare_saves(vp, o, version);
@@ -391,7 +411,10 @@ lx_boot_status_t lx_boot_headless(const lx_boot_options_t* o, lx_boot_result_t* 
     lx_guest_quit_reset();
     lx_thread_attach(thread);
     call.entry = r->entry;
+    lx_profile_start();
+    lx_memory_reset();
     run_status = lx_run(run_entry, &call);
+    lx_profile_stop();
     status = run_status == LX_OK ? finish(r, LX_BOOT_EXITED, "the entry point returned") : classify(lx_diag(), r);
     if (status == LX_BOOT_EXITED) {
         uint32_t caller = 0;
@@ -433,6 +456,8 @@ lx_boot_status_t lx_boot_headless(const lx_boot_options_t* o, lx_boot_result_t* 
 #endif
     lx_mouse_log_summary();
     fm_log_summary(log_frame_line);
+    lx_spine_log_import_profile();
+    lx_memory_log_summary();
     lx_user32_set_ui_loop(NULL);
     lx_features_stop();
     lx_screen_window_close();

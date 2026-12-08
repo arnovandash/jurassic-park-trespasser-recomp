@@ -438,6 +438,7 @@ void frame_counter(ImDrawList* dl, const dmp_frame_t* f) {
 }
 
 ImTextureData g_sw_text_tex;
+unsigned g_sw_text_version, g_sw_text_sent;
 
 // The game's own text, redrawn over the HUD.
 void text_layer(ImDrawList* dl, const dmp_frame_t* f) {
@@ -445,6 +446,7 @@ void text_layer(ImDrawList* dl, const dmp_frame_t* f) {
     if (!t || !t->texture || t->legacy_w <= 0 || t->legacy_h <= 0 || t->right <= t->left || t->bottom <= t->top) return;
     const float sx = f->view_w / (float)t->legacy_w, sy = f->view_h / (float)t->legacy_h;
     if (t->software_rgba) {
+        g_sw_text_version = t->version;
         g_sw_text_tex = ImTextureData();
         g_sw_text_tex.Status = ImTextureStatus_OK;
         g_sw_text_tex.Format = ImTextureFormat_RGBA32;
@@ -1235,6 +1237,14 @@ uint32_t gpu_slot_of(const ImTextureData* tex) {
     return kGpuSlots;
 }
 
+// The game's text goes up again only when its pixels changed.
+uint32_t text_revision(uint32_t slot) {
+    if (!g_sw_text_version || g_sw_text_version != g_sw_text_sent || g_gpu_slots[slot].revision == 1)
+        g_gpu_slots[slot].revision++;
+    g_sw_text_sent = g_sw_text_version;
+    return g_gpu_slots[slot].revision;
+}
+
 // A texture gone (a script's of an earlier level): its slot is free; the next texture in it is uploaded anew.
 void gpu_forget(const ImTextureData* tex) {
     for (uint32_t i = 0; i < kGpuSlots; i++)
@@ -1309,7 +1319,7 @@ extern "C" int dmp_build_gpu(dmp_gpu_draw_t* out, int width, int height, const d
                     t.height = (uint32_t)tex->Height;
                     t.bytes_per_pixel = (uint32_t)tex->BytesPerPixel;
                     t.pixels = tex->Pixels;
-                    t.revision = tex == &g_sw_text_tex ? ++g_gpu_slots[slot].revision : g_gpu_slots[slot].revision;
+                    t.revision = tex == &g_sw_text_tex ? text_revision(slot) : g_gpu_slots[slot].revision;
                 }
                 cmd_texture_of[slot] = texture_count++;
             }

@@ -31,6 +31,7 @@ GUEST_OVERRIDE(00458380, OPTIONAL) /* level TEXT action (l10n.c) */
 GUEST_OVERRIDE(0045D490, REQUIRED) /* CPartition::bInRange (engine_limits.c) */
 GUEST_OVERRIDE(0045D840, REQUIRED) /* combined culling (engine_limits.c) */
 GUEST_OVERRIDE(0045E470, REQUIRED) /* CPartition::bFlagCacheable (engine_limits.c) */
+GUEST_OVERRIDE(0046E720, OPTIONAL) /* mesh points to camera space (geometry_kernels.c) */
 GUEST_OVERRIDE(00470EA0, REQUIRED) /* CTextureNode::SetTextureMemSize (engine_limits.c) */
 GUEST_OVERRIDE(0047D760, REQUIRED) /* CQuadRootTIN::Update (terrain_quality.c) */
 GUEST_OVERRIDE(004DB0B0, REQUIRED) /* Pelvic_IDOF (physics_fixes.c) */
@@ -49,11 +50,16 @@ GUEST_OVERRIDE(004FC3F0, REQUIRED) /* CAGPTextureMemManager::AllocateMemory (eng
 GUEST_OVERRIDE(005008D0, OPTIONAL) /* CMesh::Render (geometry_guest.c) */
 GUEST_OVERRIDE(005073A0, REQUIRED) /* CCamera::SetProperties (widescreen.c) */
 GUEST_OVERRIDE(0050B920, OPTIONAL) /* CSkyRender::DrawD3D, Enhanced sky (ce_graphics.c) */
+GUEST_OVERRIDE(00512E60, OPTIONAL) /* render polygon sort, quicksort loop (polygon_sort.c) */
+GUEST_OVERRIDE(00512F50, OPTIONAL) /* render polygon sort, insertion sort (polygon_sort.c) */
+GUEST_OVERRIDE(00512FC0, OPTIONAL) /* render polygon sort, unguarded insertion sort (polygon_sort.c) */
+GUEST_OVERRIDE(005220B0, OPTIONAL) /* render polygon bounds (render_bounds.c) */
 GUEST_OVERRIDE(0052B740, REQUIRED) /* bShouldCache (engine_limits.c) */
 GUEST_OVERRIDE(0052F6E0, REQUIRED) /* CRenderCache::SetTextureMemSize (engine_limits.c) */
 GUEST_OVERRIDE(0052F7B0, REQUIRED) /* CRenderCache::SetParameters (engine_limits.c) */
 GUEST_OVERRIDE(00541210, OPTIONAL) /* Direct3D polygon submission (polygon_submit.c) */
 GUEST_OVERRIDE(005424B0, REQUIRED) /* UploadPolygonArray (texture_streaming.c) */
+GUEST_OVERRIDE(00545CF0, OPTIONAL) /* render polygon occlusion pass (polygon_partition.c) */
 GUEST_OVERRIDE(005474F0, REQUIRED) /* CScreenRenderDWI::DrawPolygon (cpu_polygons.c) */
 GUEST_OVERRIDE(0054B840, REQUIRED) /* flat primitive (cpu_polygons.c) */
 GUEST_OVERRIDE(0054E870, REQUIRED) /* texture primitive, linear (cpu_polygons.c) */
@@ -68,6 +74,7 @@ GUEST_OVERRIDE(005F0520, OPTIONAL) /* CWorld::DeferredLoad, CE level transitions
 GUEST_OVERRIDE(005F6F70, OPTIONAL) /* water texture rows (water_kernels.c) */
 GUEST_OVERRIDE(005F8750, REQUIRED) /* CEntityWater::CPriv::Integrate (physics_fixes.c) */
 GUEST_OVERRIDE(005FDAA0, REQUIRED) /* CInstance::pcLoad, scenes of Trespasser CE (scene_scripts.c) */
+GUEST_OVERRIDE(0060F7C2, OPTIONAL) /* msvcrt _ftol import thunk (linux_msvcrt.c) */
 GUEST_OVERRIDE(0060FD90, REQUIRED) /* CAISystem constructor, Active AI (active_ai.c) */
 GUEST_OVERRIDE(0060FFD0, REQUIRED) /* CAISystem destructor, Active AI (active_ai.c) */
 GUEST_OVERRIDE(00610230, REQUIRED) /* CAISystem::Activate, Active AI (active_ai.c) */

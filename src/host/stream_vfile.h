@@ -33,6 +33,8 @@ void stream_vfile_close(stream_vfile_t* file);
 int stream_vfile_read(stream_vfile_t* file, void* buffer, uint32_t wanted, uint32_t* got);
 /* method: 0 begin, 1 current, 2 end. 0 for a bad method or a negative target, which leave the position alone. */
 int stream_vfile_seek(stream_vfile_t* file, int64_t distance, uint32_t method, uint64_t* position);
+/* A file served from memory: reading it touches no disk. */
+int stream_vfile_is_memory(const stream_vfile_t* file);
 uint64_t stream_vfile_size(const stream_vfile_t* file);
 uint64_t stream_vfile_position(const stream_vfile_t* file);
 

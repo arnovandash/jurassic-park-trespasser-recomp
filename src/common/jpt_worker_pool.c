@@ -62,9 +62,15 @@ struct jpt_wp_job {
     int state;
     unsigned refs;
     uint64_t key, order;
+    int64_t queued_at;
     jpt_wp_fn run;
     void* ctx;
 };
+
+typedef struct {
+    jpt_worker_pool_t* pool;
+    unsigned index;
+} wp_worker_arg_t;
 
 struct jpt_worker_pool {
     wp_lock_t lock;
@@ -75,6 +81,8 @@ struct jpt_worker_pool {
     uint64_t next_order;
     jpt_wp_job_t jobs[JPT_WP_MAX_JOBS];
     jpt_wp_stats_t stats;
+    int64_t created_at;
+    wp_worker_arg_t args[JPT_WP_MAX_THREADS];
 };
 
 static double ms_between(int64_t a, int64_t b) { return b > a ? (double)(b - a) / 1e6 : 0.0; }
@@ -98,9 +106,10 @@ static jpt_wp_job_t* oldest_queued(jpt_worker_pool_t* p) {
     return best;
 }
 
-/* Caller holds the lock; returns with it held. */
-static void run_job(jpt_worker_pool_t* p, jpt_wp_job_t* j, int on_worker) {
-    int64_t start, end;
+/* Caller holds the lock; returns with it held. worker: 1 + the worker's index, 0 for the submitter. */
+static void run_job(jpt_worker_pool_t* p, jpt_wp_job_t* j, unsigned worker) {
+    int64_t start, end, queued_at = j->queued_at;
+    double ran_ms, waited_ms;
     j->state = JOB_RUNNING;
     p->queued--;
     lock_give(&p->lock);
@@ -109,11 +118,19 @@ static void run_job(jpt_worker_pool_t* p, jpt_wp_job_t* j, int on_worker) {
     end = now_ns();
     lock_take(&p->lock);
     j->state = JOB_DONE;
-    if (on_worker) {
+    ran_ms = ms_between(start, end);
+    waited_ms = ms_between(queued_at, start);
+    p->stats.start_wait_ms += waited_ms;
+    if (waited_ms > p->stats.start_wait_max_ms) p->stats.start_wait_max_ms = waited_ms;
+    if (ran_ms > p->stats.job_max_ms) p->stats.job_max_ms = ran_ms;
+    if (worker) {
         p->stats.run_on_workers++;
-        p->stats.worker_busy_ms += ms_between(start, end);
+        p->stats.worker_busy_ms += ran_ms;
+        p->stats.worker_jobs[worker - 1u]++;
+        p->stats.worker_ms[worker - 1u] += ran_ms;
     } else {
         p->stats.run_inline++;
+        p->stats.inline_ms += ran_ms;
     }
     cond_wake_all(&p->done);
     recycle(p, j);
@@ -125,28 +142,32 @@ static unsigned __stdcall worker_main(void* arg)
 static void* worker_main(void* arg)
 #endif
 {
-    jpt_worker_pool_t* p = (jpt_worker_pool_t*)arg;
+    const wp_worker_arg_t* self = (const wp_worker_arg_t*)arg;
+    jpt_worker_pool_t* p = self->pool;
+    const unsigned index = self->index;
     lock_take(&p->lock);
     for (;;) {
         jpt_wp_job_t* j = NULL;
         while (!p->stop && !(j = oldest_queued(p))) cond_wait(&p->work, &p->lock);
         if (p->stop || !j) break;
-        run_job(p, j, 1);
+        run_job(p, j, index + 1u);
     }
     lock_give(&p->lock);
     return 0;
 }
 
 static int start_thread(jpt_worker_pool_t* p, unsigned i) {
+    p->args[i].pool = p;
+    p->args[i].index = i;
 #ifdef _WIN32
-    uintptr_t h = _beginthreadex(NULL, 0, worker_main, p, 0, NULL);
+    uintptr_t h = _beginthreadex(NULL, 0, worker_main, &p->args[i], 0, NULL);
     if (!h) return 0;
     p->threads[i] = (HANDLE)h;
     /* Below the game, render and audio threads: preparation must never take their time. */
     SetThreadPriority(p->threads[i], THREAD_PRIORITY_BELOW_NORMAL);
     return 1;
 #else
-    return pthread_create(&p->threads[i], NULL, worker_main, p) == 0;
+    return pthread_create(&p->threads[i], NULL, worker_main, &p->args[i]) == 0;
 #endif
 }
 
@@ -168,6 +189,7 @@ jpt_worker_pool_t* jpt_wp_create(const jpt_wp_config_t* cfg) {
     lock_init(&p->lock);
     cond_init(&p->work);
     cond_init(&p->done);
+    p->created_at = now_ns();
     for (unsigned i = 0; i < want && start_thread(p, i); i++) p->thread_count++;
     p->stats.threads = p->thread_count;
     if (!p->thread_count) {
@@ -225,6 +247,7 @@ jpt_wp_job_t* jpt_wp_submit(jpt_worker_pool_t* p, uint64_t key, jpt_wp_fn run, v
     j->refs = 1;
     j->key = key;
     j->order = ++p->next_order;
+    j->queued_at = now_ns();
     j->run = run;
     j->ctx = ctx;
     p->live++;
@@ -243,7 +266,7 @@ int jpt_wp_wait(jpt_worker_pool_t* p, jpt_wp_job_t* job) {
     if (!p || !job) return 0;
     lock_take(&p->lock);
     if (job->state == JOB_QUEUED) {
-        run_job(p, job, 0);
+        run_job(p, job, 0u);
         here = 1;
     } else if (job->state == JOB_RUNNING) {
         int64_t start = now_ns();
@@ -295,5 +318,6 @@ void jpt_wp_get_stats(jpt_worker_pool_t* p, jpt_wp_stats_t* out) {
     if (!p) return;
     lock_take(&p->lock);
     *out = p->stats;
+    out->wall_ms = ms_between(p->created_at, now_ns());
     lock_give(&p->lock);
 }

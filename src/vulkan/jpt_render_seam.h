@@ -102,6 +102,7 @@ typedef struct {
     uint32_t stencil_mark;
     uint32_t water_mode;
     uint32_t sky_mode;
+    uint32_t shaded;            /* the vertices carry vertex_shade.h words in place of colours */
     int has_texture;
     uint64_t texture_id;
     uint64_t normal_id;         /* with lit: the normal map */

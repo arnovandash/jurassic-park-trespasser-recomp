@@ -47,9 +47,57 @@ typedef struct {
      * uploads its texels and tables before the spans would run, draw draws it once its planes are known. */
     gpu_polygon_status_t (*texture_polygon_prepare)(const gpu_texture_polygon_t* p);
     int (*texture_polygon)(const gpu_texture_polygon_t* p);
+    /* Optional: the video memory the driver lets the process use and what it uses; 0 when it cannot tell. */
+    int (*memory)(uint64_t* budget, uint64_t* usage);
+    /* Optional: draw takes the guest's own vertices (fvf, legacy pixels) as they are, with no copy before its own. */
+    int (*draw_guest)(const jpt_render_state_t* state, int prim, uint32_t fvf, const void* vertices, uint32_t count,
+                      const uint16_t* indices, uint32_t index_count);
+    /* Optional, without draw_guest: the guest's D3DTLVERTEX vertices in place, scaled to the target while draw copies them. */
+    int (*draw_tl)(const jpt_render_state_t* state, int prim, const jpt_render_vertex_t* vertices, uint32_t count,
+                   const uint16_t* indices, uint32_t index_count, float scale_x, float scale_y);
+    /* Optional pair: vertex shaders that compute shaded vertices (vertex_shade.h) from a table of material colours. */
+    int (*shade_ready)(void);
+    void (*shade_materials)(const uint32_t (*materials)[4], uint32_t count);
+    /* vertex_shade.h fog tables: 1024 entries and 4 constants each; tables below count never change. */
+    void (*shade_fog)(const float* tables, const float* params, uint32_t count);
 } lx_gpu_ops_t;
 
 void lx_d3d_set_gpu(const lx_gpu_ops_t* ops);
+/* Records DrawPrimitive calls and replays them together while the renderer takes guest vertices (draw_guest or draw_tl);
+ * the renderer is looked at on every draw, so it may be chosen, lost or replaced after this. Off by default. */
+void lx_d3d_set_draw_batching(int on);
+/* Groups recorded before a part of the batch goes to the replay thread. */
+void lx_d3d_set_replay_chunk(unsigned groups);
+
+typedef enum {
+    LX_BATCH_REFUSE_INDEXED, LX_BATCH_REFUSE_RENDERER, LX_BATCH_REFUSE_PRIMITIVE, LX_BATCH_REFUSE_SIZE, LX_BATCH_REFUSE_SKY,
+    LX_BATCH_REFUSE_SCENE, LX_BATCH_REFUSE_FORMAT, LX_BATCH_REFUSE_MEMORY, LX_BATCH_REFUSE_TARGET, LX_BATCH_REFUSE_OVERRIDE,
+    LX_BATCH_REFUSE_WATER, LX_BATCH_REFUSE_TEXTURE, LX_BATCH_REFUSES
+} lx_batch_refusal_t;
+typedef enum {
+    LX_BATCH_FLUSH_IMPORT, LX_BATCH_FLUSH_RELEASE, LX_BATCH_FLUSH_DIRECT, LX_BATCH_FLUSH_FULL, LX_BATCH_FLUSH_DEVICE,
+    LX_BATCH_FLUSH_SCENE, LX_BATCH_FLUSH_CLEAR, LX_BATCH_FLUSH_FRAME, LX_BATCH_FLUSH_CPU, LX_BATCH_FLUSH_TEXTURE,
+    LX_BATCH_FLUSH_UPLOAD, LX_BATCH_FLUSH_RENDERER, LX_BATCH_FLUSH_TEST, LX_BATCH_FLUSHES
+} lx_batch_flush_t;
+#define LX_BATCH_TOP_IMPORTS 6
+/* Session totals of the early batching (target layer, before the renderer); lx_d3d_reset does not clear them. eligible: draws
+ * offered to the recorder (batching on, no index list, a renderer that takes guest vertices). */
+typedef struct {
+    int requested, active;
+    unsigned long long draws, eligible, recorded, replayed, groups, largest_group, refused[LX_BATCH_REFUSES], flushes[LX_BATCH_FLUSHES];
+    /* scenes_joined: BeginScene with draws of the scenes before still recorded; buffer_bytes: the buffers' size now. */
+    unsigned long long scenes_joined, buffer_growths, buffer_bytes;
+    /* The replay thread: groups it drew, the parts handed to it, and why a part or a whole flush stayed on the guest's thread. */
+    unsigned long long worker_groups, handoffs, handoff_busy, handoff_stale, flushes_serial;
+    unsigned top_imports;
+    uint32_t top_import_va[LX_BATCH_TOP_IMPORTS];
+    unsigned long long top_import_flushes[LX_BATCH_TOP_IMPORTS];
+} lx_batch_stats_t;
+void lx_d3d_batch_stats(lx_batch_stats_t* out);
+const char* lx_batch_refusal_name(lx_batch_refusal_t why);
+const char* lx_batch_flush_name(lx_batch_flush_t why);
+/* For the boot log: whether recording is on and why. */
+const char* lx_d3d_draw_batching_state(void);
 const lx_gpu_ops_t* lx_d3d_gpu(void);
 /* Direct3D is offered to the guest. */
 int lx_d3d_hardware(void);
@@ -69,10 +117,19 @@ typedef struct {
     unsigned devices, viewports;
     unsigned long long draws, skipped_draws, clears, refused_states, unsupported_calls, water_draws, wave_uploads, sky_draws,
         texture_uploads, partial_uploads, dynamic_textures, readbacks, composites, uploads, gpu_frames, cpu_frames, cpu_polygons,
-        gpu_polygons;
+        gpu_polygons, guest_vertex_draws, parked_textures, adopted_textures, batched_draws, batch_groups, batch_flushes;
 } lx_d3d_stats_t;
 void lx_d3d_stats(lx_d3d_stats_t* out);
 void lx_d3d_log_summary(void);
+
+/* One draw in LX_DRAW_CHAIN_SAMPLE is timed through the host's DrawPrimitive code (deep telemetry only): the stage totals are
+ * sums of the sampled draws (the log divides by the number sampled). */
+#define LX_DRAW_CHAIN_SAMPLE 8u
+typedef struct {
+    unsigned long long draws, sampled;
+    double validate_ms, prepare_ms, submit_ms;
+} lx_draw_chain_t;
+void lx_target_draw_chain(lx_draw_chain_t* out);
 
 /* What the DirectDraw surfaces tell the target and the textures. Slots are linux_ddraw.c's. */
 void lx_d3d_cpu_access(int slot, cpu_access_t access);
@@ -80,6 +137,9 @@ void lx_d3d_cpu_access(int slot, cpu_access_t access);
 void lx_d3d_cpu_written(int slot, const int32_t* rect);
 /* Unlock: 1 when the Lock was one that touches no pixel. */
 int lx_d3d_unlocked(int slot);
+/* GDI is about to draw into the surface whose pixels start at bits, inside box (left, top, right, bottom; NULL: anywhere).
+ * Under the text overlay's DC the target captures only those tiles. */
+void lx_d3d_text_box(const uint8_t* bits, const int32_t* box);
 /* A colour fill of a render target; 0 when the caller fills the pixels. */
 int lx_d3d_fill(int slot, const int32_t rect[4], uint32_t color);
 void lx_d3d_surface_freed(int slot);

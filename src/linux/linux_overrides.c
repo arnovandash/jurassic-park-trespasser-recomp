@@ -54,6 +54,11 @@ int lx_overrides_state(uint32_t va) {
     return e ? (int)e->state : -1;
 }
 
+override_fn_t lx_overrides_lifted(uint32_t va) {
+    override_entry_t* e = s_registry ? override_registry_find(s_registry, va) : NULL;
+    return e ? e->lifted : NULL;
+}
+
 int guest_overrides_check(void) {
     override_counts_t c = lx_overrides_counts();
     lx_log("host", "host overrides: %u of %u installed (%u required, %u optional), %u not used by this configuration", c.installed,

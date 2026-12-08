@@ -1,3 +1,4 @@
+#include <stdlib.h>
 #include <string.h>
 
 #include "linux_host.h"
@@ -17,6 +18,11 @@ static int s_perf_logging;
 void host_perf_logging_enable(void) { s_perf_logging = 1; }
 
 int host_perf_logging(void) { return s_perf_logging; }
+
+int host_perf_detail(void) {
+    const char* off = getenv("JPT_PERF_DETAIL");
+    return s_perf_logging && !(off && !strcmp(off, "off"));
+}
 
 int guest_reservation_fits(uint32_t bytes) {
     const uint32_t va = gm_reserve(0, (bytes + GM_PAGE - 1u) & ~(GM_PAGE - 1u), "probe");

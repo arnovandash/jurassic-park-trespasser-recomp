@@ -132,7 +132,7 @@ static void log_host_size(const char* source) {
     SDL_GetWindowSizeInPixels(s.window, &pw, &ph);
     if (w == s.logged_w && h == s.logged_h && pw == s.logged_pw && ph == s.logged_ph) return;
     s.logged_w = w, s.logged_h = h, s.logged_pw = pw, s.logged_ph = ph;
-    lx_log("window", "DEBUG_SAULO host window %dx%d (drawable %dx%d%s): %s", w, h, pw, ph,
+    lx_log("window", "host window %dx%d (drawable %dx%d%s): %s", w, h, pw, ph,
            SDL_GetWindowFlags(s.window) & SDL_WINDOW_FULLSCREEN ? ", fullscreen" : "", source);
 }
 

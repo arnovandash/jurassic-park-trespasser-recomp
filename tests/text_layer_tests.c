@@ -224,6 +224,123 @@ static void test_unreleased(void) {
     CHECK(!memcmp(s_surface, s_before, sizeof s_surface) && !tl_current(&v), "ending the frame puts the picture back");
 }
 
+/* The version a presentation keeps its upload by: the same while the layer shows the same, new as soon as it does not. */
+static void test_versions(void) {
+    tl_view_t v;
+    unsigned first, again;
+    const tl_rect_t line = { 60, 100, 200, 120 }, hint = { 10, 10, 60, 20 };
+    clear_surface(GREEN);
+    soft_draw(line, 70, 108, 20, WHITE);
+    CHECK(tl_current(&v) && v.version != 0, "a layer has a version");
+    first = v.version;
+    CHECK(tl_current(&v) && v.version == first, "asking again changes nothing");
+    tl_frame_end();
+    clear_surface(GREEN);
+    soft_draw(line, 70, 108, 20, WHITE);
+    CHECK(tl_current(&v) && v.version == first, "the same caption redrawn in the next frame keeps its version");
+    tl_frame_end();
+    tl_frame_end();
+    clear_surface(GREEN);
+    soft_draw(line, 70, 108, 20, WHITE);
+    CHECK(tl_current(&v) && v.version == first, "and after a frame without text");
+    tl_frame_end();
+    clear_surface(GREEN);
+    soft_draw(line, 70, 108, 20, BLUE);
+    CHECK(tl_current(&v) && v.version != first, "another colour is a new version");
+    again = v.version;
+    soft_draw(hint, 12, 15, 5, WHITE);
+    CHECK(tl_current(&v) && v.version != again && v.dirty.top == 10 && v.dirty.bottom == 120,
+          "text added later in the same frame is a new version");
+    tl_frame_end();
+    clear_surface(GREEN);
+    soft_draw(line, 70, 108, 20, BLUE);
+    CHECK(tl_current(&v), "the blue caption alone");
+    again = v.version;
+    tl_frame_end();
+    clear_surface(GREEN);
+    soft_draw(line, 72, 108, 20, BLUE);
+    CHECK(tl_current(&v) && v.version != again, "the same text moved is a new version");
+    tl_frame_end();
+}
+
+/* Two boxes far apart: the next frame starts from both cleared, though the rows between them were never text. */
+static void test_far_boxes(void) {
+    tl_view_t v;
+    const tl_rect_t top = { 0, 0, 100, 20 }, bottom = { 200, 200, 300, 220 };
+    int differ = 0;
+    clear_surface(GREEN);
+    soft_draw(top, 2, 5, 40, WHITE);
+    soft_draw(bottom, 210, 210, 40, BLUE);
+    CHECK(tl_current(&v) && v.dirty.left == 0 && v.dirty.bottom == 220 && layer_count(&v) == 80, "both boxes are the layer");
+    tl_frame_end();
+    clear_surface(GREEN);
+    soft_draw(bottom, 220, 212, 5, WHITE);
+    CHECK(tl_current(&v) && layer_count(&v) == 5 && v.dirty.left == 200 && v.dirty.top == 200,
+          "the next frame holds only its own text (%d)", layer_count(&v));
+    tl_frame_end();
+    clear_surface(GREEN);
+    soft_draw(top, 0, 0, 50, WHITE);
+    if (tl_current(&v)) {
+        for (int y = 0; y < 20; y++)
+            for (int x = 0; x < 100; x++) differ += layer_pixel(&v, x, y) != (y == 0 && !(x & 1));
+        CHECK(differ == 0 && layer_count(&v) == 50, "a box cleared two frames ago is clean (%d differ)", differ);
+    } else {
+        CHECK(0, "the top box is the layer");
+    }
+    tl_frame_end();
+}
+
+/* Claims that overlap in part: each pixel is saved once, the picture comes back where nothing was drawn and every text
+ * pixel is kept. */
+static void test_overlapping_claims(void) {
+    tl_view_t v;
+    const tl_rect_t a = { 40, 60, 140, 80 }, b = { 100, 70, 200, 90 };
+    clear_surface(GREEN);
+    for (int x = 0; x < W; x++) s_surface[75][x] = (uint16_t)(x * 7);
+    memcpy(s_before, s_surface, sizeof s_surface);
+    CHECK(tl_claim((uint8_t*)s_surface, W * 2, W, H, &a) && tl_claim((uint8_t*)s_surface, W * 2, W, H, &b),
+          "both boxes are claimed");
+    CHECK(s_surface[75][150] == TL_MARKER && s_surface[75][120] == TL_MARKER && s_surface[85][60] == GREEN,
+          "the union of the boxes is marked, nothing else");
+    s_surface[75][120] = WHITE;
+    s_surface[85][180] = BLUE;
+    tl_settle((const uint8_t*)s_surface);
+    CHECK(s_surface[75][119] == s_before[75][119] && s_surface[75][121] == s_before[75][121] &&
+              s_surface[72][110] == s_before[72][110] && s_surface[75][120] == WHITE && s_surface[85][180] == BLUE,
+          "the picture is back around the two text pixels");
+    CHECK(tl_current(&v) && layer_count(&v) == 2 && layer_pixel(&v, 120, 75) && layer_pixel(&v, 180, 85),
+          "both text pixels are the layer (%d)", layer_count(&v));
+    tl_frame_end();
+}
+
+/* Runs of every length between text pixels expand as the per-pixel rule says. */
+static void test_expand_runs(void) {
+    tl_view_t v;
+    const tl_rect_t line = { 3, 30, 3 + 70, 31 };
+    uint32_t out[80];
+    int x = 5, bad = 0;
+    clear_surface(GREEN);
+    CHECK(tl_claim((uint8_t*)s_surface, W * 2, W, H, &line), "the row is claimed");
+    for (int gap = 0; gap < 10 && x < 72; gap++) {
+        s_surface[30][x] = (uint16_t)(0x1000 + gap);
+        x += gap + 1;
+    }
+    s_surface[30][72] = WHITE;
+    tl_settle((const uint8_t*)s_surface);
+    if (!tl_current(&v)) {
+        CHECK(0, "the row is the layer");
+        return;
+    }
+    tl_expand(&line, s_table, out, 80);
+    for (int i = 0; i < 70; i++) {
+        const uint16_t p = s_surface[30][3 + i];
+        const int text = p != GREEN;
+        bad += out[i] != (text ? (s_table[p] | 0xFF000000u) : 0u);
+    }
+    CHECK(bad == 0, "every pixel of the row expands as it should (%d wrong)", bad);
+    tl_frame_end();
+}
+
 /* A working copy may have CRLF line endings (core.autocrlf); the source checks below look for LF. */
 static char* lf_only(char* text) {
     char* out = text;
@@ -305,6 +422,10 @@ void text_layer_tests(int* checks, int* failures, const char* root) {
     test_same_layer();
     test_resize();
     test_unreleased();
+    test_versions();
+    test_far_boxes();
+    test_overlapping_claims();
+    test_expand_runs();
     test_line_endings();
     test_shared_order(root);
     (void)s_out;

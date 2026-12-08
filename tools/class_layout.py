@@ -23,7 +23,7 @@ import re
 import sys
 from pathlib import Path
 
-from common import CONFIG_DIR, ROOT, TARGET
+from common import CONFIG_DIR, ROOT
 import guest_map
 
 EVIDENCE = CONFIG_DIR / "layout_evidence"
@@ -201,7 +201,7 @@ def main():
     ap.add_argument("profile")
     ap.add_argument("--exe", type=Path)
     args = ap.parse_args()
-    engine = guest_map.load_image(ROOT / "game" / TARGET["installed_name"])
+    engine = guest_map.load_image(guest_map.engine_exe())
     other = guest_map.load_image(args.exe or guest_map.profile_exe(args.profile))
     mapper = guest_map.Mapper(engine, other).run()
     rtti = json.loads((ROOT / "analysis" / "rtti.json").read_text(encoding="utf-8"))

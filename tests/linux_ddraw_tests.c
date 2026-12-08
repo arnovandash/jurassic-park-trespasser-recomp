@@ -4,6 +4,7 @@
  * change, stale objects, the presented frame reaching the (virtual) host window unconverted, and the primary's gamma ramp. */
 #include <stdlib.h>
 
+#include "linux_d3d.h"
 #include "linux_ddraw.h"
 #include "linux_user32.h"
 #include "linux_gdi32.h"
@@ -24,11 +25,18 @@
 #define DDERR_DCALREADYCREATED 0x8876026Cu
 
 enum { DD_QI = 0, DD_ADDREF = 1, DD_RELEASE = 2, DD_CREATECLIPPER = 4, DD_CREATESURFACE = 6, DD_ENUMMODES = 8, DD_GETCAPS = 11,
-       DD_GETDISPLAYMODE = 12, DD_SETCOOP = 20, DD_SETMODE = 21 };
+       DD_GETDISPLAYMODE = 12, DD_SETCOOP = 20, DD_SETMODE = 21, DD4_GETAVAILABLEVIDMEM = 23 };
 enum { S_QI = 0, S_RELEASE = 2, S_BLT = 5, S_BLTFAST = 7, S_FLIP = 11, S_GETATTACHED = 12, S_GETDC = 17, S_RELEASEDC = 26, S_GETSURFACEDESC = 22, S_ISLOST = 24, S_LOCK = 25,
        S_RESTORE = 27, S_SETCOLORKEY = 29, S_UNLOCK = 32 };
 
 static uint32_t s_hwnd, s_dd, s_front, s_back, s_stale_lock;
+static uint64_t s_gpu_budget;
+
+static int gpu_memory(uint64_t* budget, uint64_t* usage) {
+    *budget = s_gpu_budget;
+    *usage = 0;
+    return s_gpu_budget != 0;
+}
 
 static void make_window(void) {
     uint32_t wc[10] = { 8, FAKE_WNDPROC, 0, 0, 0x00400000u, 0, 0, 0, 0, 0 };
@@ -109,6 +117,28 @@ static void test_device(void) {
     g_fake_enum_count = 0;
     CHECK(com(s_dd, DD_ENUMMODES, 5, 0u, 0u, 0u, FAKE_ENUMCB) == 0 && g_fake_enum_count >= 8 && g_fake_enum_first_dword[0] == 320,
           "EnumDisplayModes calls the guest's callback for every virtual mode (%u)", g_fake_enum_count);
+    {
+        static const lx_gpu_ops_t gpu = { .name = "memory", .memory = gpu_memory };
+        const uint32_t total = g_scratch + 0x1600, free_bytes = g_scratch + 0x1604;
+        CHECK(com(face2, DD4_GETAVAILABLEVIDMEM, 4, caps, total, free_bytes) == 0 && rd(total) == LX_DDRAW_VIDMEM_UNKNOWN &&
+                  rd(free_bytes) == LX_DDRAW_VIDMEM_UNKNOWN,
+              "GetAvailableVidMem without a renderer: 256 MB (0x%08X)", rd(total));
+        lx_d3d_set_gpu(&gpu);
+        s_gpu_budget = 6ull << 30;
+        CHECK(com(face2, DD4_GETAVAILABLEVIDMEM, 4, caps, total, free_bytes) == 0 && rd(total) == 0x7FFFFFFFu && rd(free_bytes) == 0x7FFFFFFFu,
+              "a larger renderer budget is held to the DWORD the engine reads as signed (0x%08X)", rd(total));
+        s_gpu_budget = 768ull << 20;
+        CHECK(com(face2, DD4_GETAVAILABLEVIDMEM, 4, caps, 0u, free_bytes) == 0 && rd(free_bytes) == (768u << 20),
+              "the renderer's budget as it is (0x%08X)", rd(free_bytes));
+        s_gpu_budget = 0;
+        CHECK(com(face2, DD4_GETAVAILABLEVIDMEM, 4, caps, total, 0u) == 0 && rd(total) == LX_DDRAW_VIDMEM_UNKNOWN &&
+                  com(face2, DD4_GETAVAILABLEVIDMEM, 4, caps, 0u, 0u) == E_INVALIDARG,
+              "a renderer that cannot tell: 256 MB; no output at all is refused");
+        lx_d3d_set_gpu(NULL);
+        CHECK(lx_ddraw_video_memory(1ull << 32) == 0x7FFFFFFFu && lx_ddraw_video_memory(128ull << 20) == (128u << 20) &&
+                  lx_ddraw_video_memory(0) == LX_DDRAW_VIDMEM_UNKNOWN,
+              "lx_ddraw_video_memory");
+    }
 }
 
 static void test_flip_chain(void) {
@@ -288,10 +318,18 @@ static void test_flip_stress(void) {
     CHECK(lx_ddraw_surface_count() >= 2, "no surface was lost or leaked by %d flips (%u live)", ROUNDS, lx_ddraw_surface_count());
 }
 
-static uint32_t expected_xrgb(uint16_t p) {
-    uint32_t r = (p >> 11) & 31, g = (p >> 5) & 63, b = p & 31;
-    r = r << 3 | r >> 2, g = g << 2 | g >> 4, b = b << 3 | b >> 2;
-    return (255 - r) << 16 | (g / 2) << 8 | b;
+/* The x86 presenters widen a channel with rounding (d3d11_present.c expand_channel, Vulkan's round(c * 255)), not bit
+ * replication: 5-bit 3 is 25, not 24. */
+static uint32_t widen(uint32_t c, uint32_t max) { return (c * 255 + max / 2) / max; }
+
+static uint32_t expected_xrgb(uint16_t p, const uint16_t ramp[3][256]) {
+    const uint32_t r = widen((p >> 11) & 31, 31), g = widen((p >> 5) & 63, 63), b = widen(p & 31, 31);
+    return (uint32_t)(ramp[0][r] >> 8) << 16 | (uint32_t)(ramp[1][g] >> 8) << 8 | (uint32_t)(ramp[2][b] >> 8);
+}
+
+static uint32_t expected_frame(const uint16_t* px, const uint16_t ramp[3][256], uint32_t* want) {
+    for (int i = 0; i < W * H; i++) want[i] = expected_xrgb(px[i], ramp);
+    return fnv((const uint8_t*)want, W * H * sizeof *want);
 }
 
 static void test_gamma(void) {
@@ -312,7 +350,7 @@ static void test_gamma(void) {
     CHECK(lock(s_front, locked) == 0, "Lock the front buffer");
     bits = rd(locked + 36);
     px = (uint16_t*)gm_ptr_checked(bits, W * H * 2, 1);
-    for (int i = 0; i < W * H; i++) px[i] = (uint16_t)(i * 31), want[i] = expected_xrgb(px[i]);
+    for (int i = 0; i < W * H; i++) px[i] = (uint16_t)(i * 31);
     com(s_front, S_UNLOCK, 2, bits);
     CHECK(v->last.format == LX_PF_RGB565, "an identity ramp leaves the frame unconverted");
 
@@ -321,11 +359,19 @@ static void test_gamma(void) {
     gp_copy_out(ramp_va, ramp, sizeof ramp);
     before = v->presents;
     CHECK(com(gamma, 4, 3, 0u, ramp_va) == 0 && v->presents == before + 1, "SetGammaRamp presents the primary again");
-    CHECK(v->last.format == LX_PF_XRGB8888 && v->last_checksum == fnv((const uint8_t*)want, sizeof want),
+    CHECK(widen(3, 31) == 25 && widen(24, 31) == 197 && widen(1, 63) == 4 && widen(31, 31) == 255 && widen(63, 63) == 255,
+          "channels widen to 8 bits with rounding");
+    CHECK(v->last.format == LX_PF_XRGB8888 && v->last_checksum == expected_frame(px, (const uint16_t(*)[256])ramp, want),
           "each channel of the presented frame went through its ramp (0x%08X)", v->last_checksum);
     CHECK(com(gamma, 3, 3, 0u, ramp_va + sizeof ramp) == 0 && gp_copy_in(got, ramp_va + sizeof ramp, sizeof got) && !memcmp(got, ramp, sizeof ramp),
           "GetGammaRamp returns the ramp that was set");
     CHECK(com(gamma, 4, 3, 0u, 0u) == E_INVALIDARG, "SetGammaRamp without a ramp is refused");
+
+    for (int i = 0; i < 256; i++) ramp[0][i] = (uint16_t)((255 - i) << 8 | 0xFF), ramp[1][i] = ramp[2][i] = (uint16_t)(i << 8 | 0xFF);
+    gp_copy_out(ramp_va, ramp, sizeof ramp);
+    CHECK(com(gamma, 4, 3, 0u, ramp_va) == 0 && v->last.format == LX_PF_XRGB8888 &&
+              v->last_checksum == expected_frame(px, (const uint16_t(*)[256])ramp, want),
+          "a ramp on red alone leaves green and blue as they were; the low byte of each entry is dropped (0x%08X)", v->last_checksum);
 
     for (int i = 0; i < 256; i++) ramp[0][i] = ramp[1][i] = ramp[2][i] = (uint16_t)(i * 257);
     gp_copy_out(ramp_va, ramp, sizeof ramp);

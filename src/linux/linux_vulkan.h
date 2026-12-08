@@ -5,6 +5,7 @@
 
 #include "jpt_config.h"
 #include "jpt_renderer.h"
+#include "linux_d3d.h"
 #include "linux_window.h"
 #include "video_layout.h"
 
@@ -40,6 +41,9 @@ lx_view_t lx_vk_view(int w, int h, int scene);
 /* The guest's DirectDraw gamma ramp (256 red, green and blue entries), applied by the GPU renderer to what it presents. */
 void lx_vk_set_gamma_ramp(const uint16_t* ramp);
 void lx_vk_shutdown(void);
+/* The Vulkan renderer without a window or presentation, for headless tests; NULL when no device can be created.
+ * lx_vk_shutdown closes it. */
+const lx_gpu_ops_t* lx_vk_offscreen_gpu(uint32_t width, uint32_t height);
 
 /* The scene the guest's Direct3D device drew this frame (linux_d3d.h), with the host's overlays. */
 void lx_vk_present_scene(const lx_scene_frame_t* frame);

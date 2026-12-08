@@ -846,9 +846,11 @@ static __inline uint32_t argb(uint32_t a, uint32_t r, uint32_t g, uint32_t b) { 
 /* A binary level keeps the coverage of the level above exactly: the texels whose footprints were most covered turn
  * opaque first, and among equally covered ones an ordered dither spreads the choice, so sparse alpha-tested
  * foliage keeps its density at a distance instead of thinning out or vanishing. */
-static void keep_coverage(uint32_t* dst, unsigned dw, unsigned dh, unsigned n, const unsigned long* hist,
-                          unsigned long target) {
-    static const uint8_t bayer[16] = { 0, 8, 2, 10, 12, 4, 14, 6, 3, 11, 1, 9, 15, 7, 13, 5 };
+static const uint8_t k_bayer[16] = { 0, 8, 2, 10, 12, 4, 14, 6, 3, 11, 1, 9, 15, 7, 13, 5 };
+
+static void keep_coverage_reference(uint32_t* dst, unsigned dw, unsigned dh, unsigned n, const unsigned long* hist,
+                                    unsigned long target) {
+    const uint8_t* bayer = k_bayer;
     unsigned long remaining = target;
     for (unsigned k = n; k >= 1; k--) {
         unsigned long take = hist[k] < remaining ? hist[k] : remaining, ranked[16] = { 0 }, quota;
@@ -876,6 +878,39 @@ static void keep_coverage(uint32_t* dst, unsigned dw, unsigned dh, unsigned n, c
     }
     for (size_t i = 0; i < (size_t)dw * dh; i++)
         if ((dst[i] >> 24) != 0xFF) dst[i] &= 0x00FFFFFFu;
+}
+
+/* keep_coverage_reference in one or two passes: which coverage counts become opaque depends only on the histogram, and
+ * at most one count is cut by the dither ranks. */
+static void keep_coverage(uint32_t* dst, unsigned dw, unsigned dh, unsigned n, const unsigned long* hist, unsigned long target) {
+    unsigned long remaining = target, quota = 0, ranked[16] = { 0 };
+    uint8_t full[5] = { 0, 0, 0, 0, 0 };
+    unsigned cut_k = 0, cut = 0;
+    for (unsigned k = n; k >= 1; k--) {
+        const unsigned long take = hist[k] < remaining ? hist[k] : remaining;
+        remaining -= take;
+        if (take == hist[k]) full[k] = (uint8_t)(take != 0);
+        else if (take) cut_k = k, quota = take;
+        if (!remaining) break;
+    }
+    if (cut_k) {
+        for (unsigned y = 0; y < dh; y++)
+            for (unsigned x = 0; x < dw; x++)
+                if ((dst[(size_t)y * dw + x] >> 24) == cut_k) ranked[k_bayer[(y & 3) * 4 + (x & 3)]]++;
+        while (ranked[cut] < quota) quota -= ranked[cut++];
+    }
+    for (unsigned y = 0; y < dh; y++)
+        for (unsigned x = 0; x < dw; x++) {
+            uint32_t* t = &dst[(size_t)y * dw + x];
+            const unsigned a = *t >> 24;
+            int opaque = a <= 4 && full[a];
+            if (a == cut_k && cut_k) {
+                const unsigned rank = k_bayer[(y & 3) * 4 + (x & 3)];
+                opaque = rank < cut || (rank == cut && quota);
+                if (rank == cut && quota) quota--;
+            }
+            *t = opaque || a == 0xFF ? *t | 0xFF000000u : *t & 0x00FFFFFFu;
+        }
 }
 
 /* floor(n / d) for n < 2^18 and d in 1..1020 as one multiply: the error of the rounded-up reciprocal stays below 2^28. */
@@ -926,12 +961,18 @@ static unsigned mip_opaque_sse2(const uint32_t* row0, const uint32_t* row1, uint
     return x;
 }
 
-static void mip_downsample_impl(const uint32_t* src, unsigned w, unsigned h, int alpha_kind, uint32_t* dst, int simd) {
-    unsigned dw = w > 1 ? w / 2 : 1, dh = h > 1 ? h / 2 : 1;
+typedef struct {
+    unsigned long hist[5], covered;
+} mip_tally_t;
+
+/* Rows [top, end) of the level below src; for binary alpha, the opacity tally of the texels they cover, added to *tally
+ * once at the end (bands on other threads keep their tallies side by side). */
+static void mip_rows(const uint32_t* src, unsigned w, unsigned h, int alpha_kind, uint32_t* dst, int simd, unsigned top,
+                     unsigned end, mip_tally_t* tally) {
+    unsigned dw = w > 1 ? w / 2 : 1;
     unsigned fx = w > 1 ? 2 : 1, fy = h > 1 ? 2 : 1, n = fx * fy;
     unsigned long hist[5] = { 0, 0, 0, 0, 0 }, covered = 0;
-    mip_reciprocals();
-    for (unsigned y = 0; y < dh; y++) {
+    for (unsigned y = top; y < end; y++) {
         const uint32_t* row0 = src + (size_t)(y * fy) * w;
         uint32_t* out = dst + (size_t)y * dw;
         unsigned first = simd && n == 4 && alpha_kind == D3DT_ALPHA_OPAQUE ? mip_opaque_sse2(row0, row0 + w, out, dw) : 0;
@@ -996,9 +1037,26 @@ static void mip_downsample_impl(const uint32_t* src, unsigned w, unsigned h, int
         }
     }
     if (alpha_kind != D3DT_ALPHA_BINARY) return;
-    for (unsigned y = 0; y < dh * fy; y++)
+    for (unsigned y = top * fy; y < end * fy; y++)
         for (unsigned x = 0; x < dw * fx; x++) covered += (src[(size_t)y * w + x] >> 24) >= 128;
-    keep_coverage(dst, dw, dh, n, hist, (unsigned long)(((double)covered / n) + 0.5));
+    for (unsigned k = 0; k < 5; k++) tally->hist[k] += hist[k];
+    tally->covered += covered;
+}
+
+static void mip_finish(uint32_t* dst, unsigned w, unsigned h, int alpha_kind, const mip_tally_t* tally, int simd) {
+    const unsigned n = (w > 1 ? 2u : 1u) * (h > 1 ? 2u : 1u);
+    const unsigned long target = (unsigned long)(((double)tally->covered / n) + 0.5);
+    if (alpha_kind != D3DT_ALPHA_BINARY) return;
+    if (simd) keep_coverage(dst, w > 1 ? w / 2 : 1, h > 1 ? h / 2 : 1, n, tally->hist, target);
+    else keep_coverage_reference(dst, w > 1 ? w / 2 : 1, h > 1 ? h / 2 : 1, n, tally->hist, target);
+}
+
+static void mip_downsample_impl(const uint32_t* src, unsigned w, unsigned h, int alpha_kind, uint32_t* dst, int simd) {
+    mip_tally_t tally;
+    memset(&tally, 0, sizeof tally);
+    mip_reciprocals();
+    mip_rows(src, w, h, alpha_kind, dst, simd, 0, h > 1 ? h / 2 : 1, &tally);
+    mip_finish(dst, w, h, alpha_kind, &tally, simd);
 }
 
 void d3dt_mip_downsample(const uint32_t* src, unsigned w, unsigned h, int alpha_kind, uint32_t* dst) {
@@ -1034,14 +1092,48 @@ uint64_t d3dt_rows_hash(const uint8_t* bits, size_t pitch, unsigned bytes_per_te
     return (uint64_t)a << 32 | b;
 }
 
-void d3dt_build_mips(uint32_t* chain, unsigned w, unsigned h, unsigned levels, int alpha_kind) {
+typedef struct {
+    const uint32_t* src;
+    uint32_t* dst;
+    unsigned w, h;
+    int alpha_kind;
+    mip_tally_t tally[D3DT_MAX_BANDS];
+} mip_level_job_t;
+
+static void mip_band(void* ctx, unsigned band, unsigned first, unsigned end) {
+    mip_level_job_t* j = (mip_level_job_t*)ctx;
+    mip_rows(j->src, j->w, j->h, j->alpha_kind, j->dst, 1, first, end, &j->tally[band < D3DT_MAX_BANDS ? band : 0]);
+}
+
+/* Each level's rows may run on several threads; a level starts once the one above it is complete. The binary alpha
+ * coverage pass needs the whole level's tally, so it runs after the bands, summed in band order. */
+void d3dt_build_mips_split(uint32_t* chain, unsigned w, unsigned h, unsigned levels, int alpha_kind, d3dt_split_fn split) {
     uint32_t* level = chain;
+    mip_level_job_t j;
+    mip_reciprocals();
     for (unsigned i = 1; i < levels; i++) {
-        unsigned lw, lh;
+        unsigned lw, lh, rows;
         d3dt_mip_size(w, h, i - 1, &lw, &lh);
-        d3dt_mip_downsample(level, lw, lh, alpha_kind, level + (size_t)lw * lh);
-        level += (size_t)lw * lh;
+        memset(&j, 0, sizeof j);
+        j.src = level;
+        j.dst = level + (size_t)lw * lh;
+        j.w = lw;
+        j.h = lh;
+        j.alpha_kind = alpha_kind;
+        rows = lh > 1 ? lh / 2 : 1;
+        if (split) split(rows, (size_t)lw * (lh > 1 ? 2u : 1u), mip_band, &j);
+        else mip_band(&j, 0, 0, rows);
+        for (unsigned b = 1; b < D3DT_MAX_BANDS; b++) {
+            for (unsigned k = 0; k < 5; k++) j.tally[0].hist[k] += j.tally[b].hist[k];
+            j.tally[0].covered += j.tally[b].covered;
+        }
+        mip_finish(j.dst, lw, lh, alpha_kind, &j.tally[0], 1);
+        level = j.dst;
     }
+}
+
+void d3dt_build_mips(uint32_t* chain, unsigned w, unsigned h, unsigned levels, int alpha_kind) {
+    d3dt_build_mips_split(chain, w, h, levels, alpha_kind, NULL);
 }
 
 int d3dt_note_upload(d3dt_upload_history_t* h, unsigned long long frame) {

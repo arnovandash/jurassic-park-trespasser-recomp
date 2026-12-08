@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""Development only: Unicorn runs the game's own x86 water, occlusion and polygon-submission functions from the cases
+"""Development only: Unicorn runs the game's own x86 water, occlusion, polygon-submission, span, polygon sort, geometry functions and
+lift regions from the cases
 `water_tests --export FILE` writes, and compares what they leave with the lifted code, which that run compared byte for
 byte with the host kernels. Needs unicorn and pefile; reads the game image, writes nothing."""
 import argparse
@@ -11,7 +12,16 @@ from unicorn import UC_ARCH_X86, UC_HOOK_CODE, UC_MODE_32, Uc, UcError
 from unicorn import x86_const as X
 
 KINDS = {0: ("water_rows", 0x0060E3F0), 1: ("water_wave_step", 0x00638670), 2: ("occlusion_test", 0x00630D90),
-         3: ("polygon_submit", 0x00559240)}
+         3: ("polygon_submit", 0x00559240), 4: ("span_plain", 0x0063DC60), 5: ("span_keyed", 0x0063DA50),
+         6: ("span_lit_keyed", 0x0063F360), 7: ("span_lit", 0x0063F5E0), 8: ("span_bump", 0x00640FE0),
+         9: ("render_bounds", 0x0053A4A0), 10: ("polygon_sort", 0x0052B250), 11: ("polygon_insertion_sort", 0x0052B340),
+         12: ("polygon_unguarded_insertion", 0x0052B3B0), 18: ("mesh_points", 0x0048F760)}
+# Lift regions run from their first instruction to the address after them: (name, start, end).
+REGIONS = {13: ("fog_vertices_gouraud", 0x0055C933, 0x0055CA83), 14: ("fog_vertices_flat", 0x0055CAC4, 0x0055CC0D),
+           15: ("fog_vertices_material", 0x0055904E, 0x00559195), 16: ("fog_vertices", 0x0055DB7A, 0x0055DCB4),
+           17: ("lit_vertices", 0x0055B931, 0x0055C17B), 19: ("terrain_vertices", 0x0049FD3E, 0x0049FE4B)}
+CASE_SECONDS = 5
+CASE_INSTRUCTIONS = 1_000_000
 IMAGE, WINDOW_END, FAKE, SCRATCH, SENTINEL = 0x00400000, 0x00810000, 0x7E000000, 0x7E001000, 0xDEAD0000
 STACK = 0x0080E000  # the test's guest stack ends at 0x0080F000
 SET_RENDER_STATE, DRAW_PRIMITIVE, SET_STAGE_STATE, FTOL = FAKE + 0x58, FAKE + 0x70, FAKE + 0xA0, FAKE + 0x100
@@ -104,7 +114,7 @@ class Machine:
         self.uc.reg_write(X.UC_X86_REG_EAX, self.get32(owner + 0x54))
         self.leave(0)
 
-    def run(self, va, regs, cw):
+    def run(self, va, regs, cw, until=SENTINEL, count=50_000_000):
         uc = self.uc
         for register, value in zip(REGS, regs):
             uc.reg_write(register, value)
@@ -112,8 +122,8 @@ class Machine:
         uc.reg_write(X.UC_X86_REG_FPCW, cw)
         uc.reg_write(X.UC_X86_REG_FPSW, 0)
         uc.reg_write(X.UC_X86_REG_FPTAG, 0xFFFF)
-        uc.emu_start(va, SENTINEL, count=50_000_000)
-        if uc.reg_read(X.UC_X86_REG_EIP) != SENTINEL:
+        uc.emu_start(va, until, timeout=CASE_SECONDS * 1_000_000, count=count)
+        if uc.reg_read(X.UC_X86_REG_EIP) != until:
             raise UcError(0)
         return ([uc.reg_read(r) for r in REGS], uc.reg_read(X.UC_X86_REG_EFLAGS) & FLAGS,
                 uc.reg_read(X.UC_X86_REG_FPTAG))
@@ -179,11 +189,15 @@ def main():
             if (cw ^ args.control_word) & 0x0C00:
                 continue
             cw = args.control_word
-        name, va = KINDS[kind]
+        until, count = SENTINEL, 50_000_000
+        if kind in REGIONS:
+            (name, va, until), count = REGIONS[kind], CASE_INSTRUCTIONS
+        else:
+            name, va = KINDS[kind]
         machine.uc.mem_write(low, initial)
         machine.log_at, machine.log_end = words[22], words[23]
         try:
-            got_regs, got_flags, tag = machine.run(va, regs, cw)
+            got_regs, got_flags, tag = machine.run(va, regs, cw, until, count)
         except UcError as error:
             found = [f"emulation failed at {machine.uc.reg_read(X.UC_X86_REG_EIP):08X}: {error}"]
         else:

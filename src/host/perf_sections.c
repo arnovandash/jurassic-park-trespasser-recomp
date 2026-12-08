@@ -62,6 +62,9 @@ const char* perf_section_name(perf_section_t section) {
                                                  "CPU polygons (DrawPolygon: setup, walkers, spans, Locks)",
                                                  "texture management (UploadPolygonArray)",
                                                  "physics: Anne's skeleton step (Pelvic_IDOF)",
-                                                 "physics: dinosaurs' skeleton steps (Pelvic_IDOF)" };
+                                                 "physics: dinosaurs' skeleton steps (Pelvic_IDOF)",
+                                                 "CPU polygon Locks (box capture, lifted Lock, composite handover)",
+                                                 "DrawPrimitive recording (one call in 8 timed, scaled)",
+                                                 "DrawPrimitive replay (the batches, renderer submission included)" };
     return names[section];
 }

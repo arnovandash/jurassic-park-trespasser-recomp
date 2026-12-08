@@ -326,12 +326,17 @@ static void test_fps_policy(void) {
     CHECK(jpt_frame_queue_depth(0, 2, 0) == 0 && jpt_frame_queue_depth(1, 1, 0) == 1 && jpt_frame_queue_depth(1, 2, 0) == 2,
           "frame queue: off, 1, 2");
     CHECK(jpt_frame_queue_depth(1, 2, 1) == 1 && jpt_frame_queue_depth(1, 7, 0) == 2, "Low latency keeps 1; at most 2");
+    CHECK(jpt_present_completed(0) && jpt_present_completed((long)0x087A0001) && !jpt_present_completed((long)0x887A0005) &&
+              !jpt_present_completed((long)0x887A0001) && !jpt_present_completed((long)0x087A0002),
+          "S_OK and occluded count as presented; a removed device and the other statuses do not");
+    CHECK(jpt_present_may_tear(0, 1) && !jpt_present_may_tear(1, 1) && !jpt_present_may_tear(0, 0) && !jpt_present_may_tear(2, 1),
+          "a Present tears only without VSync on a tearing-capable chain");
 }
 
 static void test_pacer_schedule(void) {
     jpt_pacer_t p;
     const int64_t ms = 1000000;
-    int64_t now = 0, wait, total = 0;
+    int64_t now = 0, wait;
     memset(&p, 0, sizeof p);
     jpt_pacer_set_rate(&p, 0.0);
     CHECK(jpt_pacer_next(&p, 0) == 0, "no rate: never waits");
@@ -340,7 +345,6 @@ static void test_pacer_schedule(void) {
     for (int i = 0; i < 100; i++) {
         now += 2 * ms; /* a 2 ms frame */
         wait = jpt_pacer_next(&p, now);
-        total += wait;
         now += wait;
     }
     CHECK(llabs(now - 1000 * ms) <= ms, "100 fast frames at 100 FPS take one second (%lld ms)", (long long)(now / ms));

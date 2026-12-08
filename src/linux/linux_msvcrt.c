@@ -7,10 +7,12 @@
 #include <ctype.h>
 #include <time.h>
 
+#include "guest_abi.h"
 #include "guest_memory.h"
 #include "guest_ptr.h"
 #include "jpt_custom_level.h"
 #include "level_abort.h"
+#include "linux_hle.h"
 #include "linux_log.h"
 #include "linux_spine.h"
 #include "recomp_types.h"
@@ -299,12 +301,53 @@ static uint64_t m__set_new_mode(const uint32_t* a, void* u) { (void)a; (void)u; 
 static double st_pop(void) { return fp_pop_ring(); }
 static void st_push(double v) { fp_push_ring(v, 0); }
 
+/* fistp qword under the chop msvcrt's _ftol sets: the exact value a fild loaded (the stack's shadow), the integer
+ * indefinite for NaN and what 64 bits cannot hold. */
+int64_t hle_msvcrt_ftol(void) {
+    const double v = RECOMP_X87_ST(0);
+    const int64_t shadow = g_st_i64[0];
+    int64_t q;
+    if (v == (double)shadow) q = shadow;
+    else if (v != v || v >= 9.2233720368547758e18 || v < -9.2233720368547758e18) q = INT64_MIN;
+    else q = (int64_t)v;
+    (void)st_pop();
+    return q;
+}
+
 static uint64_t m__ftol(const uint32_t* a, void* u) {
-    double v = st_pop();
-    int64_t q = (v != v || v >= 9.2233720368547758e18 || v < -9.2233720368547758e18) ? INT64_MIN : (int64_t)v;
     (void)a;
     (void)u;
-    return (uint64_t)q;
+    return (uint64_t)hle_msvcrt_ftol();
+}
+
+static recomp_func_t s_ftol_lifted;
+
+/* The import call's result without the dispatch: edx:eax, the return address popped (cdecl, no arguments). */
+void hle_msvcrt_ftol_thunk(void) {
+    const uint64_t q = (uint64_t)hle_msvcrt_ftol();
+    g_eax = (uint32_t)q;
+    g_edx = (uint32_t)(q >> 32);
+    g_esp += 4u;
+}
+
+/* The features are installed before the imports are bound: the slot may still hold the RVA of the import's hint and name. */
+static int unbound_ftol(uint32_t rva) {
+    char name[6];
+    return !(rva & 0x80000000u) && gp_copy_in(name, hle_image_base() + rva + 2u, sizeof name) && !memcmp(name, "_ftol", sizeof name);
+}
+
+int hle_msvcrt_is_ftol_thunk(uint32_t va) {
+    uint8_t code[6];
+    uint32_t slot, target;
+    const char* name;
+    if (!gp_copy_in(code, va, sizeof code) || code[0] != 0xFF || code[1] != 0x25) return 0;
+    memcpy(&slot, code + 2, sizeof slot);
+    if (!gp_read_u32(slot, &target)) return 0;
+    return ((name = ht_name(target)) != NULL && !strcmp(name, "_ftol")) || (!name && unbound_ftol(target));
+}
+
+int hle_msvcrt_install_ftol(uint32_t va) {
+    return hle_msvcrt_is_ftol_thunk(va) && guest_override_install(va, hle_msvcrt_ftol_thunk, &s_ftol_lifted);
 }
 
 #define UNARY(name, expr)                          \

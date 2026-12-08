@@ -10,7 +10,11 @@
 #include "linux_d3d_internal.h"
 #include "linux_ddraw.h"
 #include "linux_log.h"
+#include "linux_replay.h"
+#include "perf_sections.h"
 #include "linux_spine.h"
+#include "resource_workers.h"
+#include "vertex_shade.h"
 
 #define KIND_DEVICE 0x44334433u
 #define KIND_VIEWPORT 0x33505633u
@@ -36,7 +40,11 @@ static int (*s_fog_sync)(uint32_t* color);
 static int s_log_lines;
 static unsigned char s_logged_render[LX_D3D_RENDER_STATES], s_logged_stage[LX_D3D_STAGES][LX_D3D_STAGE_STATES];
 
-void lx_d3d_set_gpu(const lx_gpu_ops_t* ops) { s_gpu = ops; }
+void lx_d3d_set_gpu(const lx_gpu_ops_t* ops) {
+    lx_target_flush_draws_for(LX_BATCH_FLUSH_RENDERER);
+    s_gpu = lx_replay_wrap(ops);
+}
+void lx_d3d_set_draw_batching(int on) { lx_target_set_batching(on); }
 const lx_gpu_ops_t* lx_d3d_gpu(void) { return s_gpu; }
 int lx_d3d_hardware(void) { return s_gpu && s_gpu->available(); }
 const char* d3dr_name(void) { return s_gpu ? s_gpu->name : "Software"; }
@@ -57,17 +65,153 @@ void lx_d3d_stats(lx_d3d_stats_t* out) {
     out->viewports = s_viewports;
 }
 
+static void log_worker_summary(void) {
+    jpt_wp_stats_t w;
+    rw_split_stats_t split;
+    jpt_worker_pool_t* pool = rw_pool();
+    if (!pool) return;
+    jpt_wp_get_stats(pool, &w);
+    rw_take_split_stats(&split);
+    lx_log("perf-detail",
+           "resource workers: %u threads, %llu jobs submitted (%llu on workers, %llu run by the submitter, %llu refused, %llu cancelled), "
+           "workers busy %.0f ms, submitters waited %.0f ms in %llu waits, queue high water %u; row splits: %llu calls, %llu split into %.1f "
+           "bands on average",
+           w.threads, w.submitted, w.run_on_workers, w.run_inline, w.rejected, w.cancelled, w.worker_busy_ms, w.wait_ms, w.waits,
+           w.queue_high_water, split.calls, split.split_calls, split.split_calls ? (double)split.bands / (double)split.split_calls : 0.0);
+    {
+        char each[256] = "";
+        size_t used = 0;
+        for (unsigned i = 0; i < w.threads && i < JPT_WP_MAX_THREADS && used < sizeof each; i++)
+            used += (size_t)snprintf(each + used, sizeof each - used, "%sworker %u: %llu jobs, busy %.0f ms (%.1f%% of the run), idle %.0f ms",
+                                     i ? "; " : "", i, w.worker_jobs[i], w.worker_ms[i],
+                                     w.wall_ms > 0.0 ? 100.0 * w.worker_ms[i] / w.wall_ms : 0.0, w.wall_ms > w.worker_ms[i] ? w.wall_ms - w.worker_ms[i] : 0.0);
+        lx_log("perf-detail",
+               "resource worker balance over %.0f s: %s | jobs average %.3f ms (longest %.2f ms), waited %.3f ms from queue to start on average "
+               "(longest %.2f ms); the submitters ran %llu jobs themselves for %.0f ms",
+               w.wall_ms / 1000.0, each, w.run_on_workers ? w.worker_busy_ms / (double)w.run_on_workers : 0.0, w.job_max_ms,
+               w.run_on_workers + w.run_inline ? w.start_wait_ms / (double)(w.run_on_workers + w.run_inline) : 0.0, w.start_wait_max_ms,
+               w.run_inline, w.inline_ms);
+    }
+}
+
+/* Nanoseconds of one stamp of the timers the deep telemetry reads. */
+static double stamp_cost_ns(void) {
+    enum { READS = 4096 };
+    const int64_t begin = perf_section_begin();
+    volatile int64_t sink = 0;
+    for (int i = 0; i < READS; i++) sink += perf_section_begin();
+    (void)sink;
+    return perf_section_ms(begin, perf_section_begin()) * 1e6 / (READS + 1);
+}
+
+static void log_draw_chain(void) {
+    lx_draw_chain_t c;
+    lx_target_draw_chain(&c);
+    if (!c.sampled) return;
+    lx_log("perf-detail",
+           "guest DrawPrimitive through lx_target_draw (%llu of %llu calls timed): per call validation %.0f ns, preparation (target, "
+           "viewport, scissor, state, texture lookup, lighting, water) %.0f ns, renderer submit (to its return) %.0f ns; the import's own "
+           "entry and exit are the difference to the import profile's ns per call; the timing itself costs about %.1f ns per draw (8 "
+           "stamps of %.1f ns on one draw in %u)",
+           c.sampled, c.draws, c.validate_ms * 1e6 / (double)c.sampled, c.prepare_ms * 1e6 / (double)c.sampled,
+           c.submit_ms * 1e6 / (double)c.sampled, 8.0 * stamp_cost_ns() / LX_DRAW_CHAIN_SAMPLE, stamp_cost_ns(), LX_DRAW_CHAIN_SAMPLE);
+}
+
+const char* lx_batch_refusal_name(lx_batch_refusal_t why) {
+    static const char* const names[LX_BATCH_REFUSES] = { "indexed", "renderer", "primitive type", "vertex count", "sky", "outside a scene",
+                                                         "vertex format", "vertex memory", "target", "texture override", "water",
+                                                         "texture not drawable" };
+    return (unsigned)why < LX_BATCH_REFUSES ? names[why] : "?";
+}
+
+const char* lx_batch_flush_name(lx_batch_flush_t why) {
+    static const char* const names[LX_BATCH_FLUSHES] = { "import", "machine release", "direct draw", "buffers full", "device change",
+                                                         "scene begin/end", "clear", "frame (flip)", "CPU access", "texture change",
+                                                         "texture upload", "renderer change", "explicit" };
+    return (unsigned)why < LX_BATCH_FLUSHES ? names[why] : "?";
+}
+
+static void log_draw_batching(void) {
+    const double record = perf_section_total_ms(PS_DRAW_RECORD), replay = perf_section_total_ms(PS_DRAW_REPLAY);
+    unsigned long long flushes = 0;
+    char refused[512], flushed[512], imports[512];
+    size_t at = 0;
+    lx_batch_stats_t b;
+    lx_d3d_batch_stats(&b);
+    refused[0] = flushed[0] = imports[0] = 0;
+    for (unsigned i = 0; i < LX_BATCH_REFUSES; i++)
+        if (b.refused[i] && at < sizeof refused)
+            at += (size_t)snprintf(refused + at, sizeof refused - at, "%s%s %llu", at ? ", " : "", lx_batch_refusal_name((lx_batch_refusal_t)i),
+                                   b.refused[i]);
+    at = 0;
+    for (unsigned i = 0; i < LX_BATCH_FLUSHES; i++) {
+        flushes += b.flushes[i];
+        if (b.flushes[i] && at < sizeof flushed)
+            at += (size_t)snprintf(flushed + at, sizeof flushed - at, "%s%s %llu", at ? ", " : "", lx_batch_flush_name((lx_batch_flush_t)i),
+                                   b.flushes[i]);
+    }
+    at = 0;
+    for (unsigned i = 0; i < b.top_imports && at < sizeof imports; i++) {
+        const char* name = ht_name(b.top_import_va[i]);
+        at += (size_t)snprintf(imports + at, sizeof imports - at, "%s%s %llu", at ? ", " : "", name ? name : "?", b.top_import_flushes[i]);
+    }
+    lx_log("perf-detail",
+           "early DrawPrimitive batching (target layer, before the renderer; the renderer's own state and texture-array batches are the "
+           "'D3D batches' line): %s at exit | draws %llu, eligible %llu, recorded %llu (%.1f%%), refused: %s | replayed %llu in %llu groups "
+           "(%llu draws joined into a group, %.2f draws per group, largest %llu) | flushes %llu: %s | imports that flushed most: %s | "
+           "%llu scenes joined to the draws of the scenes before | buffers %.2f MB (%llu growths) | record "
+           "%.1f ms (one call in %u timed, scaled) + replay %.1f ms = %.0f ns per recorded draw",
+           b.requested ? (b.active ? "on" : "requested, renderer takes no guest vertices") : "off", b.draws, b.eligible, b.recorded,
+           b.eligible ? 100.0 * (double)b.recorded / (double)b.eligible : 0.0, refused[0] ? refused : "none", b.replayed, b.groups,
+           b.replayed > b.groups ? b.replayed - b.groups : 0ull, b.groups ? (double)b.replayed / (double)b.groups : 0.0, b.largest_group,
+           flushes, flushed[0] ? flushed : "none", imports[0] ? imports : "none", b.scenes_joined, (double)b.buffer_bytes / (1024.0 * 1024.0),
+           b.buffer_growths, record, LX_DRAW_CHAIN_SAMPLE, replay,
+           b.recorded ? (record + replay) * 1e6 / (double)b.recorded : 0.0);
+}
+
+static void log_replay_thread(void) {
+    lx_replay_stats_t s;
+    lx_batch_stats_t b;
+    lx_replay_stats(&s);
+    if (!s.jobs) return;
+    lx_d3d_batch_stats(&b);
+    lx_log("d3d",
+           "replay thread: %llu groups drawn there, %llu on the guest's thread (%.1f%% distributed), %llu parts; %.1f ms drawing "
+           "there, %llu waits (%.1f ms), %.1f ms overlapped with the guest; stayed serial: %llu flushes smaller than a part, "
+           "%llu draws that found a part ready but the thread busy, %llu after a device change",
+           b.worker_groups, b.groups > b.worker_groups ? b.groups - b.worker_groups : 0ull,
+           b.groups ? 100.0 * (double)b.worker_groups / (double)b.groups : 0.0, b.handoffs, s.busy_ms, s.waits, s.waited_ms,
+           s.busy_ms > s.waited_ms ? s.busy_ms - s.waited_ms : 0.0, b.flushes_serial, b.handoff_busy, b.handoff_stale);
+}
+
+static void log_vertex_shading(void) {
+    vertex_shade_stats_t s;
+    if (!vertex_shade_enabled()) return;
+    vertex_shade_stats(&s);
+    lx_log("d3d",
+           "experimental GPU shading: %llu polygons (%llu vertices) left to the vertex shader, %llu vertices computed on the "
+           "processor after all, %llu scales out of range, %llu table-full, %u materials; fog in the shader from %u tables, "
+           "%llu vertices left to the processor for fog",
+           s.polygons, s.vertices, s.expanded_vertices, s.out_of_range, s.table_full, s.materials, s.fog_tables, s.fog_refused);
+}
+
 void lx_d3d_log_summary(void) {
     lx_d3d_stats_t s;
     lx_d3d_stats(&s);
     if (!s.draws && !s.clears) return;
     lx_log("d3d",
-           "%llu GPU frames, %llu CPU frames, %llu draws (%llu skipped), %llu clears; textures: %llu uploads (%llu partial), %llu "
-           "dynamic; water %llu draws, %llu wave uploads; sky %llu draws; software polygons %llu (%llu on the GPU); %llu readbacks, %llu composites, "
+           "%llu GPU frames, %llu CPU frames, %llu draws (%llu skipped, %llu straight from guest vertices), %llu clears; textures: "
+           "%llu uploads (%llu partial), %llu dynamic, %llu parked, %llu adopted; water %llu draws, %llu wave uploads; sky %llu draws; software polygons %llu (%llu on the GPU); %llu readbacks, %llu composites, "
            "%llu uploads of the CPU picture; %llu refused states, %llu unsupported calls",
-           s.gpu_frames, s.cpu_frames, s.draws, s.skipped_draws, s.clears, s.texture_uploads, s.partial_uploads, s.dynamic_textures,
+           s.gpu_frames, s.cpu_frames, s.draws, s.skipped_draws, s.guest_vertex_draws, s.clears, s.texture_uploads, s.partial_uploads,
+           s.dynamic_textures, s.parked_textures, s.adopted_textures,
            s.water_draws, s.wave_uploads, s.sky_draws, s.cpu_polygons, s.gpu_polygons, s.readbacks, s.composites, s.uploads, s.refused_states,
            s.unsupported_calls);
+    log_worker_summary();
+    log_draw_chain();
+    log_draw_batching();
+    log_vertex_shading();
+    log_replay_thread();
 }
 
 static int log_line(void) {
@@ -572,9 +716,17 @@ static uint64_t dv_EnumTextureFormats(const uint32_t* a, void* u) {
     RET(LX_D3D_OK);
 }
 
+static void stage_set(uint32_t* slot, uint32_t value) {
+    if (*slot != value) lx_draw_epoch++;
+    *slot = value;
+}
+
 static void sync_fog_color(lx_device_t* dev) {
     uint32_t color;
-    if (s_fog_sync && s_fog_sync(&color)) dev->render[LX_RS_FOGCOLOR] = (color & 0xFFFFFFu) | 0xFF000000u;
+    if (s_fog_sync && s_fog_sync(&color)) {
+        lx_draw_epoch++;
+        dev->render[LX_RS_FOGCOLOR] = (color & 0xFFFFFFu) | 0xFF000000u;
+    }
 }
 
 static uint64_t dv_BeginScene(const uint32_t* a, void* u) {
@@ -590,6 +742,7 @@ static uint64_t dv_EndScene(const uint32_t* a, void* u) {
     DEVICE("EndScene");
     if (!dev->in_scene) RET(LX_D3DERR_SCENE_NOT_IN_SCENE);
     dev->in_scene = 0;
+    lx_target_end_scene(dev);
     RET(LX_D3D_OK);
 }
 
@@ -699,13 +852,16 @@ static uint64_t dv_SetRenderState(const uint32_t* a, void* u) {
         return LX_DDERR_INVALIDPARAMS;
     }
     fm_count(dev->render[state] != value ? FM_STATE_CHANGES : FM_STATE_REDUNDANT, 1);
-    dev->render[state] = value;
+    stage_set(&dev->render[state], value);
     switch (state) {
-    case LX_RS_TEXTUREADDRESS: dev->stage[0][LX_TSS_ADDRESSU] = dev->stage[0][LX_TSS_ADDRESSV] = value; break;
-    case LX_RS_TEXTUREADDRESSU: dev->stage[0][LX_TSS_ADDRESSU] = value; break;
-    case LX_RS_TEXTUREADDRESSV: dev->stage[0][LX_TSS_ADDRESSV] = value; break;
-    case LX_RS_TEXTUREMAG: dev->stage[0][LX_TSS_MAGFILTER] = value == 1 ? 1 : 2; break;
-    case LX_RS_TEXTUREMIN: dev->stage[0][LX_TSS_MINFILTER] = value == 1 || value == 3 ? 1 : 2; break;
+    case LX_RS_TEXTUREADDRESS:
+        stage_set(&dev->stage[0][LX_TSS_ADDRESSU], value);
+        stage_set(&dev->stage[0][LX_TSS_ADDRESSV], value);
+        break;
+    case LX_RS_TEXTUREADDRESSU: stage_set(&dev->stage[0][LX_TSS_ADDRESSU], value); break;
+    case LX_RS_TEXTUREADDRESSV: stage_set(&dev->stage[0][LX_TSS_ADDRESSV], value); break;
+    case LX_RS_TEXTUREMAG: stage_set(&dev->stage[0][LX_TSS_MAGFILTER], value == 1 ? 1 : 2); break;
+    case LX_RS_TEXTUREMIN: stage_set(&dev->stage[0][LX_TSS_MINFILTER], value == 1 || value == 3 ? 1 : 2); break;
     default: break;
     }
     return LX_D3D_OK;
@@ -771,6 +927,7 @@ static uint64_t dv_SetTexture(const uint32_t* a, void* u) {
     old = dev->texture[a[1]];
     if (slot == old) return LX_D3D_OK;
     if (slot >= 0) lx_ddraw_surface_addref(slot);
+    lx_draw_epoch++;
     dev->texture[a[1]] = slot;
     if (old >= 0) lx_ddraw_surface_release(old);
     return LX_D3D_OK;
@@ -811,8 +968,11 @@ static uint64_t dv_SetTextureStageState(const uint32_t* a, void* u) {
         return LX_DDERR_INVALIDPARAMS;
     }
     fm_count(dev->stage[stage][type] != value ? FM_STATE_CHANGES : FM_STATE_REDUNDANT, 1);
-    dev->stage[stage][type] = value;
-    if (type == LX_TSS_ADDRESS) dev->stage[stage][LX_TSS_ADDRESSU] = dev->stage[stage][LX_TSS_ADDRESSV] = value;
+    stage_set(&dev->stage[stage][type], value);
+    if (type == LX_TSS_ADDRESS) {
+        stage_set(&dev->stage[stage][LX_TSS_ADDRESSU], value);
+        stage_set(&dev->stage[stage][LX_TSS_ADDRESSV], value);
+    }
     return LX_D3D_OK;
 }
 
@@ -911,6 +1071,15 @@ _Static_assert(sizeof k_device3 / sizeof k_device3[0] == 42, "IDirect3DDevice3 h
 _Static_assert(sizeof k_viewport3 / sizeof k_viewport3[0] == 21, "IDirect3DViewport3 has 21 methods");
 _Static_assert(sizeof k_texture2 / sizeof k_texture2[0] == 6, "IDirect3DTexture2 has 6 methods");
 
+static int batch_safe(const char* name) {
+    static const char* const safe[] = { "IDirect3DDevice3::DrawPrimitive", "IDirect3DDevice3::SetTexture",
+                                        "IDirect3DDevice3::SetRenderState", "IDirect3DDevice3::SetTextureStageState",
+                                        "IDirect3DDevice3::BeginScene", "IDirect3DDevice3::EndScene" };
+    for (unsigned i = 0; i < sizeof safe / sizeof safe[0]; i++)
+        if (!strcmp(name, safe[i])) return 1;
+    return 0;
+}
+
 const lx_d3d_method_t* lx_d3d_methods(lx_d3d_interface_t which, unsigned* count) {
     switch (which) {
     case LX_D3D_DIRECT3D3: *count = sizeof k_direct3d3 / sizeof k_direct3d3[0]; return k_direct3d3;
@@ -929,8 +1098,11 @@ uint32_t lx_d3d_vtable(lx_d3d_interface_t which) {
     if (s_vtable[which]) return s_vtable[which];
     va = gm_heap_alloc(4u * count, 1);
     if (!va) return 0;
-    for (unsigned i = 0; i < count; i++)
-        gp_write_u32(va + 4u * i, ht_register(m[i].name, m[i].fn ? m[i].fn : unsupported, m[i].argc, HT_STDCALL, (void*)m[i].name));
+    for (unsigned i = 0; i < count; i++) {
+        const uint32_t thunk = ht_register(m[i].name, m[i].fn ? m[i].fn : unsupported, m[i].argc, HT_STDCALL, (void*)m[i].name);
+        gp_write_u32(va + 4u * i, thunk);
+        if (which == LX_D3D_DEVICE3 && batch_safe(m[i].name)) ht_batch_safe(thunk);
+    }
     s_vtable[which] = va;
     return va;
 }

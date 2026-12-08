@@ -67,6 +67,13 @@ void gm_heap_free(uint32_t va);
 int gm_heap_ok(uint32_t va);
 uint32_t gm_heap_size(uint32_t va);
 
+/* The window's reservations and the heap's live blocks, with what each holds (size class or committed pages). */
+typedef struct {
+    uint64_t reserved, heap_bytes, heap_peak;
+    unsigned regions, heap_blocks;
+} gm_usage_t;
+void gm_usage(gm_usage_t* out);
+
 /* Per-thread scratch for structures handed to the guest for one call, last in first out. */
 uint32_t gm_scratch_mark(void);
 uint32_t gm_scratch(uint32_t n);

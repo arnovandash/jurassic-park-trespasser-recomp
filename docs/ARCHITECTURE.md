@@ -259,7 +259,8 @@ path on the GPU. The registry shim answers `Use D3D` (1 or 0) and `D3D GUID`
   16 MB. The terrain's fixed heaps (`pHeapAlloc`, no overflow check) are reserved 4x.
 - Texture residency: a texture surface the game frees with an unchanged GPU copy is parked under its content hash and
   adopted by a new surface with the same pixels and conversion (the game drops all its textures on every device
-  release); parked textures last 30 s, 256 MB at most.
+  release); on x86 parked textures last 120 s, 256 MB at most. The 64-bit host parks them the same way
+  (`texture_park.c`) within a sixteenth of the video memory budget, 96-512 MB.
 - Texture uploads (`texture_streaming.c`): each frame `UploadPolygonArray` (`0x0055A4E0`) links the textures of
   newly visible polygons until `GetTickCount() - start > 7`; the polygons it does not reach draw with another linked
   mip or, with none, as a fill of the texture's average colour (`GetBestMipLevels`, `0x0055A920`). With GetTickCount's

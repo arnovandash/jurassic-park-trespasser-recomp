@@ -9,111 +9,120 @@ Statuses: **PASS** is proved by suites that exist and passed in the run. **WINDO
 (justified)** name a platform-specific implementation and say why. **MISSING (blocked)** is a gap with a reason; no global
 feature may have one.
 
-210 features. 159 PASS / PASS; 29 PASS / WINDOWS ONLY (justified); 22 LINUX ONLY (justified) / PASS.
+220 features. 168 PASS / PASS; 30 PASS / WINDOWS ONLY (justified); 22 LINUX ONLY (justified) / PASS.
 
 | Feature | Scope | Windows | Linux | Windows evidence | Linux evidence | Justification |
 | --- | --- | --- | --- | --- | --- | --- |
 | `geometry-bridge` | global | PASS | PASS | `geometry_bridge_tests` | `geometry_bridge_tests`, `linux_features_tests` | - |
-| `boot-guest` | global | PASS | PASS | `profile_dispatch_tests` | `linux_boot_tests`, `linux_session_tests` | - |
+| `boot-guest` | global | PASS | PASS | `profile_dispatch_tests`, `win64:linux_boot_tests` | `linux_boot_tests`, `linux_session_tests` | - |
 | `supported-builds` | global | PASS | PASS | `test_build_parity.py`, `test_profiles.py`, `test_layout.py`, `tools/check_profiles.py`, `tools/host_offsets.py`, `profile_dispatch_tests` | `test_build_parity.py`, `test_profiles.py`, `test_layout.py`, `tools/check_profiles.py`, `tools/host_offsets.py`, `profile_dispatch_tests` | - |
 | `lift-mechanism` | global | PASS | PASS | `tools/lifts.py verify --content`, `tools/gva_convert.py --check`, `tools/gen_guest_va.py --check`, `tools/gen_guest_layout.py`, `tools/lift_hooks.py`, `tools/stable_entries.py src/recomp/gen`, `test_lifts.py`, `test_lift_hooks.py`, `test_lift_staging.py`, `test_stable_entries.py`, `test_override_installs.py`, `test_single_host.py`, `test_no_original_executable.py`, `override_tests_incremental`, `override_tests_non_incremental` | `tools/lifts.py verify --content`, `tools/gva_convert.py --check`, `tools/gen_guest_va.py --check`, `tools/gen_guest_layout.py`, `tools/lift_hooks.py`, `tools/stable_entries.py src/recomp/gen`, `test_lifts.py`, `test_lift_hooks.py`, `test_lift_staging.py`, `test_stable_entries.py`, `test_override_installs.py`, `test_single_host.py`, `test_no_original_executable.py` | - |
-| `guest-abi` | global | PASS | PASS | `x64_tests` | `linux_call_spine_tests`, `linux_guest_ptr_tests`, `x64_tests` | - |
+| `guest-abi` | global | PASS | PASS | `x64_tests`, `win64:linux_call_spine_tests`, `win64:linux_guest_ptr_tests` | `linux_call_spine_tests`, `linux_guest_ptr_tests`, `x64_tests` | - |
 | `x64-groundwork` | global | PASS | PASS | `x64_tests` | `x64_tests` | - |
+| `machine-lock-handover` | windows | PASS | WINDOWS ONLY (justified) | `win64:win64_timing_tests` | - | POSIX nanosleep is already a high-resolution wait; the Windows AMD64 port implements it in src/compat/win64/posix_win.c |
+| `machine-wait-owner` | global | PASS | PASS | `win64:linux_call_spine_tests`, `win64:linux_hle_tests` | `linux_call_spine_tests`, `linux_hle_tests` | - |
 | `guest-modules` | global | PASS | PASS | `test_guest_module_lift.py` | `test_guest_module_lift.py`, `linux_module_tests` | - |
 | `lifted-selfmod` | global | PASS | PASS | `test_selfmod_lift.py` | `test_selfmod_lift.py` | - |
 | `guest-entry-traps` | global | PASS | PASS | `guest_dep_tests`, `test_guest_dep_entries.py`, `native32_dep_tests` | `guest_dep_tests`, `test_guest_dep_entries.py` | - |
 | `no-native-x86` | global | PASS | PASS | `test_linux_native_rules.py` | `test_linux_native_rules.py` | - |
 | `x87-runtime` | windows | PASS | WINDOWS ONLY (justified) | `x87_tests` | - | the x87 ring is validated against pcrecomp's flat 32-bit model; the Linux host runs the lifted code through the 64-bit runtime of its own call spine |
-| `filesystem` | global | PASS | PASS | `host_tests`, `patch117_tests` | `linux_hle_tests`, `linux_paths_tests` | - |
+| `filesystem` | global | PASS | PASS | `host_tests`, `patch117_tests`, `win64:linux_hle_tests` | `linux_hle_tests`, `linux_paths_tests` | - |
 | `portable-guest-paths` | global | PASS | PASS | `vpath_tests` | `vpath_tests` | - |
-| `registry` | global | PASS | PASS | `reg_store_tests` | `reg_store_tests`, `linux_hle_tests` | - |
-| `portable-synchronisation` | global | PASS | PASS | `sync_tests` | `sync_tests`, `linux_cs_tests`, `linux_hle_tests` | - |
+| `registry` | global | PASS | PASS | `reg_store_tests`, `win64:linux_hle_tests` | `reg_store_tests`, `linux_hle_tests` | - |
+| `portable-synchronisation` | global | PASS | PASS | `sync_tests`, `win64:linux_cs_tests`, `win64:linux_hle_tests` | `sync_tests`, `linux_cs_tests`, `linux_hle_tests` | - |
 | `config-settings` | global | PASS | PASS | `test_setting_parity.py`, `launcher_tests` | `test_setting_parity.py` | - |
 | `user-data` | global | PASS | PASS | `user_data_tests` | `linux_paths_tests` | - |
-| `logs` | global | PASS | PASS | `log_tests` | `linux_shutdown_tests`, `linux_crash_tests` | - |
-| `save-load` | global | PASS | PASS | `frontend_tests` | `linux_save_files_tests`, `linux_session_tests` | - |
-| `quick-save-load` | global | PASS | PASS | `ce_tests` | `ce_tests`, `linux_hotkey_tests` | - |
-| `hotkey-table` | global | PASS | PASS | `hotkey_tests`, `platform_tests` | `hotkey_tests`, `linux_hotkey_tests` | - |
+| `logs` | global | PASS | PASS | `log_tests`, `win64:linux_crash_tests` | `linux_shutdown_tests`, `linux_crash_tests` | - |
+| `save-load` | global | PASS | PASS | `frontend_tests`, `win64:linux_save_files_tests` | `linux_save_files_tests`, `linux_session_tests` | - |
+| `quick-save-load` | global | PASS | PASS | `ce_tests`, `win64:linux_hotkey_tests` | `ce_tests`, `linux_hotkey_tests` | - |
+| `hotkey-table` | global | PASS | PASS | `hotkey_tests`, `platform_tests`, `win64:linux_hotkey_tests` | `hotkey_tests`, `linux_hotkey_tests` | - |
 | `translations` | global | PASS | PASS | `test_language_parity.py`, `l10n_tests` | `test_language_parity.py`, `linux_video_subtitle_tests` | - |
-| `subtitles-captions` | global | PASS | PASS | `test_caption_counts.py`, `stream_tests`, `l10n_tests` | `test_caption_counts.py`, `linux_stream_tests` | - |
-| `restored-audio` | global | PASS | PASS | `test_caption_counts.py`, `stream_tests` | `test_caption_counts.py`, `linux_stream_tests` | - |
-| `stream-tpa` | global | PASS | PASS | `stream_tests` | `linux_stream_tests` | - |
+| `subtitles-captions` | global | PASS | PASS | `test_caption_counts.py`, `stream_tests`, `l10n_tests`, `win64:linux_stream_tests` | `test_caption_counts.py`, `linux_stream_tests` | - |
+| `restored-audio` | global | PASS | PASS | `test_caption_counts.py`, `stream_tests`, `win64:linux_stream_tests` | `test_caption_counts.py`, `linux_stream_tests` | - |
+| `stream-tpa` | global | PASS | PASS | `stream_tests`, `win64:linux_stream_tests` | `linux_stream_tests` | - |
 | `video-subtitles` | global | PASS | PASS | `test_video_timelines.py`, `video_subtitle_tests` | `test_video_timelines.py`, `linux_video_subtitle_tests` | - |
 | `gameplay-captions` | global | PASS | PASS | `l10n_tests` | `linux_video_subtitle_tests` | - |
-| `ddf-menu-text` | global | PASS | PASS | `frontend_tests`, `l10n_tests` | `linux_overrides_tests`, `linux_features_tests` | - |
+| `ddf-menu-text` | global | PASS | PASS | `frontend_tests`, `l10n_tests`, `win64:linux_overrides_tests` | `linux_overrides_tests`, `linux_features_tests` | - |
 | `sdl3-audio` | global | PASS | PASS | `audio_backend_tests`, `audio_portable_tests`, `audio_tests` | `audio_backend_tests`, `audio_portable_tests` | - |
 | `audio-queue-pacing` | global | PASS | PASS | `audio_pacer_tests`, `audio_backend_tests` | `audio_pacer_tests`, `audio_backend_tests`, `linux_audio_stress_tests` | - |
 | `audio-resampling` | global | PASS | PASS | `audio_pacer_tests` | `audio_pacer_tests` | - |
 | `directsound-compat` | global | PASS | PASS | `dsound_compat_tests` | `dsound_compat_tests`, `linux_audio_stress_tests` | - |
 | `audio-3d` | global | PASS | PASS | `dsound_compat_tests`, `audio_tests` | `dsound_compat_tests` | - |
 | `audio-volume-frequency` | global | PASS | PASS | `audio_portable_tests`, `dsound_compat_tests`, `audio_tests` | `audio_portable_tests`, `dsound_compat_tests` | - |
-| `hammond-voice-over` | global | PASS | PASS | `hammond_voiceover_tests`, `stream_tests` | `hammond_voiceover_tests`, `linux_stream_tests` | - |
+| `hammond-voice-over` | global | PASS | PASS | `hammond_voiceover_tests`, `stream_tests`, `win64:linux_stream_tests` | `hammond_voiceover_tests`, `linux_stream_tests` | - |
 | `menu-sound` | global | PASS | PASS | `menu_audio_tests`, `audio_tests`, `dsound_compat_tests` | `menu_audio_tests` | - |
 | `audio-driver-policy` | global | PASS | PASS | `audio_portable_tests`, `audio_backend_tests` | `audio_portable_tests`, `audio_backend_tests` | - |
 | `audio-abi-portability` | global | PASS | PASS | `dsound_compat_tests`, `test_audio_portability.py`, `dsound_bridge_tests` | `dsound_compat_tests`, `test_audio_portability.py` | - |
-| `no-system-dsound` | global | PASS | PASS | `dsound_bridge_tests`, `audio_tests` | `elf no Windows DLL`, `linux_hle_tests` | - |
-| `a3d-refused` | global | PASS | PASS | `host_tests` | `linux_hle_tests` | - |
+| `no-system-dsound` | global | PASS | PASS | `dsound_bridge_tests`, `audio_tests`, `win64:linux_hle_tests` | `elf no Windows DLL`, `linux_hle_tests` | - |
+| `a3d-refused` | global | PASS | PASS | `host_tests`, `win64:linux_hle_tests` | `linux_hle_tests` | - |
 | `smacker` | global | PASS | PASS | `smacker_tests` | `smacker_tests` | - |
 | `video-audio` | global | PASS | PASS | `smacker_tests`, `audio_portable_tests` | `smacker_tests`, `audio_portable_tests` | - |
 | `smacker-binding` | global | PASS | PASS | `smacker_tests`, `test_audio_portability.py` | `smacker_tests`, `test_audio_portability.py` | - |
 | `video-playback` | global | PASS | PASS | `smacker_tests`, `video_tests`, `video_focus_tests` | `linux_video_tests`, `smacker_ffmpeg_tests` | - |
 | `ffmpeg` | linux | LINUX ONLY (justified) | PASS | `smacker_ffmpeg_tests` | `smacker_ffmpeg_tests` | Windows keeps the original SMACKW32.DLL |
-| `video-hd` | windows | PASS | WINDOWS ONLY (justified) | `video_tests`, `video_focus_tests` | - | the HD pass is a Direct3D 11 effect; Linux presents the decoded frames through the software path |
-| `skip-intro` | global | PASS | PASS | `host_tests` | `linux_features_tests`, `linux_overrides_tests` | - |
-| `window` | global | PASS | PASS | `presentation_tests`, `host_tests` | `linux_user32_tests`, `linux_sdl_window_tests` | - |
-| `presentation` | global | PASS | PASS | `presentation_tests` | `linux_present_tests` | - |
-| `window-sizing` | global | PASS | PASS | `presentation_tests` | `linux_present_tests`, `presentation_tests` | - |
-| `sdl3-platform` | global | PASS | PASS | `platform_tests`, `build_script_tests.ps1` | `linux_sdl_window_tests` | - |
-| `fullscreen` | global | PASS | PASS | `hotkey_tests`, `platform_tests` | `hotkey_tests`, `linux_sdl_window_tests` | - |
-| `software-renderer` | global | PASS | PASS | `host_tests`, `launcher_tests` | `linux_ddraw_tests`, `linux_present_tests`, `linux_gdi_tests` | - |
-| `d3d11-renderer` | windows | PASS | WINDOWS ONLY (justified) | `host_tests`, `com_tests`, `video_tests` | - | Direct3D 11 is Windows only; the guest's Direct3D 6 reaches Vulkan on Linux through linux-direct3d-bridge |
-| `vulkan-renderer` | global | PASS | PASS | `vulkan_policy_tests`, `vulkan_render_tests`, `test_vulkan_shaders.py`, `vulkan_dispatch_tests` | `vulkan_policy_tests`, `vulkan_render_tests`, `test_vulkan_shaders.py` | - |
+| `video-hd` | windows | PASS | WINDOWS ONLY (justified) | `video_tests`, `video_focus_tests`, `win64:d3d11_seam_tests` | - | the HD pass is a Direct3D 11 effect; Linux presents the decoded frames through the software path |
+| `skip-intro` | global | PASS | PASS | `host_tests`, `win64:linux_overrides_tests` | `linux_features_tests`, `linux_overrides_tests` | - |
+| `window` | global | PASS | PASS | `presentation_tests`, `host_tests`, `win64:linux_user32_tests`, `win64:linux_sdl_window_tests`, `win64:presentation_tests` | `linux_user32_tests`, `linux_sdl_window_tests` | - |
+| `presentation` | global | PASS | PASS | `presentation_tests`, `win64:linux_present_tests`, `win64:presentation_tests` | `linux_present_tests` | - |
+| `window-sizing` | global | PASS | PASS | `presentation_tests`, `win64:linux_present_tests`, `win64:presentation_tests` | `linux_present_tests`, `presentation_tests` | - |
+| `sdl3-platform` | global | PASS | PASS | `platform_tests`, `build_script_tests.ps1`, `win64:linux_sdl_window_tests` | `linux_sdl_window_tests` | - |
+| `fullscreen` | global | PASS | PASS | `hotkey_tests`, `platform_tests`, `win64:linux_sdl_window_tests` | `hotkey_tests`, `linux_sdl_window_tests` | - |
+| `software-renderer` | global | PASS | PASS | `host_tests`, `launcher_tests`, `win64:linux_gdi_tests`, `win64:linux_ddraw_tests`, `win64:linux_present_tests` | `linux_ddraw_tests`, `linux_present_tests`, `linux_gdi_tests` | - |
+| `d3d11-renderer` | windows | PASS | WINDOWS ONLY (justified) | `host_tests`, `com_tests`, `video_tests`, `win64:d3d11_seam_tests` | - | Direct3D 11 is Windows only; the guest's Direct3D 6 reaches Vulkan on Linux through linux-direct3d-bridge |
+| `vulkan-renderer` | global | PASS | PASS | `vulkan_policy_tests`, `vulkan_render_tests`, `test_vulkan_shaders.py`, `vulkan_dispatch_tests`, `win64:vulkan_policy_tests` | `vulkan_policy_tests`, `vulkan_render_tests`, `test_vulkan_shaders.py` | - |
 | `windows-runtime-vulkan-dispatch` | windows | PASS | WINDOWS ONLY (justified) | `vulkan_dispatch_tests` | - | Linux has no D3D11 host backend; its native SDL3/Vulkan dispatch is covered by vulkan-renderer and linux_sdl_window_tests |
-| `vulkan-instance` | global | PASS | PASS | `vulkan_policy_tests` | `vulkan_policy_tests` | - |
-| `vulkan-device` | global | PASS | PASS | `vulkan_policy_tests` | `vulkan_policy_tests` | - |
-| `vulkan-swapchain` | global | PASS | PASS | `vulkan_policy_tests` | `vulkan_policy_tests` | - |
-| `vulkan-presentation` | global | PASS | PASS | `vulkan_policy_tests` | `vulkan_policy_tests` | - |
+| `vulkan-instance` | global | PASS | PASS | `vulkan_policy_tests`, `win64:vulkan_policy_tests` | `vulkan_policy_tests` | - |
+| `vulkan-device` | global | PASS | PASS | `vulkan_policy_tests`, `win64:vulkan_policy_tests` | `vulkan_policy_tests` | - |
+| `vulkan-swapchain` | global | PASS | PASS | `vulkan_policy_tests`, `win64:vulkan_policy_tests` | `vulkan_policy_tests` | - |
+| `vulkan-presentation` | global | PASS | PASS | `vulkan_policy_tests`, `win64:vulkan_policy_tests` | `vulkan_policy_tests` | - |
 | `vulkan-textures` | global | PASS | PASS | `vulkan_render_tests`, `vulkan_runtime_tests` | `vulkan_render_tests` | - |
 | `vulkan-fixed-function` | global | PASS | PASS | `test_vulkan_shaders.py`, `vulkan_runtime_tests` | `test_vulkan_shaders.py` | - |
 | `vulkan-depth` | global | PASS | PASS | `vulkan_render_tests` | `vulkan_render_tests` | - |
 | `vulkan-blending` | global | PASS | PASS | `vulkan_render_tests` | `vulkan_render_tests` | - |
-| `vulkan-filtering` | global | PASS | PASS | `vulkan_policy_tests`, `vulkan_runtime_tests` | `vulkan_policy_tests` | - |
-| `vulkan-aa` | global | PASS | PASS | `vulkan_policy_tests` | `vulkan_policy_tests` | - |
+| `vulkan-filtering` | global | PASS | PASS | `vulkan_policy_tests`, `vulkan_runtime_tests`, `win64:vulkan_policy_tests` | `vulkan_policy_tests` | - |
+| `vulkan-aa` | global | PASS | PASS | `vulkan_policy_tests`, `win64:vulkan_policy_tests` | `vulkan_policy_tests` | - |
 | `vulkan-ao` | global | PASS | PASS | `vulkan_render_tests` | `vulkan_render_tests` | - |
 | `vulkan-water-refraction` | global | PASS | PASS | `vulkan_render_tests` | `vulkan_render_tests` | - |
 | `vulkan-enhanced-sky` | global | PASS | PASS | `vulkan_render_tests` | `vulkan_render_tests` | - |
 | `vulkan-overlays` | global | PASS | PASS | `vulkan_render_tests` | `vulkan_render_tests` | - |
-| `vulkan-frontend-hd` | global | PASS | PASS | `vulkan_policy_tests` | `vulkan_policy_tests` | - |
-| `vulkan-loading-hd` | global | PASS | PASS | `vulkan_policy_tests` | `vulkan_policy_tests` | - |
-| `vulkan-gpu-selection` | global | PASS | PASS | `vulkan_policy_tests` | `vulkan_policy_tests` | - |
-| `water-refraction` | global | PASS | PASS | `renderer_benchmark_d3d11_tests`, `ce_gpu_tests`, `water_tests` | `linux_d3d_tests` | - |
-| `enhanced-sky` | global | PASS | PASS | `ce_gpu_tests`, `ce_tests` | `linux_d3d_tests` | - |
-| `ambient-occlusion` | global | PASS | PASS | `ao_tests`, `ao_fog_tests` | `linux_d3d_tests` | - |
-| `texture-filtering` | windows | PASS | WINDOWS ONLY (justified) | `launcher_tests`, `host_tests` | - | a Direct3D 11 / DXGI effect: Windows only |
-| `anti-aliasing` | windows | PASS | WINDOWS ONLY (justified) | `launcher_tests`, `test_setting_parity.py` | - | a Direct3D 11 / DXGI effect: Windows only |
+| `vulkan-frontend-hd` | global | PASS | PASS | `vulkan_policy_tests`, `win64:vulkan_policy_tests` | `vulkan_policy_tests` | - |
+| `vulkan-loading-hd` | global | PASS | PASS | `vulkan_policy_tests`, `win64:vulkan_policy_tests` | `vulkan_policy_tests` | - |
+| `vulkan-gpu-selection` | global | PASS | PASS | `vulkan_policy_tests`, `win64:vulkan_policy_tests` | `vulkan_policy_tests` | - |
+| `water-refraction` | global | PASS | PASS | `renderer_benchmark_d3d11_tests`, `ce_gpu_tests`, `water_tests`, `win64:linux_d3d_tests`, `win64:d3d11_seam_tests` | `linux_d3d_tests` | - |
+| `native-kernels` | global | PASS | PASS | `water_tests` | `water_tests` | - |
+| `lifted-plain-memory` | global | PASS | PASS | `water_tests` | `water_tests` | - |
+| `lift-regions` | global | PASS | PASS | `water_tests` | `water_tests` | - |
+| `plain-memory-wait-loops` | global | PASS | PASS | `water_tests` | `water_tests` | - |
+| `enhanced-sky` | global | PASS | PASS | `ce_gpu_tests`, `ce_tests`, `win64:linux_d3d_tests` | `linux_d3d_tests` | - |
+| `ambient-occlusion` | global | PASS | PASS | `ao_tests`, `ao_fog_tests`, `win64:linux_d3d_tests`, `win64:d3d11_seam_tests` | `linux_d3d_tests` | - |
+| `texture-filtering` | windows | PASS | WINDOWS ONLY (justified) | `launcher_tests`, `host_tests`, `win64:d3d11_seam_tests` | - | a Direct3D 11 / DXGI effect: Windows only |
+| `anti-aliasing` | windows | PASS | WINDOWS ONLY (justified) | `launcher_tests`, `test_setting_parity.py`, `win64:d3d11_seam_tests` | - | a Direct3D 11 / DXGI effect: Windows only |
 | `gpu-selection` | windows | PASS | WINDOWS ONLY (justified) | `launcher_tests` | - | a Direct3D 11 / DXGI effect: Windows only |
-| `render-resolution-aspect` | global | PASS | PASS | `launcher_tests`, `host_tests` | `linux_present_tests` | - |
+| `render-resolution-aspect` | global | PASS | PASS | `launcher_tests`, `host_tests`, `win64:linux_present_tests` | `linux_present_tests` | - |
+| `gameplay-display-modes` | global | PASS | PASS | `win64:linux_display_tests` | `linux_display_tests` | - |
 | `terrain` | global | PASS | PASS | `host_tests`, `patch117_tests` | `linux_features_tests` | - |
 | `loading-screens` | global | PASS | PASS | `frontend_tests` | `linux_frontend_tests` | - |
-| `frontend-hd` | global | PASS | PASS | `frontend_tests` | `linux_frontend_tests`, `linux_save_files_tests` | - |
-| `keyboard` | global | PASS | PASS | `platform_tests` | `linux_sdl_window_tests`, `linux_user32_tests` | - |
+| `frontend-hd` | global | PASS | PASS | `frontend_tests`, `win64:linux_save_files_tests` | `linux_frontend_tests`, `linux_save_files_tests` | - |
+| `keyboard` | global | PASS | PASS | `platform_tests`, `win64:linux_user32_tests`, `win64:linux_sdl_window_tests` | `linux_sdl_window_tests`, `linux_user32_tests` | - |
 | `mouse` | global | PASS | PASS | `input_context_tests`, `input_tests`, `platform_tests` | `input_context_tests`, `linux_mouse_tests` | - |
 | `input-context` | global | PASS | PASS | `input_context_tests`, `host_tests` | `input_context_tests`, `linux_mouse_tests` | - |
-| `relative-mouse` | global | PASS | PASS | `input_context_tests`, `platform_tests`, `input_tests`, `video_focus_tests` | `input_context_tests`, `linux_mouse_tests`, `linux_sdl_window_tests` | - |
-| `cursor` | global | PASS | PASS | `platform_tests` | `linux_mouse_tests`, `linux_user32_tests` | - |
+| `relative-mouse` | global | PASS | PASS | `input_context_tests`, `platform_tests`, `input_tests`, `video_focus_tests`, `win64:linux_sdl_window_tests` | `input_context_tests`, `linux_mouse_tests`, `linux_sdl_window_tests` | - |
+| `cursor` | global | PASS | PASS | `platform_tests`, `win64:linux_user32_tests` | `linux_mouse_tests`, `linux_user32_tests` | - |
 | `mouse-sensitivity` | global | PASS | PASS | `test_setting_parity.py`, `fov_mouse_tests` | `test_setting_parity.py`, `linux_mouse_tests` | - |
-| `invert-mouse` | global | PASS | PASS | `input_tests` | `linux_gamepad_tests`, `gamepad_tests` | - |
-| `gamepad` | global | PASS | PASS | `gamepad_tests` | `gamepad_tests`, `linux_gamepad_tests` | - |
-| `gamepad-hotplug` | global | PASS | PASS | `gamepad_tests` | `gamepad_tests`, `linux_gamepad_tests` | - |
-| `gamepad-rumble` | global | PASS | PASS | `gamepad_tests` | `gamepad_tests`, `linux_gamepad_tests` | - |
-| `controls-card` | global | PASS | PASS | `gamepad_tests` | `gamepad_tests`, `linux_prompts_tests`, `linux_gamepad_tests`, `linux_overrides_tests` | - |
-| `gamepad-menu-navigation` | global | PASS | PASS | `gamepad_tests` | `gamepad_tests`, `linux_gamepad_tests` | - |
-| `keyboard-menu-navigation` | global | PASS | PASS | `menu_nav_tests` | `menu_nav_tests`, `linux_gamepad_tests` | - |
-| `russian-text` | global | PASS | PASS | `frontend_tests`, `l10n_tests` | `linux_frontend_tests`, `linux_prompts_tests`, `linux_panel_tests`, `linux_video_subtitle_tests`, `linux_gdi_tests` | - |
-| `fov` | global | PASS | PASS | `fov_mouse_tests`, `test_setting_parity.py` | `linux_features_tests`, `linux_overrides_tests` | - |
-| `frame-counter` | global | PASS | PASS | `hotkey_tests`, `frame_metrics_tests`, `host_tests`, `debug_menu_tests`, `launcher_tests` | `hotkey_tests`, `frame_metrics_tests`, `linux_hotkey_tests` | - |
-| `performance-metrics` | global | PASS | PASS | `frame_metrics_tests`, `vulkan_render_tests`, `ao_fog_tests` | `frame_metrics_tests`, `vulkan_render_tests` | - |
-| `threaded-rendering` | global | PASS | PASS | `render_queue_tests`, `ao_fog_tests` | `render_queue_tests` | - |
+| `invert-mouse` | global | PASS | PASS | `input_tests`, `win64:linux_gamepad_tests` | `linux_gamepad_tests`, `gamepad_tests` | - |
+| `gamepad` | global | PASS | PASS | `gamepad_tests`, `win64:linux_gamepad_tests` | `gamepad_tests`, `linux_gamepad_tests` | - |
+| `gamepad-hotplug` | global | PASS | PASS | `gamepad_tests`, `win64:linux_gamepad_tests` | `gamepad_tests`, `linux_gamepad_tests` | - |
+| `gamepad-rumble` | global | PASS | PASS | `gamepad_tests`, `win64:linux_gamepad_tests` | `gamepad_tests`, `linux_gamepad_tests` | - |
+| `controls-card` | global | PASS | PASS | `gamepad_tests`, `win64:linux_prompts_tests`, `win64:linux_overrides_tests`, `win64:linux_gamepad_tests` | `gamepad_tests`, `linux_prompts_tests`, `linux_gamepad_tests`, `linux_overrides_tests` | - |
+| `gamepad-menu-navigation` | global | PASS | PASS | `gamepad_tests`, `win64:linux_gamepad_tests` | `gamepad_tests`, `linux_gamepad_tests` | - |
+| `keyboard-menu-navigation` | global | PASS | PASS | `menu_nav_tests`, `win64:linux_gamepad_tests` | `menu_nav_tests`, `linux_gamepad_tests` | - |
+| `russian-text` | global | PASS | PASS | `frontend_tests`, `l10n_tests`, `win64:linux_gdi_tests`, `win64:linux_prompts_tests` | `linux_frontend_tests`, `linux_prompts_tests`, `linux_panel_tests`, `linux_video_subtitle_tests`, `linux_gdi_tests` | - |
+| `fov` | global | PASS | PASS | `fov_mouse_tests`, `test_setting_parity.py`, `win64:linux_overrides_tests` | `linux_features_tests`, `linux_overrides_tests` | - |
+| `frame-counter` | global | PASS | PASS | `hotkey_tests`, `frame_metrics_tests`, `host_tests`, `debug_menu_tests`, `launcher_tests`, `win64:linux_hotkey_tests` | `hotkey_tests`, `frame_metrics_tests`, `linux_hotkey_tests` | - |
+| `performance-metrics` | global | PASS | PASS | `frame_metrics_tests`, `vulkan_render_tests`, `win64:linux_call_spine_tests`, `ao_fog_tests` | `frame_metrics_tests`, `vulkan_render_tests`, `linux_call_spine_tests` | - |
+| `guest-thread-profile` | global | PASS | PASS | `win64:linux_profile_tests` | `linux_profile_tests` | - |
+| `memory-telemetry` | global | PASS | PASS | `win64:linux_memory_tests` | `linux_memory_tests` | - |
+| `threaded-rendering` | global | PASS | PASS | `render_queue_tests`, `ao_fog_tests`, `win64:d3d11_seam_tests` | `render_queue_tests` | - |
 | `async-resources` | global | PASS | PASS | `resource_tests`, `ao_fog_tests` | `resource_tests` | - |
 | `bindless-textures` | global | PASS | PASS | `vulkan_render_tests`, `test_vulkan_shaders.py` | `vulkan_render_tests`, `test_vulkan_shaders.py` | - |
 | `objectives` | global | PASS | PASS | `test_objectives_retail.py`, `debug_menu_tests` | `test_objectives_retail.py`, `linux_panel_tests`, `linux_features_tests` | - |
@@ -122,26 +131,26 @@ feature may have one.
 | `cheats` | global | PASS | PASS | `test_cheat_parity.py`, `debug_menu_tests` | `test_cheat_parity.py`, `linux_features_tests`, `linux_panel_tests` | - |
 | `overlay-menus` | global | PASS | PASS | `debug_menu_tests` | `linux_panel_tests` | - |
 | `physics-telemetry` | windows | PASS | WINDOWS ONLY (justified) | `debug_menu_tests` | - | Windows-only diagnostic, to be removed |
-| `dual-stow` | global | PASS | PASS | `ce_tests` | `linux_overrides_tests` | - |
+| `dual-stow` | global | PASS | PASS | `ce_tests`, `win64:linux_overrides_tests` | `linux_overrides_tests` | - |
 | `active-ai` | global | PASS | PASS | `active_ai_tests` | `linux_features_tests`, `active_ai_tests` | - |
 | `max-object-detail` | global | PASS | PASS | `ce_tests` | `linux_features_tests` | - |
 | `performance-optimizations` | global | PASS | PASS | `ce_tests` | `ce_tests` | - |
-| `world-detail-distances` | global | PASS | PASS | `ce_tests` | `ce_tests`, `linux_overrides_tests` | - |
+| `world-detail-distances` | global | PASS | PASS | `ce_tests`, `win64:linux_overrides_tests` | `ce_tests`, `linux_overrides_tests` | - |
 | `fog-shadows-options` | global | PASS | PASS | `ce_tests`, `launcher_tests` | `ce_tests` | - |
-| `footstep-fix` | global | PASS | PASS | `ce_tests` | `linux_overrides_tests` | - |
-| `patch-1.1` | global | PASS | PASS | `patch117_tests` | `linux_features_tests`, `linux_overrides_tests` | - |
+| `footstep-fix` | global | PASS | PASS | `ce_tests`, `win64:linux_overrides_tests` | `linux_overrides_tests` | - |
+| `patch-1.1` | global | PASS | PASS | `patch117_tests`, `win64:linux_overrides_tests` | `linux_features_tests`, `linux_overrides_tests` | - |
 | `hand-physics` | global | PASS | PASS | `host_tests` | `linux_features_tests` | - |
-| `ce-features` | global | PASS | PASS | `ce_tests` | `ce_tests`, `linux_overrides_tests`, `linux_features_tests` | - |
-| `host-overrides` | global | PASS | PASS | `override_tests_incremental` | `linux_overrides_tests`, `linux_features_tests` | - |
-| `safe-mode` | global | PASS | PASS | `host_tests`, `fov_mouse_tests` | `linux_overrides_tests` | - |
-| `disk-space-bypass` | global | PASS | PASS | `ce_tests` | `ce_tests`, `linux_overrides_tests`, `linux_features_tests` | - |
+| `ce-features` | global | PASS | PASS | `ce_tests`, `win64:linux_overrides_tests` | `ce_tests`, `linux_overrides_tests`, `linux_features_tests` | - |
+| `host-overrides` | global | PASS | PASS | `override_tests_incremental`, `win64:linux_overrides_tests` | `linux_overrides_tests`, `linux_features_tests` | - |
+| `safe-mode` | global | PASS | PASS | `host_tests`, `fov_mouse_tests`, `win64:linux_overrides_tests` | `linux_overrides_tests` | - |
+| `disk-space-bypass` | global | PASS | PASS | `ce_tests`, `win64:linux_overrides_tests` | `ce_tests`, `linux_overrides_tests`, `linux_features_tests` | - |
 | `shutdown` | global | PASS | PASS | `host_tests` | `linux_shutdown_tests` | - |
-| `crash-diagnostics` | global | PASS | PASS | `log_tests`, `crash_dump_tests` | `linux_crash_tests` | - |
+| `crash-diagnostics` | global | PASS | PASS | `log_tests`, `crash_dump_tests`, `win64:linux_crash_tests` | `linux_crash_tests` | - |
 | `level-loading` | global | PASS | PASS | `frontend_tests` | `linux_session_tests` | - |
 | `session` | global | PASS | PASS | `host_tests` | `linux_session_tests` | - |
 | `resource-cleanup` | global | PASS | PASS | `dsound_compat_tests`, `x64_tests` | `dsound_compat_tests`, `linux_audio_stress_tests` | - |
 | `launcher` | global | PASS | PASS | `launcher_tests`, `test_linux_parity.py` | `linux_launcher_tests`, `test_linux_parity.py` | - |
-| `patch-1.1-policy` | global | PASS | PASS | `patch117_tests` | `linux_overrides_tests`, `linux_features_tests` | - |
+| `patch-1.1-policy` | global | PASS | PASS | `patch117_tests`, `win64:linux_overrides_tests` | `linux_overrides_tests`, `linux_features_tests` | - |
 | `renderer-fixed` | global | PASS | PASS | `test_renderer_fixed.py` | `test_renderer_fixed.py` | - |
 | `warning-gate` | windows | PASS | WINDOWS ONLY (justified) | `test_compile_commands.py` | - | the Windows half checks MSVC command lines; the Linux build is compiled -Wall -Wextra -Werror by the Linux gate |
 | `build-script` | windows | PASS | WINDOWS ONLY (justified) | `build_script_tests.ps1` | - | tools/build-linux.sh is the Linux counterpart and is exercised by the Linux gate itself |
@@ -158,12 +167,12 @@ feature may have one.
 | `vulkan-software-polygons` | windows | PASS | WINDOWS ONLY (justified) | `vulkan_runtime_tests` | - | the Windows renderer's target; the Linux one is in linux-direct3d-bridge |
 | `linux-direct3d-bridge` | linux | LINUX ONLY (justified) | PASS | - | `linux_d3d_tests` | Windows uses the host's own COM objects (d3d_objects.c, com_tests) |
 | `vulkan-video-upload` | windows | PASS | WINDOWS ONLY (justified) | `video_tests`, `vulkan_render_tests` | - | the HD video path of the Windows host |
-| `frontend-parity` | global | PASS | PASS | `vulkan_policy_tests`, `vulkan_render_tests`, `vulkan_runtime_tests` | `vulkan_policy_tests`, `vulkan_render_tests` | - |
-| `loading-parity` | global | PASS | PASS | `vulkan_policy_tests` | `vulkan_policy_tests` | - |
-| `controls-card-parity` | global | PASS | PASS | `vulkan_policy_tests`, `vulkan_runtime_tests` | `vulkan_policy_tests` | - |
-| `prompts-parity` | global | PASS | PASS | `vulkan_policy_tests` | `vulkan_policy_tests` | - |
+| `frontend-parity` | global | PASS | PASS | `vulkan_policy_tests`, `vulkan_render_tests`, `vulkan_runtime_tests`, `win64:vulkan_policy_tests` | `vulkan_policy_tests`, `vulkan_render_tests` | - |
+| `loading-parity` | global | PASS | PASS | `vulkan_policy_tests`, `win64:vulkan_policy_tests` | `vulkan_policy_tests` | - |
+| `controls-card-parity` | global | PASS | PASS | `vulkan_policy_tests`, `vulkan_runtime_tests`, `win64:vulkan_policy_tests` | `vulkan_policy_tests` | - |
+| `prompts-parity` | global | PASS | PASS | `vulkan_policy_tests`, `win64:vulkan_policy_tests` | `vulkan_policy_tests` | - |
 | `overlay-lifetime-parity` | global | PASS | PASS | `vulkan_render_tests`, `vulkan_runtime_tests` | `vulkan_render_tests` | - |
-| `colour-policy-parity` | global | PASS | PASS | `vulkan_policy_tests`, `vulkan_render_tests` | `vulkan_policy_tests`, `vulkan_render_tests` | - |
+| `colour-policy-parity` | global | PASS | PASS | `vulkan_policy_tests`, `vulkan_render_tests`, `win64:vulkan_policy_tests` | `vulkan_policy_tests`, `vulkan_render_tests` | - |
 | `texture-coverage-parity` | global | PASS | PASS | `vulkan_render_tests`, `vulkan_runtime_tests` | `vulkan_render_tests` | - |
 | `pause-background-parity` | windows | PASS | WINDOWS ONLY (justified) | `vulkan_runtime_tests`, `vulkan_render_tests` | - | the DirectDraw front buffer and the game's pause capture of the Windows layer; Linux draws its pause background in linux_ddraw |
 | `credits-video-fix-parity` | windows | PASS | WINDOWS ONLY (justified) | `video_tests` | - | the Windows HD video presenters (video_hd.c); Linux presents videos through its own layer |
@@ -185,28 +194,29 @@ feature may have one.
 | `window-icon` | global | PASS | PASS | `test_player_polish.py`, `app_identity_tests` | `app_identity_tests`, `test_linux_parity.py`, `test_player_polish.py` | - |
 | `relaunch` | global | PASS | PASS | `port_tests` | `port_tests`, `linux_paths_tests`, `test_linux_parity.py` | - |
 | `graphics-failure-notice` | linux | LINUX ONLY (justified) | PASS | - | `test_linux_parity.py` | the Windows host has its own graphics start-up path (Direct3D 11 or its Vulkan window); this notice is the Linux SDL window's |
-| `monitor-mode-size` | global | PASS | PASS | `test_linux_parity.py`, `presentation_tests` | `test_linux_parity.py`, `linux_sdl_window_tests` | - |
+| `monitor-mode-size` | global | PASS | PASS | `test_linux_parity.py`, `presentation_tests`, `win64:linux_sdl_window_tests`, `win64:presentation_tests` | `test_linux_parity.py`, `linux_sdl_window_tests` | - |
 | `cli-setting-options` | global | PASS | PASS | `test_linux_parity.py` | `test_linux_parity.py` | - |
-| `game-version-selection` | global | PASS | PASS | `launcher_tests` | `linux_launcher_tests`, `linux_boot_tests`, `test_linux_parity.py` | - |
+| `host-command-line` | global | PASS | PASS | `win64:linux_startup_tests` | `linux_startup_tests` | - |
+| `game-version-selection` | global | PASS | PASS | `launcher_tests`, `win64:linux_boot_tests` | `linux_launcher_tests`, `linux_boot_tests`, `test_linux_parity.py` | - |
 | `game-import-folders` | global | PASS | PASS | `launcher_tests` | `linux_launcher_tests` | - |
 | `handheld-1280x800` | linux | LINUX ONLY (justified) | PASS | - | `linux_present_tests`, `vulkan_policy_tests` | the 1280x800 handheld target is the Steam Deck, which runs the Linux build |
 | `launcher-file-picker` | linux | LINUX ONLY (justified) | PASS | - | `linux_launcher_tests`, `test_linux_parity.py` | Windows uses its own common dialog |
 | `launcher-open-folder` | linux | LINUX ONLY (justified) | PASS | - | `test_linux_parity.py` | Windows opens Explorer |
 | `launcher-gamepad` | global | PASS | PASS | `test_linux_parity.py` | `test_linux_parity.py` | - |
 | `vulkan-gpu-list` | linux | LINUX ONLY (justified) | PASS | - | `vulkan_policy_tests`, `test_linux_parity.py` | Windows lists DXGI adapters (gpu-selection) |
-| `original-console-level-select` | global | PASS | PASS | `original_cheats_tests`, `menu_nav_tests`, `debug_menu_tests` | `original_cheats_tests`, `linux_overrides_tests`, `linux_features_tests` | - |
+| `original-console-level-select` | global | PASS | PASS | `original_cheats_tests`, `menu_nav_tests`, `debug_menu_tests`, `win64:linux_overrides_tests` | `original_cheats_tests`, `linux_overrides_tests`, `linux_features_tests` | - |
 | `level-select-numbers` | global | PASS | PASS | `debug_menu_tests` | `linux_panel_tests` | - |
 | `bug-report` | global | PASS | PASS | `bug_report_tests`, `test_player_polish.py`, `worker_script_tests.ps1`, `bug report worker` | `bug_report_tests`, `test_player_polish.py` | - |
-| `auto-update` | global | PASS | PASS | `update_tests`, `process_probe_tests`, `update_network_tests`, `update_helper_tests`, `test_player_polish.py` | `update_tests`, `process_probe_tests`, `update_network_tests`, `test_player_polish.py` | - |
-| `windows-release-package` | windows | PASS | WINDOWS ONLY (justified) | `tools/test-release-check.ps1`, `test_player_polish.py`, `update_tests`, `build_script_tests.ps1` | - | the Linux release is the AppImage, packaged by its own branch |
+| `auto-update` | global | PASS | PASS | `update_tests`, `process_probe_tests`, `update_network_tests`, `update_helper_tests`, `test_player_polish.py`, `win64:update_tests` | `update_tests`, `process_probe_tests`, `update_network_tests`, `test_player_polish.py` | - |
+| `windows-release-package` | windows | PASS | WINDOWS ONLY (justified) | `tools/test-release-check.ps1`, `test_player_polish.py`, `update_tests`, `build_script_tests.ps1`, `win64:update_tests` | - | the Linux release is the AppImage, packaged by its own branch |
 | `steam-deck-appimage` | linux | LINUX ONLY (justified) | PASS | - | `test_linux_parity.py`, `test_linux_packaging.py` | Steam Deck runs the native Linux x86_64 AppImage build |
 | `steam-deck-controller` | linux | LINUX ONLY (justified) | PASS | - | `linux_launcher_tests`, `linux_gamepad_tests`, `test_linux_parity.py` | Steam Deck gamepad-only launcher flow targets the Linux build; Windows keeps its native file dialog |
 | `steam-deck-1280x800` | linux | LINUX ONLY (justified) | PASS | - | `linux_present_tests`, `linux_launcher_tests`, `vulkan_policy_tests` | Steam Deck 1280x800 target runs the Linux build |
 | `steam-deck-gamescope` | linux | LINUX ONLY (justified) | PASS | - | `port_tests`, `vulkan_policy_tests`, `linux_sdl_window_tests`, `test_linux_parity.py` | Gamescope is a Linux Wayland microcompositor |
 | `steam-deck-paths` | linux | LINUX ONLY (justified) | PASS | - | `linux_paths_tests`, `port_tests`, `test_linux_packaging.py` | AppImage and SteamOS SD card paths are Linux-specific |
 | `steam-deck-updater` | linux | LINUX ONLY (justified) | PASS | - | `update_tests`, `test_linux_parity.py`, `test_linux_packaging.py` | AppImage self-update applies to Linux; Windows uses trg-updater.exe |
-| `launcher-recovery` | global | PASS | PASS | `launcher_startup_tests`, `vulkan_policy_tests` | `launcher_startup_tests`, `vulkan_policy_tests` | - |
-| `custom-levels` | global | PASS | PASS | `custom_level_session_tests`, `custom_level_tests`, `texhw_tests`, `sky_tests`, `bug_report_tests`, `level_actions_tests`, `engine_heaps_tests`, `test_community_levels.py` | `custom_level_session_tests`, `custom_level_tests`, `texhw_tests`, `sky_tests`, `bug_report_tests`, `level_actions_tests`, `linux_level_abort_tests` | - |
+| `launcher-recovery` | global | PASS | PASS | `launcher_startup_tests`, `vulkan_policy_tests`, `win64:vulkan_policy_tests` | `launcher_startup_tests`, `vulkan_policy_tests` | - |
+| `custom-levels` | global | PASS | PASS | `custom_level_session_tests`, `custom_level_tests`, `texhw_tests`, `sky_tests`, `bug_report_tests`, `level_actions_tests`, `engine_heaps_tests`, `test_community_levels.py`, `win64:linux_level_abort_tests` | `custom_level_session_tests`, `custom_level_tests`, `texhw_tests`, `sky_tests`, `bug_report_tests`, `level_actions_tests`, `linux_level_abort_tests` | - |
 | `custom-level-links` | global | PASS | PASS | `custom_level_tests` | `custom_level_tests` | - |
 | `custom-level-compatibility` | global | PASS | PASS | `custom_level_tests`, `launcher_tests`, `test_community_levels.py` | `custom_level_tests` | - |
 | `level-session-log` | global | PASS | PASS | `level_session_tests` | `level_session_tests` | - |

@@ -1,5 +1,5 @@
 # Progress of tools\test.ps1: groups done of total, the running group, its time, the total time, the ETA from the history, the
-# finish time, the checks counted and the RAM. Callers pass the time in seconds, so the same code runs against a stopwatch or
+# finish time and the checks counted. Callers pass the time in seconds, so the same code runs against a stopwatch or
 # synthetic time. Works in Windows PowerShell 5.1 and PowerShell 7.
 
 $script:ProgressMaxSeconds = 99 * 3600
@@ -78,14 +78,13 @@ function New-ProgressGroup([string]$Name, [string]$Platform = 'windows', $Estima
                        State = 'WAITING'; Start = 0.0; Seconds = 0.0; Checks = $null }
 }
 
-# Memory: optional scriptblock returning TotalGB and FreeGB, shown as the RAM in use.
 function New-ProgressReporter($Groups, [double]$Now, [bool]$Interactive, [scriptblock]$Write, [double]$Interval = 0,
-                              [datetime]$StartClock = [datetime]::Now, [scriptblock]$Memory = $null) {
+                              [datetime]$StartClock = [datetime]::Now) {
     if ($Interval -le 0) { $Interval = if ($Interactive) { 0.5 } else { 30 } }
     $reporter = [pscustomobject]@{
         Groups = (New-Object System.Collections.Generic.List[object]); Index = @{}; Foreground = ''
         RunStart = $Now; StartClock = $StartClock; Interactive = $Interactive; Interval = $Interval; LastEmit = $Now
-        LineDirty = $false; Tick = 0; Width = 0; Write = $Write; Memory = $Memory; Checks = 0L
+        LineDirty = $false; Tick = 0; Width = 0; Write = $Write; Checks = 0L
     }
     foreach ($group in $Groups) { [void](Add-ProgressGroup $reporter $group) }
     return $reporter
@@ -146,23 +145,8 @@ function Get-LineWidth($R) {
     return 160
 }
 
-function ConvertTo-InvariantGB([double]$Value) { [string]::Format([cultureinfo]::InvariantCulture, '{0:N1}', $Value) }
-
-# Gate RAM, its peak and the system's free RAM, from the Memory scriptblock (GateGB, HardGB, PeakGB, FreeGB).
-function Get-MemoryParts($R) {
-    $parts = @{}
-    if (-not $R.Memory) { return $parts }
-    $state = & $R.Memory
-    if (-not $state) { return $parts }
-    $parts['gate'] = 'Gate RAM {0}/{1} GB' -f (ConvertTo-InvariantGB $state.GateGB), (ConvertTo-InvariantGB $state.HardGB)
-    $parts['peak'] = 'Peak {0} GB' -f (ConvertTo-InvariantGB $state.PeakGB)
-    if ($null -ne $state.FreeGB) { $parts['free'] = 'System free {0} GB' -f (ConvertTo-InvariantGB $state.FreeGB) }
-    if ($state.PSObject.Properties['Low'] -and $state.Low) { $parts['low'] = 'LOW MEMORY' }
-    return $parts
-}
-
-# [42/168] 25% | suite | Group 8s of 12s | Total 5m 31s | ETA 14m | Gate RAM 1.2/9.5 GB | Peak 6.2 GB | System free 1.7 GB | LOW MEMORY | Finish 18:42 | Checks 124
-# A narrow line drops parts in this order: Group, Peak, Checks, Finish, System free, LOW MEMORY, Gate RAM, ETA, Total; the suite name is cut last.
+# [42/168] 25% | suite | Group 8s of 12s | Total 5m 31s | ETA 14m | Finish 18:42 | Checks 124
+# A narrow line drops parts in this order: Group, Checks, Finish, ETA, Total; the suite name is cut last.
 function Format-ProgressLine($R, [double]$Now, [int]$Width = 0) {
     $running = Get-RunningGroups $R
     $done = (Get-FinishedGroups $R).Count
@@ -173,7 +157,6 @@ function Format-ProgressLine($R, [double]$Now, [int]$Width = 0) {
     $name = if ($group) { $group.Name } elseif ($done -ge $total) { 'complete' } else { 'waiting' }
     if ($others -gt 0) { $name += ' +{0}' -f $others }
     $elapsed = if ($group) { ConvertTo-SafeSeconds ($Now - $group.Start) } else { 0.0 }
-    $memory = Get-MemoryParts $R
     $parts = New-Object System.Collections.Generic.List[object]
     $add = { param([string]$Key, [string]$Text, [int]$Keep) if ($Text) { $parts.Add([pscustomobject]@{ Key = $Key; Text = $Text; Keep = $Keep }) } }
     & $add 'head' ('[{0}/{1}] {2}%' -f $done, $total, (Get-ProgressPercent $done $total)) 100
@@ -181,10 +164,6 @@ function Format-ProgressLine($R, [double]$Now, [int]$Width = 0) {
     & $add 'group' ('Group {0}{1}' -f (Format-Elapsed $elapsed), $(if ($group -and $group.Known) { ' of {0}' -f (Format-Rounded $group.Estimate) } else { '' })) 10
     & $add 'total' ('Total {0}' -f (Format-Elapsed ($Now - $R.RunStart))) 80
     & $add 'eta' ('ETA {0}' -f (Format-Eta $eta)) 70
-    if ($memory.ContainsKey('gate')) { & $add 'gate' $memory['gate'] 60 }
-    if ($memory.ContainsKey('peak')) { & $add 'peak' $memory['peak'] 20 }
-    if ($memory.ContainsKey('free')) { & $add 'free' $memory['free'] 50 }
-    if ($memory.ContainsKey('low')) { & $add 'low' $memory['low'] 55 }
     $finish = Format-Finish $R.StartClock.AddSeconds((ConvertTo-SafeSeconds ($Now - $R.RunStart))) $eta
     if ($finish) { & $add 'finish' ('Finish {0}' -f $finish) 40 }
     if ($R.Checks -gt 0) { & $add 'checks' ('Checks {0}' -f (Format-Count $R.Checks)) 30 }

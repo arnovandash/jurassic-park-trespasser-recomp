@@ -22,6 +22,8 @@ extern "C" {
 void lx_d3d11_configure(const jpt_config_t* cfg, const jpt_perf_policy_t* perf, const char* cache_dir);
 void lx_d3d11_window_failed(void);
 const lx_gpu_ops_t* lx_d3d11_gpu(void);
+/* The same operations without a window or presentation, for headless tests; lx_d3d11_shutdown closes it. */
+const lx_gpu_ops_t* lx_d3d11_offscreen_gpu(uint32_t width, uint32_t height, int render_thread);
 /* 0 with why filled when the window cannot present with Direct3D 11. */
 int lx_d3d11_attach(struct SDL_Window* window, uint32_t width, uint32_t height, char* why, size_t why_cap);
 void lx_d3d11_on_resize(uint32_t width, uint32_t height);

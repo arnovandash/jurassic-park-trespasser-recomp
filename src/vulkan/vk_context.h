@@ -96,6 +96,9 @@ int jpt_vk_context_recreate_surface(jpt_vk_context_t* ctx);
 void jpt_vk_context_save_pipeline_cache(const jpt_vk_context_t* ctx);
 /* The driver, device and shader set a cache file must have been made with. */
 uint64_t jpt_vk_context_cache_fingerprint(const jpt_vk_context_t* ctx, const char* what);
+/* VK_EXT_memory_budget over the device-local heaps: what the driver lets this process use and what it uses now. 0
+ * without the extension. */
+int jpt_vk_context_memory_budget(const jpt_vk_context_t* ctx, uint64_t* budget, uint64_t* usage);
 void jpt_vk_context_shutdown(jpt_vk_context_t* ctx);
 
 void jpt_vk_set_object_name(const jpt_vk_context_t* ctx, VkObjectType type, uint64_t handle, const char* name);

@@ -223,10 +223,14 @@ uint32_t gm_va(const void* p) {
 
 static uint32_t s_free[NCLASS];
 static uint32_t s_carve, s_carve_end;
+static uint64_t s_heap_bytes, s_heap_peak;
+static unsigned s_heap_blocks;
 
 static void heap_reset(void) {
     memset(s_free, 0, sizeof s_free);
     s_carve = s_carve_end = 0;
+    s_heap_bytes = s_heap_peak = 0;
+    s_heap_blocks = 0;
 }
 
 static uint32_t class_size(int c) {
@@ -265,18 +269,24 @@ static uint32_t small_alloc_locked(int c) {
 }
 
 uint32_t gm_heap_alloc(uint32_t n, int zero) {
-    uint32_t total, va;
+    uint32_t total, va, held;
     int c;
     uint32_t* h;
     if (!s_base || n > 0xFFFFFFFFu - GM_GRANULARITY - HDR) return 0;
     total = n + HDR;
     c = total <= SMALL_MAX ? class_of(total) : -1;
+    held = c >= 0 ? class_size(c) : (total + GM_PAGE - 1) & ~(GM_PAGE - 1);
     hos_wrlock(&s_lock);
     if (c >= 0) {
         va = small_alloc_locked(c);
     } else {
         va = reserve_locked(0, total, "heap-large");
-        if (va && !hos_commit(s_base + va, (total + GM_PAGE - 1) & ~(GM_PAGE - 1), HOS_PROT_RW)) va = 0;
+        if (va && !hos_commit(s_base + va, held, HOS_PROT_RW)) va = 0;
+    }
+    if (va) {
+        s_heap_bytes += held;
+        s_heap_blocks++;
+        if (s_heap_bytes > s_heap_peak) s_heap_peak = s_heap_bytes;
     }
     hos_unlock_wr(&s_lock);
     if (!va) return 0;
@@ -284,7 +294,7 @@ uint32_t gm_heap_alloc(uint32_t n, int zero) {
     h[0] = n;
     h[1] = MAGIC;
     h[2] = c >= 0 ? (uint32_t)c : LARGE;
-    h[3] = 0;
+    h[3] = c >= 0 ? 0 : held; /* a large block's committed bytes: its region past them is only reserved */
     if (zero) memset(h + 4, 0, n);
     return va + HDR;
 }
@@ -304,6 +314,8 @@ void gm_heap_free(uint32_t va) {
     h = hdr(va - HDR);
     h[1] = 0;
     hos_wrlock(&s_lock);
+    s_heap_bytes -= h[2] == LARGE ? h[3] : class_size((int)h[2]);
+    s_heap_blocks--;
     if (h[2] == LARGE) {
         int i = find_region(va - HDR);
         if (i >= 0) {
@@ -318,8 +330,17 @@ void gm_heap_free(uint32_t va) {
     hos_unlock_wr(&s_lock);
 }
 
-static uint32_t capacity(const uint32_t* h) {
-    return h[2] == LARGE ? ((h[0] + HDR + GM_GRANULARITY - 1) & ~(GM_GRANULARITY - 1)) - HDR : class_size((int)h[2]) - HDR;
+static uint32_t capacity(const uint32_t* h) { return (h[2] == LARGE ? h[3] : class_size((int)h[2])) - HDR; }
+
+void gm_usage(gm_usage_t* out) {
+    memset(out, 0, sizeof *out);
+    hos_rdlock(&s_lock);
+    for (int i = 0; i < s_nrgn; i++) out->reserved += s_rgn[i].hi - s_rgn[i].lo;
+    out->regions = (unsigned)s_nrgn;
+    out->heap_bytes = s_heap_bytes;
+    out->heap_peak = s_heap_peak;
+    out->heap_blocks = s_heap_blocks;
+    hos_unlock_rd(&s_lock);
 }
 
 uint32_t gm_heap_realloc(uint32_t va, uint32_t n, int zero) {
