@@ -204,6 +204,9 @@ void d3dt_build_mips(uint32_t* chain, unsigned w, unsigned h, unsigned levels, i
 #define D3DT_MAX_BANDS 8u
 typedef void (*d3dt_rows_fn)(void* ctx, unsigned band, unsigned first, unsigned end);
 typedef void (*d3dt_split_fn)(unsigned rows, size_t texels_per_row, d3dt_rows_fn fn, void* ctx);
+/* Transparent (alpha 0) texels take the mean colour of the opaque texels around them, wrapping at the edges when wrap is
+ * set; a texel with none keeps its colour. Alpha and opaque texels never change. stride is in texels. */
+void d3dt_fill_transparent(uint32_t* texels, unsigned stride, unsigned w, unsigned h, int wrap, d3dt_split_fn split);
 /* The same texels as d3dt_build_mips; NULL split runs every level here. */
 void d3dt_build_mips_split(uint32_t* chain, unsigned w, unsigned h, unsigned levels, int alpha_kind, d3dt_split_fn split);
 /* The rows of a box as the game holds them, with what else decides the uploaded texels (palette, colour key). */

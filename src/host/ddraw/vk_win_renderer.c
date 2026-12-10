@@ -798,6 +798,8 @@ static int upload_surface_pixels(dd_surface_t* s, int fmt, const jpt_render_rect
         d3dt_build_mips(rows, s->width, s->height, e->levels, d3dt_alpha_kind(rows, texels));
         fm_time(FM_T_TEX_MIPS, (double)(jpt_rq_now_ns() - mark) / 1e6);
         fm_time(FM_T_TEX_PREP_GUEST, (double)(jpt_rq_now_ns() - start) / 1e6);
+    } else if (desc.has_alpha || desc.has_colorkey) {
+        d3dt_fill_transparent(rows + (size_t)y0 * s->width + x0, s->width, w, h, 0, NULL);
     }
     return send_texture(e, &desc, rows, rect) != 0;
 }

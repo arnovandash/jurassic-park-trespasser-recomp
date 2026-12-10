@@ -2839,6 +2839,8 @@ static d3dr_texture_t* texture_for(dd_surface_t* s) {
     } else if ((rows = upload_rows((size_t)(box.right - box.left) * (box.bottom - box.top))) != NULL) {
         int64_t converted;
         convert_rows(s, format, palette, &box, rows);
+        if (d3dt_format_has_alpha(format) || s->has_src_key)
+            d3dt_fill_transparent(rows, box.right - box.left, box.right - box.left, box.bottom - box.top, 0, NULL);
         if (d3dt_format_has_alpha(format) && ao_texels_graded(rows, (size_t)(box.right - box.left) * (box.bottom - box.top))) t->alpha_kind = D3DT_ALPHA_BLENDED;
         converted = ticks();
         R.upload_convert_ms += ticks_ms(upload_start, converted);

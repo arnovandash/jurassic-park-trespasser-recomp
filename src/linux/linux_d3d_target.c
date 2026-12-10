@@ -1135,6 +1135,8 @@ static int upload(const lx_gpu_ops_t* gpu, texture_t* e, const lx_surface_view_t
         d3dt_build_mips_split(rows, v->width, v->height, e->levels, d3dt_alpha_kind(rows, texels), rw_split_rows);
         fm_time(FM_T_TEX_MIPS, (double)(jpt_rq_now_ns() - mark) / 1e6);
         fm_time(FM_T_TEX_PREP_GUEST, (double)(jpt_rq_now_ns() - start) / 1e6);
+    } else if (desc.has_alpha || desc.has_colorkey) {
+        d3dt_fill_transparent(rows + (size_t)y0 * v->width + x0, v->width, w, h, 0, rw_split_rows);
     }
     return send(gpu, e, &desc, rows, rect);
 }

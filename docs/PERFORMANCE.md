@@ -1041,6 +1041,12 @@ uploads instead of 3051 and 1.9.
   count. Which counts become opaque depends only on the histogram, and at most one count is cut by the dither ranks, so the
   same texels now come from one pass (two with a cut). `d3dt_mip_downsample_reference` keeps the old pass, and
   `texture_simd_tests` compares both on 6000 random levels and the edge patterns: identical.
+- **Key-colour fringe.** Texels keyed out of foliage keep their colour (blue in the Industrial Jungle's palettes, the render
+  cache's cyan background `0x2210` in impostors), and filtering showed it along leaf edges. `d3dt_fill_transparent` gives each
+  alpha-0 texel the mean of the opaque texels around it, on every level of a binary-alpha chain and on the rows of a
+  single-level or dynamic upload (all three renderers); alpha and opaque texels never change. A 256x256 colour-keyed chain
+  costs about 0.1 ms more on one thread. `texture_simd_tests` measures it on the Industrial Jungle's 945 keyed textures when
+  `JPT_FRINGE_TEXTURES` names a dump of them.
 - **Log line.** `[perf] resources per frame` adds how many textures a frame prepared in row bands.
 - **DrawPrimitive, measured.** `linux_d3d_tests` times the device method with a recording renderer: 113-115 ns per call,
   40-46 ns of it the method call. `d3d11_seam_tests` times the Direct3D 11 side of a textured four-vertex fan on WARP:

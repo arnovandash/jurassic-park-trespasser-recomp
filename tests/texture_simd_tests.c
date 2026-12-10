@@ -1,5 +1,6 @@
 /* The vectorised mip downsample against the per-texel reference, byte for byte, for every alpha kind. Headless. */
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <time.h>
 
@@ -119,6 +120,175 @@ static void test_split_mips(void) {
           rw_split_bands(2, 100000, 3) == 2 && rw_split_bands(4096, 1024, 0) == 1);
 }
 
+typedef struct {
+    unsigned long visible, contaminated;
+} fringe_t;
+
+static unsigned channel_of(uint32_t t, unsigned shift) { return (t >> shift) & 0xFFu; }
+
+/* Bilinear samples of one level, tiled, at the texel centres and the quarter points between them, as the GPU filters without
+ * premultiplying. A sample that passes the 0.5 alpha test is contaminated when a channel leaves the range of the opaque
+ * texels around it, which is where a key colour shows. */
+static void measure_level(const uint32_t* t, unsigned w, unsigned h, fringe_t* out) {
+    static const unsigned frac[5][2] = { { 1, 1 }, { 3, 1 }, { 1, 3 }, { 3, 3 }, { 2, 2 } };
+    for (unsigned y = 0; y < h; y++)
+        for (unsigned x = 0; x < w; x++) {
+            const unsigned x1 = (x + 1) % w, y1 = (y + 1) % h;
+            unsigned lo[3] = { 255, 255, 255 }, hi[3] = { 0, 0, 0 }, any = 0;
+            for (unsigned dv = 0; dv < 4; dv++)
+                for (unsigned du = 0; du < 4; du++) {
+                    const uint32_t texel = t[(size_t)((y + h + dv - 1) % h) * w + (x + w + du - 1) % w];
+                    if (texel >> 24 != 0xFFu) continue;
+                    any = 1;
+                    for (unsigned c = 0; c < 3; c++) {
+                        const unsigned value = channel_of(texel, c * 8);
+                        if (value < lo[c]) lo[c] = value;
+                        if (value > hi[c]) hi[c] = value;
+                    }
+                }
+            for (unsigned k = 0; k < 5; k++) {
+                const unsigned fx = frac[k][0], fy = frac[k][1];
+                const unsigned weight[4] = { (4 - fx) * (4 - fy), fx * (4 - fy), (4 - fx) * fy, fx * fy };
+                const uint32_t texel[4] = { t[(size_t)y * w + x], t[(size_t)y * w + x1], t[(size_t)y1 * w + x], t[(size_t)y1 * w + x1] };
+                unsigned alpha = 0, bad = 0;
+                for (unsigned i = 0; i < 4; i++) alpha += weight[i] * (texel[i] >> 24);
+                if (alpha < 2040u || !any) continue;
+                for (unsigned c = 0; c < 3; c++) {
+                    unsigned sum = 8;
+                    for (unsigned i = 0; i < 4; i++) sum += weight[i] * channel_of(texel[i], c * 8);
+                    sum /= 16;
+                    bad |= sum + 2 < lo[c] || sum > hi[c] + 2;
+                }
+                out->visible++;
+                out->contaminated += bad;
+            }
+        }
+}
+
+static fringe_t measure_chain(const uint32_t* chain, unsigned w, unsigned h, unsigned levels) {
+    fringe_t f = { 0, 0 };
+    for (unsigned i = 0; i < levels; i++) {
+        unsigned lw, lh;
+        d3dt_mip_size(w, h, i, &lw, &lh);
+        measure_level(chain, lw, lh, &f);
+        chain += (size_t)lw * lh;
+    }
+    return f;
+}
+
+/* A 64x64 leaf cluster in the colours of the Industrial Jungle's foliage (palette 2: leaf 617D18, shade 3B5A10), the rest
+ * transparent with the colour that key texels hold. */
+static void leaf_texture(uint32_t* t, uint32_t key) {
+    for (int y = 0; y < 64; y++)
+        for (int x = 0; x < 64; x++) {
+            const int a = (x - 22) * (x - 22) + (y - 30) * (y - 30), b = (x - 44) * (x - 44) + (y - 40) * (y - 40);
+            const int stem = x > 30 && x < 34 && y > 40;
+            t[y * 64 + x] = a < 150 || b < 90 || stem ? 0xFF000000u | ((x + y) & 4 ? 0x617D18u : 0x3B5A10u) : key & 0xFFFFFFu;
+        }
+}
+
+static uint32_t g_leaf[64 * 64 * 4 / 3 + 64];
+
+static void test_key_fringe(void) {
+    static const uint32_t keys[] = { 0x0000FFu, 0x428484u, 0x000000u };
+    for (unsigned k = 0; k < 3; k++) {
+        const unsigned levels = d3dt_mip_count(64, 64);
+        fringe_t f;
+        leaf_texture(g_leaf, keys[k]);
+        d3dt_build_mips(g_leaf, 64, 64, levels, D3DT_ALPHA_BINARY);
+        f = measure_chain(g_leaf, 64, 64, levels);
+        printf("texture_simd_tests: leaf cluster over key %06X: %lu visible samples, %lu contaminated\n", (unsigned)keys[k], f.visible, f.contaminated);
+        CHECK(f.visible > 1000 && f.contaminated == 0);
+    }
+}
+
+static uint32_t reference_fill(const uint32_t* t, unsigned stride, unsigned w, unsigned h, int wrap, unsigned x, unsigned y) {
+    unsigned sum[3] = { 0, 0, 0 }, n = 0;
+    for (int dy = -1; dy <= 1; dy++)
+        for (int dx = -1; dx <= 1; dx++) {
+            int u = (int)x + dx, v = (int)y + dy;
+            uint32_t texel;
+            if (wrap) u = (u + (int)w) % (int)w, v = (v + (int)h) % (int)h;
+            else if (u < 0 || v < 0 || u >= (int)w || v >= (int)h) continue;
+            texel = t[(size_t)v * stride + u];
+            if (texel >> 24 != 0xFFu) continue;
+            for (unsigned c = 0; c < 3; c++) sum[c] += channel_of(texel, c * 8);
+            n++;
+        }
+    if (!n) return t[(size_t)y * stride + x];
+    return (sum[2] + n / 2) / n << 16 | (sum[1] + n / 2) / n << 8 | (sum[0] + n / 2) / n;
+}
+
+/* Alpha and opaque texels never change; a transparent texel becomes the mean of the opaque ones around it, and only inside
+ * the box it is given. */
+static void test_fill_transparent(void) {
+    static uint32_t before[40 * 40], after[40 * 40];
+    unsigned bad = 0, changed = 0;
+    for (unsigned k = 0; k < 400; k++) {
+        const unsigned w = 1u + next_random() % 17u, h = 1u + next_random() % 17u, stride = 40, pad = next_random() % 4u;
+        const int wrap = (int)(k & 1u);
+        for (unsigned i = 0; i < 40 * 40; i++) {
+            const unsigned roll = next_random() % (3u + k % 5u);
+            before[i] = roll == 0 ? 0xFF000000u | (next_random() & 0xFFFFFFu) : (next_random() & 0xFFFFFFu);
+        }
+        memcpy(after, before, sizeof before);
+        g_reverse_bands = 1u + k % 5u;
+        d3dt_fill_transparent(after + (size_t)pad * stride + pad, stride, w, h, wrap, k % 3 == 2 ? reverse_split : NULL);
+        for (unsigned y = 0; y < 40; y++)
+            for (unsigned x = 0; x < 40; x++) {
+                const size_t i = (size_t)y * stride + x;
+                const int inside = x >= pad && x < pad + w && y >= pad && y < pad + h;
+                uint32_t want = before[i];
+                if (inside && before[i] >> 24 == 0) want = reference_fill(before + (size_t)pad * stride + pad, stride, w, h, wrap, x - pad, y - pad);
+                bad |= after[i] >> 24 != before[i] >> 24;
+                bad |= after[i] != want;
+                changed += after[i] != before[i];
+            }
+    }
+    CHECK(bad == 0);
+    CHECK(changed > 1000);
+}
+
+/* Colours that are legitimately blue stay: only what is transparent changes. */
+static void test_blue_material(void) {
+    static uint32_t t[16 * 16];
+    fringe_t f = { 0, 0 };
+    for (int y = 0; y < 16; y++)
+        for (int x = 0; x < 16; x++) t[y * 16 + x] = x > 3 && x < 12 && y > 3 && y < 12 ? 0xFF1030F0u : 0x00FF00FFu;
+    d3dt_fill_transparent(t, 16, 16, 16, 0, NULL);
+    CHECK(t[8 * 16 + 8] == 0xFF1030F0u && t[8 * 16 + 3] == 0x001030F0u && t[0] == 0x00FF00FFu && t[8 * 16 + 2] == 0x00FF00FFu);
+    measure_level(t, 16, 16, &f);
+    CHECK(f.visible > 0 && f.contaminated == 0);
+}
+
+/* The Industrial Jungle's own foliage, when JPT_FRINGE_TEXTURES names a dump of it: a count, then per texture its width,
+ * height and BGRA texels, key texels alpha 0 with their palette colour. */
+static void test_real_foliage(void) {
+    const char* path = getenv("JPT_FRINGE_TEXTURES");
+    FILE* f = path ? fopen(path, "rb") : NULL;
+    static uint32_t chain[256 * 256 * 4 / 3 + 64], input[256 * 256];
+    uint32_t count = 0, w, h;
+    unsigned long textures = 0, opaque_changed = 0;
+    fringe_t total = { 0, 0 };
+    if (!f) return;
+    if (fread(&count, 4, 1, f) != 1) count = 0;
+    while (count-- && fread(&w, 4, 1, f) == 1 && fread(&h, 4, 1, f) == 1 && w <= 256 && h <= 256 && fread(input, 4, (size_t)w * h, f) == (size_t)w * h) {
+        const unsigned levels = d3dt_mip_count(w, h);
+        fringe_t one;
+        memcpy(chain, input, (size_t)w * h * 4u);
+        d3dt_build_mips(chain, w, h, levels, d3dt_alpha_kind(chain, (size_t)w * h));
+        one = measure_chain(chain, w, h, levels);
+        total.visible += one.visible;
+        total.contaminated += one.contaminated;
+        for (size_t i = 0; i < (size_t)w * h; i++) opaque_changed += (input[i] >> 24) != (chain[i] >> 24) || (input[i] >> 24 == 0xFFu && input[i] != chain[i]);
+        textures++;
+    }
+    fclose(f);
+    printf("texture_simd_tests: %lu real foliage textures: %lu visible samples, %lu contaminated (%.4f%%), %lu level-0 texels with changed alpha or opaque colour\n",
+           textures, total.visible, total.contaminated, total.visible ? 100.0 * (double)total.contaminated / (double)total.visible : 0.0, opaque_changed);
+    CHECK(textures > 0 && total.contaminated == 0 && opaque_changed == 0);
+}
+
 static double now_us(void) {
     struct timespec ts;
     timespec_get(&ts, TIME_UTC);
@@ -162,6 +332,10 @@ int main(void) {
     test_mip_kinds();
     test_binary_edges();
     test_split_mips();
+    test_key_fringe();
+    test_fill_transparent();
+    test_blue_material();
+    test_real_foliage();
     if (rw_start(3)) {
         test_split_mips();
         for (int kind = D3DT_ALPHA_OPAQUE; kind <= D3DT_ALPHA_BINARY; kind++) {

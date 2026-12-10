@@ -1105,12 +1105,98 @@ static void mip_band(void* ctx, unsigned band, unsigned first, unsigned end) {
     mip_rows(j->src, j->w, j->h, j->alpha_kind, j->dst, 1, first, end, &j->tally[band < D3DT_MAX_BANDS ? band : 0]);
 }
 
+/* Filtering shows a transparent texel's colour along the edge of the opaque ones beside it, so the key colour, the render
+ * cache's background or black it holds would fringe alpha-tested foliage. Each takes the mean of the opaque texels in the
+ * 3x3 around it; alpha and opaque texels are untouched. Each lane of a packed sum holds at most 9 * 255, and the count at
+ * most 9, so lanes never carry into one another. */
+typedef struct {
+    uint32_t* texels;
+    unsigned stride, w, h;
+    int wrap;
+} fill_job_t;
+
+static __inline uint64_t fill_lanes(uint32_t t) {
+    return (t >> 24) == 0xFFu ? (uint64_t)((t >> 16) & 0xFFu) | (uint64_t)((t >> 8) & 0xFFu) << 16 | (uint64_t)(t & 0xFFu) << 32 | 1ull << 48 : 0;
+}
+
+/* The sums of three horizontally adjacent texels of row y, which outside the texture is empty or wraps. */
+static void fill_row_sums(const fill_job_t* j, int y, uint64_t* sums) {
+    const uint32_t* row;
+    uint64_t before, here, after;
+    if (y < 0 || y >= (int)j->h) {
+        if (!j->wrap) {
+            memset(sums, 0, (size_t)j->w * sizeof *sums);
+            return;
+        }
+        y = (int)(((unsigned)(y + (int)j->h)) % j->h);
+    }
+    row = j->texels + (size_t)y * j->stride;
+    before = j->wrap ? fill_lanes(row[j->w - 1]) : 0;
+    here = fill_lanes(row[0]);
+    for (unsigned x = 0; x < j->w; x++) {
+        after = x + 1 < j->w ? fill_lanes(row[x + 1]) : j->wrap ? fill_lanes(row[0]) : 0;
+        sums[x] = before + here + after;
+        before = here;
+        here = after;
+    }
+}
+
+static void fill_rows(void* ctx, unsigned band, unsigned first, unsigned end) {
+    static const uint32_t reciprocal[10] = { 0, 1u << 24, 8388608u, 5592406u, 4194304u, 3355444u, 2796203u, 2396746u, 2097152u, 1864136u };
+    const fill_job_t* j = (const fill_job_t*)ctx;
+    uint64_t* rows = (uint64_t*)malloc((size_t)j->w * 3u * sizeof *rows);
+    uint64_t *above, *here, *below;
+    (void)band;
+    if (!rows) return;
+    above = rows;
+    here = rows + j->w;
+    below = rows + (size_t)j->w * 2u;
+    fill_row_sums(j, (int)first - 1, above);
+    fill_row_sums(j, (int)first, here);
+    for (unsigned y = first; y < end; y++) {
+        uint32_t* row = j->texels + (size_t)y * j->stride;
+        uint64_t* next;
+        fill_row_sums(j, (int)y + 1, below);
+        for (unsigned x = 0; x < j->w; x++) {
+            uint64_t sum;
+            uint32_t n, half, m;
+            if (row[x] >> 24) continue;
+            sum = above[x] + here[x] + below[x];
+            n = (uint32_t)(sum >> 48);
+            if (!n) continue;
+            half = n / 2u;
+            m = reciprocal[n];
+            row[x] = argb(0, (uint32_t)(((uint64_t)((sum & 0xFFFFu) + half) * m) >> 24),
+                          (uint32_t)(((uint64_t)(((sum >> 16) & 0xFFFFu) + half) * m) >> 24),
+                          (uint32_t)(((uint64_t)(((sum >> 32) & 0xFFFFu) + half) * m) >> 24));
+        }
+        next = above;
+        above = here;
+        here = below;
+        below = next;
+    }
+    free(rows);
+}
+
+void d3dt_fill_transparent(uint32_t* texels, unsigned stride, unsigned w, unsigned h, int wrap, d3dt_split_fn split) {
+    fill_job_t j;
+    j.texels = texels;
+    j.stride = stride;
+    j.w = w;
+    j.h = h;
+    j.wrap = wrap;
+    if (!w || !h) return;
+    if (split) split(h, w, fill_rows, &j);
+    else fill_rows(&j, 0, 0, h);
+}
+
 /* Each level's rows may run on several threads; a level starts once the one above it is complete. The binary alpha
  * coverage pass needs the whole level's tally, so it runs after the bands, summed in band order. */
 void d3dt_build_mips_split(uint32_t* chain, unsigned w, unsigned h, unsigned levels, int alpha_kind, d3dt_split_fn split) {
     uint32_t* level = chain;
     mip_level_job_t j;
     mip_reciprocals();
+    if (alpha_kind == D3DT_ALPHA_BINARY) d3dt_fill_transparent(chain, w, w, h, 1, split);
     for (unsigned i = 1; i < levels; i++) {
         unsigned lw, lh, rows;
         d3dt_mip_size(w, h, i - 1, &lw, &lh);
@@ -1128,6 +1214,10 @@ void d3dt_build_mips_split(uint32_t* chain, unsigned w, unsigned h, unsigned lev
             j.tally[0].covered += j.tally[b].covered;
         }
         mip_finish(j.dst, lw, lh, alpha_kind, &j.tally[0], 1);
+        if (alpha_kind == D3DT_ALPHA_BINARY) {
+            const unsigned dw = lw > 1 ? lw / 2 : 1;
+            d3dt_fill_transparent(j.dst, dw, dw, rows, 1, split);
+        }
         level = j.dst;
     }
 }
