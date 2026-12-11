@@ -174,14 +174,14 @@ static void test_input(void) {
     send_event(LX_EV_MOUSE_MOVE, 320, 240, 0, 0);
     CHECK(U32(PeekMessageA, 5, msg, 0u, 0u, 0u, 1u) == 1 && rd(msg + 4) == WM_MOUSEMOVE && rd(msg + 12) == ((240u << 16) | 320u),
           "mouse motion is delivered in the guest's client coordinates (lParam 0x%08X)", rd(msg + 12));
-    send_event(LX_EV_MOUSE_BUTTON, 0, 0, 1, 1);
+    send_event(LX_EV_MOUSE_BUTTON, 320, 240, 1, 1);
     CHECK(U32(PeekMessageA, 5, msg, 0u, 0u, 0u, 1u) == 1 && rd(msg + 4) == WM_LBUTTONDOWN && (rd(msg + 8) & 1) == 1, "left button down with MK_LBUTTON");
-    send_event(LX_EV_MOUSE_BUTTON, 0, 0, 1, 0);
+    send_event(LX_EV_MOUSE_BUTTON, 320, 240, 1, 0);
     CHECK(U32(PeekMessageA, 5, msg, 0u, 0u, 0u, 1u) == 1 && rd(msg + 4) == WM_LBUTTONUP, "left button up");
     jpt_sleep_ms(600);
-    send_event(LX_EV_MOUSE_BUTTON, 0, 0, 1, 1);
-    send_event(LX_EV_MOUSE_BUTTON, 0, 0, 1, 0);
-    send_event(LX_EV_MOUSE_BUTTON, 0, 0, 1, 1);
+    send_event(LX_EV_MOUSE_BUTTON, 320, 240, 1, 1);
+    send_event(LX_EV_MOUSE_BUTTON, 320, 240, 1, 0);
+    send_event(LX_EV_MOUSE_BUTTON, 320, 240, 1, 1);
     U32(PeekMessageA, 5, msg, 0u, 0u, 0u, 1u);
     U32(PeekMessageA, 5, msg, 0u, 0u, 0u, 1u);
     CHECK(U32(PeekMessageA, 5, msg, 0u, 0u, 0u, 1u) == 1 && rd(msg + 4) == WM_LBUTTONDBLCLK, "a second click of a CS_DBLCLKS class is WM_LBUTTONDBLCLK");

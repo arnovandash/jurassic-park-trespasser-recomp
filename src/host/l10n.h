@@ -29,6 +29,8 @@ void l10n_install(void);
 const char* l10n_label(const char* english);
 /* A translated copy of a menu DDF the game opens, in the cache folder: 1 with its path in out. */
 int l10n_menu_file(const char* path, char* out, size_t cap);
+/* A package's DDF for the guest's menu lookup, including the copy it first asks for beside its saves. */
+int l10n_package_menu_file(const char* path, char* out, size_t cap);
 #ifndef JPT_NATIVE32
 /* LoadStringA's answer when the language has the string: its length, or -1 to leave the game's own. */
 int l10n_load_string(unsigned id, char* buffer, int cap);

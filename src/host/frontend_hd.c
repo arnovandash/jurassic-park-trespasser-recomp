@@ -344,11 +344,12 @@ static const title_label_t k_titles[] = {
     { FE_WND_AUDIO, { TITLE_SOUND_ZONE }, { TITLE_SOUND_ROOM }, "Title::SOUND" },
 };
 
-/* The language's labels belong to the game's own pictures: a mod's menu is shown as its author drew it. */
 static int own_menu(uint8_t kind) {
     static const char* const k_ddf[] = { NULL, "mainscreen.ddf", "options.ddf", "ingameopt.ddf", "audio.ddf", "controls.ddf",
                                          "loadgame.ddf", "savegame.ddf", "quit.ddf", NULL, "directload.ddf" };
     if (kind == FE_WND_MESSAGE) return jpt_custom_level_menu_replaced("okdlg.ddf") || jpt_custom_level_menu_replaced("yesno.ddf");
+    if (kind == FE_WND_OPTIONS && jpt_custom_level_menu_replaced("options2.ddf")) return 1;
+    if (kind == FE_WND_QUIT && jpt_custom_level_ending_active()) return 1;
     return kind < sizeof k_ddf / sizeof k_ddf[0] && k_ddf[kind] && jpt_custom_level_menu_replaced(k_ddf[kind]);
 }
 
@@ -436,7 +437,7 @@ static void log_label(const char* key, const label_entry_t* e) {
 static void relabel_button(reader_t* r, uint32_t c, fe_widget_t* w, uint32_t slot) {
     const uint16_t *normal, *hover, *own;
     int nw, nh, np, hw, hh, hp, ow, oh, op;
-    const char* key = own_menu(r->wc->kind) ? NULL : button_label(r->wc->kind, w->id, w->image_w, w->image_h);
+    const char* key = button_label(r->wc->kind, w->id, w->image_w, w->image_h);
     const jpt_game_version_t* version = jpt_active_profile();
     const char* text = fe_button_text(l10n_release_language(), key && jpt_tr_has(key) ? jpt_tr_cp(key) : NULL,
                                       fe_release_label_fix(version ? version->id : NULL, r->wc->kind, w->id));
@@ -480,7 +481,7 @@ static void relabel_static(reader_t* r, fe_widget_t* w) {
     for (size_t i = 0; i < sizeof k_titles / sizeof k_titles[0]; i++) {
         const title_label_t* t = &k_titles[i];
         if (t->window != r->wc->kind || w->image_w != TITLE_PICTURE_W || w->image_h != TITLE_PICTURE_H ||
-            l10n_release_language() || !jpt_tr_has(t->key) || own_menu(r->wc->kind))
+            l10n_release_language() || !jpt_tr_has(t->key))
             continue;
         e = label_entry(w->image, w->image_hash);
         if (!e->plaque.clean && !e->failed) {
@@ -984,7 +985,7 @@ static int read_window(reader_t* r, uint32_t window, int top) {
         r->s->backdrop = bits;
         r->s->backdrop_pitch = pitch;
         r->s->backdrop_hash = fe_hash_pixels(bits, bw, bh, pitch, 7);
-        if (!own_menu(FE_WND_MAIN)) relabel_backdrop(r->s);
+        relabel_backdrop(r->s);
     }
     if (top && r->wc->kind != FE_WND_GAME) {
         if (!read_controls(window, controls, &count)) return 0;
@@ -1079,6 +1080,10 @@ int frontend_hd_read_scene_for(fe_scene_t* s, int screen_w, int screen_h, int la
         r.wc = window_class(peek32(stack[i]));
         if (!r.wc) {
             refuse(guest_ui_class_name(peek32(stack[i])));
+            return 0;
+        }
+        if (own_menu(r.wc->kind)) {
+            refuse("the package supplies this menu");
             return 0;
         }
         if (r.wc->kind == FE_WND_GAME && i + 1 == depth) {

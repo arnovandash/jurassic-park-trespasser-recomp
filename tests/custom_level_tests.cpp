@@ -3,6 +3,7 @@
 //   custom_level_tests                        the synthetic checks
 //   custom_level_tests --packages DIR         imports every archive and folder of DIR into a scratch folder and reports it
 #include <algorithm>
+#include <chrono>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -10,6 +11,7 @@
 #include <fstream>
 #include <functional>
 #include <iterator>
+#include <stdexcept>
 #include <string>
 #include <tuple>
 #include <utility>
@@ -433,20 +435,27 @@ std::string SevenZip(const Files& files, uint32_t attributes = 0) {
 
 static const fs::path& Scratch() {
     static const fs::path root = [] {
-        const fs::path base = fs::temp_directory_path() / "jpt_custom_level_tests";
-        std::error_code ec;
-        fs::remove_all(base, ec);
-        fs::create_directories(base);
+        const auto serial = std::chrono::steady_clock::now().time_since_epoch().count();
+        const fs::path base = fs::canonical(fs::temp_directory_path()) / ("jpt_custom_level_tests-" + std::to_string(serial));
+        if (!fs::create_directory(base)) throw std::runtime_error("cannot create an isolated custom level test directory");
         return fs::canonical(base);
     }();
     return root;
 }
 
+static bool RemoveOwned(const fs::path& path, const fs::path& parent) {
+    std::error_code ec;
+    if (!fs::exists(path, ec)) return !ec;
+    const fs::path resolved = fs::canonical(path, ec);
+    if (ec || resolved != path || resolved.parent_path() != parent) return false;
+    fs::remove_all(resolved, ec);
+    return !ec;
+}
+
 static fs::path Fresh(const char* name) {
     const fs::path dir = Scratch() / name;
-    std::error_code ec;
-    fs::remove_all(dir, ec);
-    fs::create_directories(dir);
+    if (dir.parent_path() != Scratch() || !RemoveOwned(dir, Scratch()) || !fs::create_directory(dir))
+        throw std::runtime_error("cannot prepare the custom level test directory");
     return dir;
 }
 
@@ -1010,6 +1019,46 @@ static void TestGuestPaths() {
     jpt_custom_level_deactivate();
 }
 
+static std::string PreparedLoader(const char* host, int expected) {
+    uint8_t* bytes = nullptr;
+    size_t size = 0;
+    CHECK(jpt_custom_level_prepare_loader(host, &bytes, &size) == expected);
+    const std::string result = bytes ? std::string(reinterpret_cast<const char*>(bytes), size) : std::string();
+    std::free(bytes);
+    return result;
+}
+
+static void TestLoaderDdf() {
+    const fs::path user = Fresh("loader-ddf");
+    const fs::path package = CustomLevelsDir(user) / "Mission";
+    const fs::path loader = package / "Data/Menu/Loader.DDF";
+    const std::string layout = "BACKGROUND 0 0 320 200 \"\"\n"
+                               "  uictrl \"PrOgReSs\"\n 1 0 100 3 4 29 12\n0 0 99 0 1 0 255 0\n"
+                               "; UICTRL \"progress\" 1 0 101 0 0 0 0";
+    WriteTree(package, {{"Data/Mission.scn", "scene"}, {"Data/Menu/Loader.DDF", layout},
+                        {"Data/Menu/LI_OTHER_0.TGA", "package loading art"}, {"Data/Menu/Mouse.BMP", "package cursor"},
+                        {JPT_CUSTOM_LEVEL_RUNTIME_MAP, "trespasser-runtime 1\n"
+                                                     "file data/menu/loader.ddf|Data/Menu/Loader.DDF\n"
+                                                     "file data/menu/mouse.bmp|Data/Menu/Mouse.BMP\n"}});
+    CHECK(!jpt_custom_level_menu_replaced("loader.ddf"));
+    CHECK(Activate(user, "Mission", "Data/Mission.scn"));
+    CHECK(jpt_custom_level_menu_replaced("loader.ddf") && Found("MeNu\\LI_OTHER_0.TgA") == "package loading art");
+    char host[1024];
+    CHECK(jpt_custom_level_find_in_game("MENU\\Mouse.bmp", host, sizeof host) && Read(host) == "package cursor");
+    if (jpt_custom_level_find("MeNu\\lOaDeR.DdF", host, sizeof host)) {
+        const std::string fixed = PreparedLoader(host, 1);
+        CHECK(fixed.rfind("UICTRL \"progress\" 1 0 101 0 0 0 0\r\n", 0) == 0 && fixed.ends_with(layout));
+        CHECK(fixed.find("1 0 100 0 0 0 0") == std::string::npos && Read(loader) == layout);
+        WriteTree(package, {{"Data/Menu/Loader.DDF", fixed}});
+        CHECK(PreparedLoader(host, 0).empty());
+        WriteTree(package, {{"Data/Menu/Loader.DDF", "BACKGROUND 0 0 320 200 \"\"\nUICTRL \"static\" 1 1 101 0 0 1 1\n"}});
+        const std::string both = PreparedLoader(host, 1);
+        CHECK(both.find("1 0 100 0 0 0 0") != std::string::npos && both.find("1 0 101 0 0 0 0") < both.find("\"static\""));
+    } else CHECK(false);
+    jpt_custom_level_deactivate();
+    CHECK(Found("menu/loader.ddf") == "-" && Found("menu/li_other_0.tga") == "-");
+}
+
 static void TestSzdd() {
     const uint8_t packed[] = {'S', 'Z', 'D', 'D', 0x88, 0xF0, 0x27, 0x33, 'A', 0, 7, 0, 0, 0, 0x07, 'a', 'b', 'c', 0xF0, 0xF1};
     size_t size = 0;
@@ -1101,13 +1150,38 @@ static int ReportPackages(const fs::path& dir) {
         jpt_custom_level_deactivate();
         std::printf("  removed %d %s\n", DeleteLevelPackage(user, package.id, error), error.c_str());
     }
-    std::error_code ec;
-    fs::remove_all(Scratch(), ec);
-    return 0;
+    return RemoveOwned(Scratch(), fs::canonical(fs::temp_directory_path())) ? 0 : 1;
+}
+
+static void TestSevernaya(const fs::path& source) {
+    const fs::path user = Fresh("severnaya");
+    const auto imported = ImportLevelFolder(source, user, {});
+    CHECK(imported.ok() && Activate(user, imported.package.c_str(), "data/Severnaya.scn"));
+    CHECK(std::string(jpt_custom_level_compat_name()) == "ready");
+    char host[1024];
+    for (const char* path : {"Severnaya.scn", "SEVERNAYA.GRF", "severnaya-130.pid", "Severnaya-130.SWP", "SEVERNAYA.WTD",
+                             "menu\\mainscreen.ddf", "menu/directload.ddf", "menu/li_other_0.tga"})
+        CHECK(jpt_custom_level_find(path, host, sizeof host) && fs::is_regular_file(host));
+    if (jpt_custom_level_find("MENU\\LOADER.DDF", host, sizeof host)) {
+        const std::string layout = Read(host);
+        const std::string fixed = PreparedLoader(host, 1);
+        CHECK(fixed.rfind("UICTRL \"progress\" 1 0 101 0 0 0 0", 0) == 0 && fixed.ends_with(layout));
+    } else CHECK(false);
+    jpt_custom_level_deactivate();
+}
+
+static int FinishTests() {
+    CHECK(RemoveOwned(Scratch(), fs::canonical(fs::temp_directory_path())));
+    std::printf("custom_level_tests: %d checks, %d failures\n", g_checks, g_failures);
+    return g_failures ? 1 : 0;
 }
 
 int main(int argc, char** argv) {
     if (argc == 3 && !std::strcmp(argv[1], "--packages")) return ReportPackages(argv[2]);
+    if (argc == 3 && !std::strcmp(argv[1], "--severnaya")) {
+        TestSevernaya(argv[2]);
+        return FinishTests();
+    }
     TestImportKinds();
     TestSafety();
     TestLimits();
@@ -1121,6 +1195,7 @@ int main(int argc, char** argv) {
     TestTranslations();
     TestOverlay();
     TestGuestPaths();
+    TestLoaderDdf();
     TestSzdd();
     RunAnalysisTests(Scratch(), g_checks, g_failures);
     RunLevelCheckTests(Scratch(), g_checks, g_failures);
@@ -1131,8 +1206,5 @@ int main(int argc, char** argv) {
 #ifdef _WIN32
     TestWindowsHost();
 #endif
-    std::error_code ec;
-    fs::remove_all(Scratch(), ec);
-    std::printf("custom_level_tests: %d checks, %d failures\n", g_checks, g_failures);
-    return g_failures ? 1 : 0;
+    return FinishTests();
 }

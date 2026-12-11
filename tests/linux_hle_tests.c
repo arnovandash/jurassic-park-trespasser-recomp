@@ -12,10 +12,13 @@
 #include "guest_memory.h"
 #include "guest_ptr.h"
 #include "guest_thunks.h"
+#include "jpt_custom_level.h"
 #include "jpt_fs.h"
+#include "jpt_l10n.h"
 #include "jpt_sync.h"
 #include "jpt_user_data.h"
 #include "jpt_vpath.h"
+#include "l10n.h"
 #include "linux_abi.h"
 #include "linux_hle.h"
 #include "linux_log.h"
@@ -77,6 +80,132 @@ static void make_file(const char* relative, const char* content) {
     if (f) {
         fputs(content, f);
         fclose(f);
+    }
+}
+
+enum { BMP_HEADER_BYTES = 54, BMP_FIXTURE_BYTES = BMP_HEADER_BYTES + 1024 + 16 };
+
+static void check_texture_file(const char* name, const uint8_t expected[4]) {
+    const uint32_t buffer = s_scratch + 0x1000, got = buffer + BMP_HEADER_BYTES;
+    const uint32_t file = K32(CreateFileA, 7, put_string(s_scratch, name), 0x80000000u, 1u, 0u, 3u, 0u, 0u);
+    const uint32_t error = file == UINT32_MAX ? K32(GetLastError, 0) : 0;
+    CHECK(file != UINT32_MAX, "%s opens as a bitmap (error %u)", name, error);
+    if (file == UINT32_MAX) return;
+    CHECK(K32(GetFileSize, 2, file, 0u) == BMP_FIXTURE_BYTES &&
+              K32(ReadFile, 5, file, buffer, (uint32_t)BMP_HEADER_BYTES, got, 0u) && *(uint32_t*)gm_ptr(got, 4) == BMP_HEADER_BYTES &&
+              jpt_custom_level_texture_ok(gm_ptr(buffer, BMP_HEADER_BYTES), BMP_HEADER_BYTES, BMP_FIXTURE_BYTES),
+          "%s has the expected size and a valid BMP header", name);
+    CHECK(K32(SetFilePointer, 4, file, (uint32_t)-4, 0u, 2u) == BMP_FIXTURE_BYTES - 4 &&
+              K32(ReadFile, 5, file, buffer, 4u, got, 0u) && *(uint32_t*)gm_ptr(got, 4) == 4u &&
+              !memcmp(gm_ptr(buffer, 4), expected, 4), "%s returns the expected binary pixels", name);
+    CHECK(K32(CloseHandle, 1, file) == 1, "%s closes normally", name);
+}
+
+static void make_texture_file(const char* relative, uint8_t pixel) {
+    char host[512];
+    size_t size = 0;
+    uint8_t* bitmap = jpt_custom_level_missing_texture(0, &size);
+    CHECK(bitmap && size == BMP_FIXTURE_BYTES, "a synthetic BMP is available for %s", relative);
+    if (bitmap && size == BMP_FIXTURE_BYTES) {
+        snprintf(host, sizeof host, "%s/%s", s_root, relative);
+        FILE* f = fopen(host, "wb");
+        memcpy(bitmap + size - 4, (const uint8_t[]){0x1A, '\r', '\n', pixel}, 4);
+        const int written = f && fwrite(bitmap, 1, size, f) == size;
+        const int closed = f && fclose(f) == 0;
+        CHECK(written && closed, "create the %s texture fixture", relative);
+    }
+    free(bitmap);
+}
+
+static void test_custom_texture_files(void) {
+    char host[512];
+    check_texture_file("Map\\shared.bmp", (const uint8_t[]){0x1A, '\r', '\n', 4});
+    check_texture_file("Map/stock.bmp", (const uint8_t[]){0x1A, '\r', '\n', 3});
+    CHECK(K32(CreateFileA, 7, put_string(s_scratch, "Map\\missing.bmp"), 0x80000000u, 1u, 0u, 3u, 0u, 0u) == UINT32_MAX,
+          "a missing full path lets the guest continue its texture search");
+    check_texture_file("missing.bmp", (const uint8_t[]){1, 1, 1, 1});
+    snprintf(host, sizeof host, "%s/missing.bmp", s_root);
+    CHECK(!jpt_fs_exists(host), "the fallback creates no BMP in the game folder");
+}
+
+static void test_custom_menu_files(jpt_vpath_t* vp) {
+    static const char retail[] = "BACKGROUND 0 0 320 200 \"\"\n\"World Initialization\" ; Initial Text\n";
+    static const char loader[] = "BACKGROUND 0 0 320 200 \"\"\n"
+                                 "UICTRL \"progress\" 1 0 100 10 10 80 12\n0 0 99 0 1 0 255 0\n";
+    static const char prefix[] = "UICTRL \"progress\" 1 0 101 0 0 0 0";
+    static const char* const dirs[] = {"custom_levels", "custom_levels/Mission", "custom_levels/Mission/data",
+                                      "custom_levels/Mission/data/Menu", "custom_levels/Mission/data/Map", "Map"};
+    static const char* const files[] = {"Data/Menu/loader.ddf", "custom_levels/Mission/data/Mission.scn",
+                                       "custom_levels/Mission/runtime.map", "custom_levels/Mission/data/Menu/Loader.DDF",
+                                       "Map/shared.bmp", "Map/stock.bmp", "custom_levels/Mission/data/Map/shared.bmp"};
+    char host[512], translated[512] = {0}, error[256];
+    jpt_custom_level_request_t request = {0};
+    for (size_t i = 0; i < sizeof dirs / sizeof dirs[0]; i++) {
+        snprintf(host, sizeof host, "%s/%s", s_root, dirs[i]);
+        CHECK(jpt_fs_mkdir(host), "the menu fixture directory is created");
+    }
+    make_file(files[0], retail);
+    make_file(files[1], "scene");
+    make_file(files[2], "trespasser-runtime 1\nscene data/Mission.scn\nfile data/menu/loader.ddf|data/Menu/Loader.DDF\n"
+                        "file data/map/shared.bmp|data/Map/shared.bmp\n");
+    make_file(files[3], loader);
+    make_texture_file(files[4], 2);
+    make_texture_file(files[5], 3);
+    make_texture_file(files[6], 4);
+    jpt_vpath_invalidate(vp, s_root);
+    snprintf(request.package, sizeof request.package, "Mission");
+    snprintf(request.scene, sizeof request.scene, "data/Mission.scn");
+    const int previous_codepage = jpt_l10n_display_codepage();
+    l10n_init(s_root, "C:", s_root, "fr", jpt_game_version_by_id("en-116"));
+    l10n_set_user_folder("D:\\");
+    const char* const campaign = "C:\\data\\menu\\loader.ddf";
+    const int localized = l10n_menu_file(campaign, translated, sizeof translated);
+    CHECK(localized && jpt_fs_exists(translated), "an eligible retail DDF has a translated copy");
+    CHECK(jpt_custom_level_activate(s_root, &request, error, sizeof error), "a package with its own menu activates");
+    jpt_vpath_set_overlay(vp, 'C', "Data", jpt_custom_level_find);
+    jpt_vpath_set_drive_overlay(vp, jpt_custom_level_find_in_game, jpt_custom_level_find_relative);
+
+    const uint32_t buffer = s_scratch + 0x1000, got = buffer + 512;
+    const char* const names[] = {campaign, "D:\\MeNu\\LOADER.DDF", "c:/DATA/MENU/loader.ddf", "d:/MeNu/LOADER.DDF"};
+    for (size_t i = 0; i < sizeof names / sizeof names[0]; i++) {
+        const uint32_t file = K32(CreateFileA, 7, put_string(s_scratch, names[i]), 0x80000000u, 1u, 0u, 3u, 0u, 0u);
+        CHECK(file != UINT32_MAX, "%s opens the package loader", names[i]);
+        if (file == UINT32_MAX) continue;
+        const uint32_t size = K32(GetFileSize, 2, file, 0u);
+        CHECK(size > sizeof loader && size < 512, "the open file contains the added progress control");
+        CHECK(K32(ReadFile, 5, file, buffer, (uint32_t)(sizeof prefix - 1), got, 0u) == 1 &&
+                  !memcmp(gm_ptr(buffer, sizeof prefix - 1), prefix, sizeof prefix - 1), "the loader can instantiate bar 101");
+        CHECK(K32(SetFilePointer, 4, file, (uint32_t)(1 - (int)sizeof loader), 0u, 2u) == size + 1 - sizeof loader &&
+                  K32(ReadFile, 5, file, buffer, (uint32_t)(sizeof loader - 1), got, 0u) == 1 &&
+                  !memcmp(gm_ptr(buffer, sizeof loader - 1), loader, sizeof loader - 1), "the mod's loader layout stays intact");
+        CHECK(K32(CloseHandle, 1, file) == 1, "the memory file closes normally");
+    }
+    test_custom_texture_files();
+    jpt_custom_level_deactivate();
+    jpt_vpath_set_overlay(vp, 'C', "Data", NULL);
+    jpt_vpath_set_drive_overlay(vp, NULL, NULL);
+    const uint32_t file = K32(CreateFileA, 7, put_string(s_scratch, campaign), 0x80000000u, 1u, 0u, 3u, 0u, 0u);
+    uint64_t translated_size = 0;
+    int64_t translated_mtime;
+    CHECK(file != UINT32_MAX && localized && jpt_fs_identity(translated, &translated_size, &translated_mtime) &&
+              K32(GetFileSize, 2, file, 0u) == translated_size, "the campaign still opens the translated copy");
+    if (file != UINT32_MAX) K32(CloseHandle, 1, file);
+    jpt_l10n_set_display_codepage(previous_codepage);
+    check_texture_file("Map\\shared.bmp", (const uint8_t[]){0x1A, '\r', '\n', 2});
+    CHECK(K32(CreateFileA, 7, put_string(s_scratch, "missing.bmp"), 0x80000000u, 1u, 0u, 3u, 0u, 0u) == UINT32_MAX,
+          "the campaign gets a normal file-not-found for the missing bitmap");
+    if (localized) jpt_fs_remove(translated);
+    snprintf(host, sizeof host, "%s/menu-text/fr", s_root);
+    jpt_fs_remove_dir(host);
+    snprintf(host, sizeof host, "%s/menu-text", s_root);
+    jpt_fs_remove_dir(host);
+    for (size_t i = 0; i < sizeof files / sizeof files[0]; i++) {
+        snprintf(host, sizeof host, "%s/%s", s_root, files[i]);
+        jpt_fs_remove(host);
+    }
+    for (size_t i = sizeof dirs / sizeof dirs[0]; i > 0; i--) {
+        snprintf(host, sizeof host, "%s/%s", s_root, dirs[i - 1]);
+        jpt_fs_remove_dir(host);
     }
 }
 
@@ -220,6 +349,7 @@ static void test_files(void) {
     CHECK(K32(DeleteFileA, 1, put_string(path, "SAVEGAME\\savegame.001")) == 1 && K32(GetFileAttributesA, 1, path) == 0xFFFFFFFFu, "DeleteFileA through a folded path");
     CHECK(K32(SetCurrentDirectoryA, 1, put_string(path, "DATA\\MENU")) == 1, "SetCurrentDirectoryA");
     CHECK(K32(GetFileAttributesA, 1, put_string(path, "TITLE.tga")) == 0x80, "relative names start at the new current folder");
+    CHECK(K32(SetCurrentDirectoryA, 1, put_string(path, "C:\\")) == 1, "restore the guest drive root after testing relative lookups");
 }
 
 /* A disk transfer of 1 KB or more lets the other guest threads run (the 11 KB audio chunks included); a smaller one keeps the machine. */
@@ -427,10 +557,15 @@ static void test_media_check_and_spaces(void) {
           "GetFileAttributesA reports missing media file without faking success");
 
     lx_log_quiet(1);
-    lx_log_open(base, log_path);
+    CHECK(lx_log_open(base, log_path), "the guest diagnostic log opens");
+    const int native_codepage = lx_text_codepage();
     lx_text_set_codepage(1251);
     K32(OutputDebugStringA, 1, put_string(path, "\xCE\xF8\xE8\xE1\xEA\xE0"));
-    lx_text_set_codepage(1252);
+    const int display_codepage = jpt_l10n_display_codepage();
+    jpt_l10n_set_display_codepage(1252);
+    K32(OutputDebugStringA, 1, put_string(path, "caf\xE9"));
+    jpt_l10n_set_display_codepage(display_codepage);
+    lx_text_set_codepage(native_codepage);
     lx_log_close();
     lx_log_quiet(0);
 
@@ -443,6 +578,7 @@ static void test_media_check_and_spaces(void) {
     }
     CHECK(strstr(buf, "\xD0\x9E\xD1\x88\xD0\xB8\xD0\xB1\xD0\xBA\xD0\xB0") != NULL,
           "OutputDebugStringA converts CP1251 guest text to UTF-8 in the Linux log");
+    CHECK(strstr(buf, "caf\xC3\xA9") != NULL, "OutputDebugStringA uses the active CP1252 localization over the native guest codepage");
 
     hle_shutdown();
     jpt_vpath_free(vp);
@@ -491,6 +627,7 @@ int main(void) {
     test_memory();
     test_large_file_io_releases_the_machine();
     test_files();
+    test_custom_menu_files(vp);
     test_modules_and_missing();
     test_crt_scan();
     test_crt_ftol();

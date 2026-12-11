@@ -9,6 +9,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <unistd.h>
 
 #include "active_profile.h"
 #include "ddraw/target_sync.h"
@@ -19,7 +20,9 @@
 #include "guest_abi.h"
 #include "guest_memory.h"
 #include "guest_ptr.h"
+#include "jpt_custom_level.h"
 #include "jpt_display.h"
+#include "jpt_fs.h"
 #include "jpt_game_version.h"
 #include "jpt_l10n.h"
 #include "linux_text.h"
@@ -247,6 +250,59 @@ static void test_scene_reading(void) {
     }
     free(s);
     reset_game();
+}
+
+static void test_package_menu(void) {
+    static const char* const folders[] = {"", "/custom_levels", "/custom_levels/Mission", "/custom_levels/Mission/menu"};
+    static const struct { const char* path; const char* data; } files[] = {
+        {"/custom_levels/Mission/Mission.scn", "synthetic scene"},
+        {"/custom_levels/Mission/menu/mainscreen.ddf", "BACKGROUND 0 0 640 480 \"\"\n"},
+        {"/custom_levels/Mission/runtime.map", "trespasser-runtime 1\nfile menu/mainscreen.ddf|menu/mainscreen.ddf\n"},
+    };
+    const char* tmp = getenv("TMPDIR");
+    char root[JPT_PATH_MAX], path[JPT_PATH_MAX], error[256];
+    jpt_custom_level_request_t request = {0};
+    if (!tmp || !*tmp) tmp = getenv("TEMP");
+#ifndef _WIN32
+    if (!tmp || !*tmp) tmp = "/tmp";
+#endif
+    const int len = tmp && *tmp ? snprintf(root, sizeof root, "%s/jpt-frontend-%d", tmp, (int)getpid()) : -1;
+    CHECK(len > 0 && len < (int)sizeof root - 64 && !jpt_fs_exists(root), "the frontend fixture has a fresh temporary root");
+    if (len <= 0 || len >= (int)sizeof root - 64 || jpt_fs_exists(root)) return;
+    for (size_t i = 0; i < sizeof folders / sizeof folders[0]; i++) {
+        snprintf(path, sizeof path, "%s%s", root, folders[i]);
+        CHECK(jpt_fs_mkdir(path), "create a temporary package directory");
+    }
+    for (size_t i = 0; i < sizeof files / sizeof files[0]; i++) {
+        snprintf(path, sizeof path, "%s%s", root, files[i].path);
+        FILE* f = fopen(path, "wb");
+        CHECK(f != NULL, "open a temporary package file");
+        if (f) {
+            fputs(files[i].data, f);
+            fclose(f);
+        }
+    }
+    fe_scene_t* scene = calloc(1, sizeof *scene);
+    main_menu_stack();
+    snprintf(request.package, sizeof request.package, "Mission");
+    snprintf(request.scene, sizeof request.scene, "Mission.scn");
+    CHECK(jpt_custom_level_activate(root, &request, error, sizeof error), "activate the package supplying the main-menu DDF");
+    if (scene) {
+        CHECK(!frontend_hd_read_scene_for(scene, 640, 480, 1280, 960), "the HD renderer leaves the package's 640x480 menu to the guest");
+        CHECK(!frontend_hd_read_scene_for(scene, 512, 384, 1024, 768), "the same precedence applies to a 512x384 frame");
+    } else CHECK(0, "allocate the frontend scene");
+    jpt_custom_level_deactivate();
+    if (scene) CHECK(frontend_hd_read_scene_for(scene, 640, 480, 1280, 960), "the campaign main menu still uses the HD frontend");
+    free(scene);
+    reset_game();
+    for (size_t i = 0; i < sizeof files / sizeof files[0]; i++) {
+        snprintf(path, sizeof path, "%s%s", root, files[i].path);
+        jpt_fs_remove(path);
+    }
+    for (size_t i = sizeof folders / sizeof folders[0]; i > 0; i--) {
+        snprintf(path, sizeof path, "%s%s", root, folders[i - 1]);
+        jpt_fs_remove_dir(path);
+    }
 }
 
 static void test_painter(void) {
@@ -733,6 +789,7 @@ int main(void) {
         return 2;
     }
     test_scene_reading();
+    test_package_menu();
     test_painter();
     test_text();
     test_compose_geometry();

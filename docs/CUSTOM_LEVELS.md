@@ -404,7 +404,7 @@ cannot keep in a save (more than 16 characters, or other than letters, digits, `
 
 | Main menu | In a package's session |
 |---|---|
-| menu files | the package's `menu` folder answers the game's lookups for the whole session (`mainscreen.ddf`, its pictures, buttons and videos); a file it does not have is the game's own. The package's menu is shown as drawn: the port's translated labels are for the game's pictures only, and a menu the port's HD layer cannot read is shown as the game draws it |
+| menu files | the package's `menu` folder answers the game's lookups for the whole session (`mainscreen.ddf`, its pictures, buttons and videos). The game draws package DDFs using their own layout, labels and controls. The HD frontend and translated DDF labels apply to the original menus |
 | **New Game** | follows Trespasser CE, which reads `fm.ini` at that moment: `StartLevel` is the scene it loads, and `BE.SCN` when there is none, found through the package first, so a mission without a `StartLevel` starts the game's Beach unless it has a `be.scn` of its own; a `StartLevel` may also name a scene of the original game. A package without an `fm.ini` (a loose level or a `data` folder) starts the level chosen in the launcher. The game's own loading screen and level start are used. `menu/newgame` is played unless `NewGameMovie=0` is set in the `fm.ini` or **Skip Intro** is on; a package's own `menu/newgame.smk` replaces the game's. Only the game's New Game is redirected: Load, Restart Level, a level a trigger loads and Level Select are not. Returning to the main menu and choosing **New Game** again starts it again |
 | **Load** | lists and reads the package's saves only; the campaign's and those of other packages are never in the list |
 | Level Select (Ctrl+Shift+Q+W, or the package's own Level Select button) | the game's own Direct Load window. It lists every scene of the folders the game searches, as Trespasser CE does: the package's first, then the game's own that the package does not name, without repeats; a scene of another package is never listed. Scenes that the Content Author Requests exclude are not listed |
@@ -412,6 +412,10 @@ cannot keep in a save (more than 16 characters, or other than letters, digits, `
 
 Levels that are `LIMITED COMPATIBILITY` or `INVALID / UNSAFE` are admitted at every load as before ([Before Play](#before-play)), so New Game
 and Level Select cannot start what Play would not.
+
+A package's `loader.ddf` takes precedence over the campaign's translated copy and keeps its own loading layout. The port supplies
+any missing progress controls in memory so the engine can report progress while it loads the world and prepares the swap file.
+For its own scenes, a package can also supply the generic `li_other_0.tga` picture beside the scene under `menu/`.
 
 A package that names its `StartLevel` is one row, which starts it; its other scenes stay installed for the mission's own
 transitions. Any other package has a row for each playable level. `Installed levels (N)` counts the rows.

@@ -207,7 +207,8 @@ void shim_CreateFileA(void) {
     uint8_t* picture = NULL;
     size_t picture_size = 0;
     DWORD access = GUEST_ARG(1);
-    int from_level = path && GUEST_ARG(4) == OPEN_EXISTING && custom_level_file(path, level, sizeof level);
+    int from_level = path && GUEST_ARG(4) == OPEN_EXISTING &&
+                     (l10n_package_menu_file(path, level, sizeof level) || custom_level_file(path, level, sizeof level));
     uint8_t* set = path && GUEST_ARG(4) == OPEN_EXISTING && jpt_custom_level_active() ? jpt_level_world_take_set(path, &picture_size) : NULL;
     HANDLE h;
     if (set) {
@@ -223,10 +224,25 @@ void shim_CreateFileA(void) {
         return;
     }
     if (from_level) {
+        const int loader = jpt_custom_level_prepare_loader(level, &picture, &picture_size);
+        if (loader) {
+            if (loader > 0) {
+                h = stream_audio_open_memory(picture, picture_size);
+                if (h != INVALID_HANDLE_VALUE)
+                    host_log("custom-level", "menu\\loader.ddf: supplied the missing progress controls");
+            } else {
+                h = INVALID_HANDLE_VALUE;
+                SetLastError(ERROR_READ_FAULT);
+            }
+            report("CreateFileA", level, h != INVALID_HANDLE_VALUE, GetLastError());
+            g_eax = (uint32_t)(uintptr_t)h;
+            GUEST_RETURN_STDCALL(7);
+            return;
+        }
         path = level;
         access &= ~(DWORD)GENERIC_WRITE;
     }
-    if (path && GUEST_ARG(4) == OPEN_EXISTING && l10n_menu_file(path, translated, sizeof translated)) path = translated;
+    if (!from_level && path && GUEST_ARG(4) == OPEN_EXISTING && l10n_menu_file(path, translated, sizeof translated)) path = translated;
     if (path && GUEST_ARG(4) == OPEN_EXISTING) path = menu_audio_file(path, menu_audio, sizeof menu_audio);
     h = CreateFileA(path, access, GUEST_ARG(2) | (from_level ? FILE_SHARE_READ : 0), (LPSECURITY_ATTRIBUTES)GUEST_PTR(3),
                            GUEST_ARG(4), GUEST_ARG(5), (HANDLE)GUEST_PTR(6));

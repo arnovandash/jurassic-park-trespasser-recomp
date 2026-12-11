@@ -1,5 +1,6 @@
 #include "jpt_custom_level.h"
 
+#include <ctype.h>
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -994,6 +995,86 @@ int jpt_custom_level_menu_replaced(const char* ddf_name) {
     return ddf_name && snprintf(path, sizeof path, "menu/%s", ddf_name) < (int)sizeof path && jpt_custom_level_menu_file(path, file, sizeof file);
 }
 
+static const char* ddf_token(const char** cursor, const char* end, size_t* len) {
+    const char* p = *cursor;
+    while (p < end) {
+        if (isspace((unsigned char)*p)) p++;
+        else if (*p == ';') {
+            while (p < end && *p != '\n' && *p != '\r') p++;
+        } else break;
+    }
+    const char* start = p;
+    if (p < end && *p == '"') {
+        p++;
+        while (p < end && *p != '"') p++;
+        if (p < end) p++;
+    } else {
+        while (p < end && *p != ';' && !isspace((unsigned char)*p)) p++;
+    }
+    *cursor = p;
+    *len = (size_t)(p - start);
+    return start;
+}
+
+static unsigned loader_bars(const char* data, size_t size) {
+    const char *p = data, *end = data + size;
+    unsigned seen = 0, bars = 0;
+    while (p < end && seen != 3) {
+        size_t len;
+        const char* token = ddf_token(&p, end, &len);
+        if (len != 6 || _strnicmp(token, "UICTRL", len)) continue;
+        token = ddf_token(&p, end, &len);
+        const int progress = len == 10 && !_strnicmp(token, "\"progress\"", len);
+        ddf_token(&p, end, &len);
+        ddf_token(&p, end, &len);
+        token = ddf_token(&p, end, &len);
+        char digits[16], *last;
+        if (!len || len >= sizeof digits) continue;
+        memcpy(digits, token, len);
+        digits[len] = 0;
+        const long id = strtol(digits, &last, 0);
+        if (last != digits + len || (id != 100 && id != 101)) continue;
+        const unsigned bit = 1u << (id - 100);
+        if (!(seen & bit) && progress) bars |= bit;
+        seen |= bit;
+    }
+    return bars;
+}
+
+int jpt_custom_level_prepare_loader(const char* path, uint8_t** bytes, size_t* size) {
+    const char* name = base_name_of(path);
+    size_t n;
+    char prefix[128];
+    size_t prefix_size = 0;
+    *bytes = NULL;
+    *size = 0;
+    if (_stricmp(name, "loader.ddf") || name - path < 5 ||
+        _strnicmp(name - 5, "menu", 4) ||
+        (name - path > 5 && name[-6] != '/' && name[-6] != '\\')) return 0;
+    uint8_t* data = read_whole(path, 1 << 20, &n);
+    if (!data) return -1;
+    const unsigned bars = loader_bars((const char*)data, n);
+    if (bars == 3) {
+        free(data);
+        return 0;
+    }
+    /* The guest draws progress even with the visible flag clear. An empty rectangle keeps it off screen. */
+    for (int i = 0; i < 2; i++)
+        if (!(bars & (1u << i)))
+            prefix_size += (size_t)snprintf(prefix + prefix_size, sizeof prefix - prefix_size,
+                                            "UICTRL \"progress\" 1 0 %d 0 0 0 0\r\n0 0 99 0 1 0 0 0\r\n", 100 + i);
+    uint8_t* expanded = realloc(data, n + prefix_size);
+    if (!expanded) {
+        free(data);
+        return -1;
+    }
+    memmove(expanded + prefix_size, expanded, n);
+    memcpy(expanded, prefix, prefix_size);
+    *bytes = expanded;
+    *size = prefix_size + n;
+    return 1;
+}
+
 int jpt_custom_level_new_game_scene(char* name, size_t cap) {
     const char* start = C.new_game_configured ? C.new_game_start : C.scenes[C.scene].name;
     int index;
@@ -1014,7 +1095,11 @@ int jpt_custom_level_find(const char* data_relative, char* out, size_t cap) {
     if (!C.active || !clean(data_relative, path, sizeof path)) return 0;
     if (C.video[0] && !_stricmp(path, C.video)) return ending_with(path, out, cap);
     if (s_ending_ddf[0] && !_strnicmp(path, "menu/", 5) && ending_file(path, out, cap)) return 1;
-    if (!_strnicmp(path, "menu/", 5)) return loading_picture(path, out, cap) || menu_file(path, out, cap);
+    if (!_strnicmp(path, "menu/", 5)) {
+        if (loading_picture(path, out, cap) || menu_file(path, out, cap)) return 1;
+        return C.current >= 0 && !_stricmp(path, "menu/li_other_0.tga") && jpt_custom_level_menu_replaced("loader.ddf") &&
+               beside(C.scenes[C.current].file, path, out, cap);
+    }
     if (!strchr(path, '/') && is_scene(path)) {
         int index = scene_index(path);
         return index >= 0 && host_path(C.scenes[index].file, out, cap);
@@ -1143,6 +1228,7 @@ int jpt_custom_level_find_in_game(const char* game_relative, char* out, size_t c
     char path[JPT_CUSTOM_LEVEL_PATH_MAX];
     if (!C.active || !clean(game_relative, path, sizeof path)) return 0;
     if (!_strnicmp(path, "data/", 5)) return jpt_custom_level_find(path + 5, out, cap);
+    if (!_strnicmp(path, "menu/", 5) && jpt_custom_level_find(path, out, cap)) return 1;
     if (is_picture(path)) return texture(path, out, cap);
     return strchr(path, '/') && in_package(path, out, cap);
 }

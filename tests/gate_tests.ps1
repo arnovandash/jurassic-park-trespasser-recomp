@@ -435,6 +435,11 @@ Write-Output "RESULT code=$code same=$($before -eq (Get-State)) passed=$($output
     Check ($exclusive.Code -ne 0 -and $exclusive.Text -match 'exclude each other') '-WindowsOnly and -LinuxOnly exclude each other'
     $listed = Invoke-Gate $gate @('-List', '-Filter', 'platform_tests')
     Check ($listed.Code -eq 0 -and $listed.Text.Contains('platform_tests') -and -not $listed.Text.Contains('gamepad_tests')) '-Filter narrows -List to the matching suites'
+    $issue = Invoke-Gate $gate @('-List', '-Filter', 'jpt-qdxc43')
+    $issueSuites = @('linux_hle_tests', 'linux_mouse_tests', 'linux_frontend_tests', 'linux_user32_tests')
+    $issueWindows = @([regex]::Matches($issue.Text, '(?m)^  win64:(\w+)') | ForEach-Object { $_.Groups[1].Value })
+    $issueLinux = @([regex]::Matches($issue.Text, '(?m)^    linux  (\w+)') | ForEach-Object { $_.Groups[1].Value })
+    Check ($issue.Code -eq 0 -and -not (Compare-Object $issueSuites $issueWindows) -and -not (Compare-Object $issueSuites $issueLinux)) 'JPT-QDXC43 selects the same four regressions on Windows and Linux'
     $none = Invoke-Gate $gate @('-Filter', 'no suite has this text 7f3a', '-NoBuild')
     Check ($none.Code -ne 0 -and $none.Text -match 'no suite matches') 'a filter that matches nothing fails instead of passing'
     $wiredReal = Invoke-Gate $gate @('-Filter', 'every test is wired in', '-NoBuild')

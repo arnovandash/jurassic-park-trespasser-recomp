@@ -15,11 +15,13 @@
 #include "linux_win32_harness.h"
 
 #define WS_STYLE 0x90080000u
+#define WM_PAINT_ 0x000Fu
 #define WM_KEYDOWN_ 0x0100u
 #define WM_KEYUP_ 0x0101u
 #define WM_MOUSEMOVE_ 0x0200u
 #define WM_LBUTTONDOWN_ 0x0201u
 #define WM_LBUTTONUP_ 0x0202u
+#define WM_MBUTTONUP_ 0x0208u
 #define WM_MBUTTONDBLCLK_ 0x0209u
 #define MK_LBUTTON_ 0x0001u
 #define VK_ESCAPE_ 0x1Bu
@@ -63,7 +65,9 @@ typedef struct {
 static int pump(seen_t* seen, int capacity) {
     int n = 0;
     for (int i = 0; i < 64 && U32(PeekMessageA, 5, s_msg, 0u, 0u, 0u, 1u) == 1; i++) {
-        if (seen && n < capacity) seen[n].message = rd(s_msg + 4), seen[n].wparam = rd(s_msg + 8), seen[n].lparam = rd(s_msg + 12), n++;
+        const uint32_t message = rd(s_msg + 4);
+        if (message == WM_PAINT_) U32(ValidateRect, 2, rd(s_msg), 0u);
+        else if (seen && n < capacity) seen[n].message = message, seen[n].wparam = rd(s_msg + 8), seen[n].lparam = rd(s_msg + 12), n++;
     }
     return n;
 }
@@ -109,17 +113,10 @@ static void send_absolute(int x, int y) {
     lx_virtual_queue_event(&ev);
 }
 
-static void send_click(int x, int y) {
+static void send_button(uint32_t vk, int down, int x, int y) {
     lx_event_t ev;
     memset(&ev, 0, sizeof ev);
-    ev.kind = LX_EV_MOUSE_BUTTON, ev.vk = 1, ev.down = 1, ev.x = x, ev.y = y;
-    lx_virtual_queue_event(&ev);
-}
-
-static void send_button(int down) {
-    lx_event_t ev;
-    memset(&ev, 0, sizeof ev);
-    ev.kind = LX_EV_MOUSE_BUTTON, ev.vk = 1, ev.down = down;
+    ev.kind = LX_EV_MOUSE_BUTTON, ev.vk = vk, ev.down = down, ev.x = x, ev.y = y;
     lx_virtual_queue_event(&ev);
 }
 
@@ -196,12 +193,14 @@ static void test_video_and_menu(void) {
     CHECK(x == 300 && y == 200, "the menu pointer follows an absolute SDL position (%d, %d)", x, y);
     CHECK(seen[0].message == WM_MOUSEMOVE_ && seen[0].lparam == ((200u << 16) | 300u), "and the game is told with WM_MOUSEMOVE at that position (0x%X)", seen[0].lparam);
 
-    send_absolute(410, 150);
-    send_click(410, 150);
-    pump(seen, 16);
+    send_button(1, 1, 410, 150);
+    const int n = pump(seen, 16);
     cursor(&x, &y);
-    CHECK(x == 410 && y == 150 && seen[1].message == WM_LBUTTONDOWN_ && seen[1].lparam == ((150u << 16) | 410u),
-          "a click lands where the pointer moved to, not where it was (message 0x%X, 0x%X)", seen[1].message, seen[1].lparam);
+    CHECK(x == 410 && y == 150 && n == 2 && seen[0].message == WM_MOUSEMOVE_ && seen[0].lparam == at(410, 150) &&
+              seen[1].message == WM_LBUTTONDOWN_ && seen[1].lparam == at(410, 150) && (seen[1].wparam & MK_LBUTTON_),
+          "a 640x480 menu hit uses the button event even without new mouse motion");
+    send_button(1, 0, 410, 150);
+    pump(NULL, 0);
     CHECK(v->relative_changes == 0, "relative mode was never switched on by any of it (%u changes)", v->relative_changes);
 
     send_absolute(0, 0);
@@ -393,11 +392,11 @@ static void test_y2chnm(void) {
     pump(NULL, 0);
     send_focus(1);
     send_absolute(250, 160);
-    send_button(1);
-    send_button(0);
+    send_button(1, 1, 250, 160);
+    send_button(1, 0, 250, 160);
     send_absolute(300, 200);
-    send_button(1);
-    send_button(0);
+    send_button(1, 1, 300, 200);
+    send_button(1, 0, 300, 200);
     send_absolute(301, 200);
     n = pump(seen, 64);
     CHECK(count_of(seen, n, WM_LBUTTONDOWN_, at(250, 160)) == 1 && count_of(seen, n, WM_LBUTTONUP_, at(250, 160)) == 1,
@@ -428,7 +427,7 @@ static void test_y2chnm(void) {
     pump(NULL, 0);
     cursor(&x, &y);
     CHECK(x == 261 && y == 189, "Y2CHNM B: relative motion is the look, an absolute position is not (%d, %d)", x, y);
-    send_button(1);
+    send_button(1, 1, 64, 48);
     n = pump(seen, 64);
     CHECK(count_of(seen, n, WM_LBUTTONDOWN_, 0xFFFFFFFFu) == 1, "the level gets a button-down (the hand)");
 
@@ -440,15 +439,15 @@ static void test_y2chnm(void) {
     CHECK(snap().state == INPUT_DIALOG && v->relative == 0, "Y2CHNM C: the options free the pointer (%s)", input_state_name(snap().state));
     cursor(&x, &y);
     CHECK(x == 51 && y == 38, "Y2CHNM C: the game's cursor is where the pointer is, not left at the level's centre (%d, %d)", x, y);
-    send_button(0);
+    send_button(1, 0, 64, 48);
     send_absolute(70, 50);
     n = pump(seen, 64);
     last = last_move_at(seen, n, at(56, 40));
     CHECK(count_of(seen, n, WM_LBUTTONUP_, 0xFFFFFFFFu) == 1 && last >= 0 && !(seen[last].wparam & MK_LBUTTON_),
           "Y2CHNM I: the button held in the level is released in the options and nothing stays held");
     send_absolute(100, 100);
-    send_button(1);
-    send_button(0);
+    send_button(1, 1, 100, 100);
+    send_button(1, 0, 100, 100);
     send_key(VK_ESCAPE_, 1, 1);
     send_key(VK_ESCAPE_, 1, 0);
     n = pump(seen, 64);
@@ -536,6 +535,59 @@ static void test_custom_level_capture_and_retry(void) {
     CHECK(x == 250 && y == 203, "after guest SetCursorPos recenter, deltas apply once with no drift (%d, %d)", x, y);
 }
 
+static void test_button_polling(void) {
+    static const struct { uint32_t vk, msg, flag; } buttons[] = {
+        {1, 0x201, 0x01}, {2, 0x204, 0x02}, {4, 0x207, 0x10},
+    };
+    seen_t seen[16];
+    for (unsigned i = 0; i < sizeof buttons / sizeof buttons[0]; i++) {
+        const uint32_t vk = buttons[i].vk;
+        send_button(vk, 1, 200, 120);
+        const int n = pump(seen, 16);
+        CHECK(n == 1 && seen[0].message == buttons[i].msg && (seen[0].wparam & buttons[i].flag) &&
+                  seen[0].lparam == at(250, 203), "button %u in relative mode uses the guest cursor and sets its message flag", vk);
+        CHECK((U32(GetAsyncKeyState, 1, vk) & 0x8000u) && (U32(GetKeyState, 1, vk) & 0x8000u), "button %u can be polled", vk);
+        pump(NULL, 0);
+        CHECK(U32(GetAsyncKeyState, 1, vk) & 0x8000u, "button %u stays down on the next frame", vk);
+
+        show_at(GUEST_UI_DIALOG, GUEST_WND_INGAME_OPTIONS, 2);
+        send_button(vk, 0, 200, 120);
+        const int released = pump(seen, 16);
+        CHECK(released > 0 && count_of(seen, released, buttons[i].msg + 1, 0xFFFFFFFFu) == 1 &&
+                  seen[released - 1].message == buttons[i].msg + 1 && !(seen[released - 1].wparam & buttons[i].flag),
+              "button %u releases in the pause menu and clears its message flag", vk);
+        show_at(GUEST_UI_GAMEPLAY, GUEST_WND_GAME, 1);
+        pump(NULL, 0);
+        CHECK(!U32(GetAsyncKeyState, 1, vk) && !U32(GetKeyState, 1, vk), "button %u is clear after Resume", vk);
+        U32(SetCursorPos, 2, 250u, 203u);
+    }
+
+    send_button(4, 1, 200, 120);
+    send_focus(0);
+    const int lost = pump(seen, 16);
+    CHECK(count_of(seen, lost, WM_MBUTTONUP_, at(250, 203)) == 1 && !U32(GetAsyncKeyState, 1, 4u),
+          "focus loss delivers the release and clears a held button even without an SDL release event");
+    send_focus(1);
+    send_button(4, 0, 200, 120);
+    CHECK(count_of(seen, pump(seen, 16), WM_MBUTTONUP_, 0xFFFFFFFFu) == 0, "a late SDL release is not sent to the guest twice");
+
+    show_at(GUEST_UI_MENU, GUEST_WND_MAIN_MENU, 1);
+    lx_screen_set_ui_canvas(1);
+    lx_virtual_resize(640, 480);
+    send_button(1, 1, 250, 240);
+    CHECK(count_of(seen, pump(seen, 16), WM_LBUTTONDOWN_, at(250, 240)) == 1,
+          "a 512x384 frame maps the click to the 640x480 menu canvas");
+    send_button(1, 0, 250, 240);
+    pump(NULL, 0);
+    lx_virtual_resize(1600, 960);
+    send_button(1, 1, 100, 480);
+    CHECK(buttons_in(seen, pump(seen, 16)) == 0 && !U32(GetAsyncKeyState, 1, 1u),
+          "a press outside the picture does not hold a guest button");
+    send_button(1, 0, 100, 480);
+    CHECK(buttons_in(seen, pump(seen, 16)) == 0, "a rejected press has no guest release");
+    lx_screen_set_ui_canvas(0);
+}
+
 int main(void) {
     if (!harness_start()) return 2;
     create_main_window();
@@ -549,6 +601,7 @@ int main(void) {
     test_changes_are_few();
     test_y2chnm();
     test_custom_level_capture_and_retry();
+    test_button_polling();
     lx_guest_ui_set_probe(NULL);
     harness_stop();
     printf("linux_mouse_tests: %d checks, %d failures\n", g_checks, g_failures);

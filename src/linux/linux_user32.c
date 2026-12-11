@@ -287,6 +287,15 @@ void lx_user32_cursor_nudge(int dx, int dy) {
 
 static uint32_t mouse_lparam(int x, int y) { return ((uint32_t)(y & 0xFFFF) << 16) | (uint32_t)(x & 0xFFFF); }
 
+static uint32_t mouse_button_down_message(uint32_t vk) {
+    return vk == 1 ? WM_LBUTTONDOWN : vk == 2 ? WM_RBUTTONDOWN : WM_MBUTTONDOWN;
+}
+
+static void release_mouse_button(uint32_t target, uint32_t vk) {
+    s_buttons &= ~(int)vk;
+    if (target) lx_user32_post(target, mouse_button_down_message(vk) + 1, key_state_flags(), mouse_lparam(s_cursor_x, s_cursor_y));
+}
+
 static void translate_event(const lx_event_t* ev) {
     uint32_t target = input_target();
     window_t* w = window_of(target);
@@ -343,20 +352,32 @@ static void translate_event(const lx_event_t* ev) {
         break;
     }
     case LX_EV_MOUSE_BUTTON: {
-        uint32_t down_msg = ev->vk == 1 ? WM_LBUTTONDOWN : ev->vk == 2 ? WM_RBUTTONDOWN : WM_MBUTTONDOWN, msg = down_msg;
+        int gx = s_cursor_x, gy = s_cursor_y, px = gx, py = gy;
+        const int placed = !ev->synthetic && lx_screen_window_is_open() && !lx_mouse_cursor_virtual();
+        int inside = 1;
         lx_mouse_note(LX_MN_BUTTON);
+        if (ev->down && !lx_mouse_focused()) break;
+        if (placed) {
+            inside = lx_screen_client_to_guest(ev->x, ev->y, &gx, &gy);
+            lx_screen_client_to_overlay(ev->x, ev->y, &px, &py);
+        } else if (lx_screen_window_is_open()) lx_screen_guest_to_overlay(gx, gy, &px, &py);
+        const int consumed = lx_features_pointer_button(ev->vk, ev->down, px, py);
+        if (ev->down && (consumed || !inside || (placed && !lx_screen_press_accepted(ev->x, ev->y)))) break;
+        if (!ev->down && !(s_buttons & ev->vk)) break;
         if (ev->down && !ev->synthetic) lx_gamepad_note_mouse_button();
-        if (ev->down) s_buttons |= (int)ev->vk;
-        else s_buttons &= ~(int)ev->vk, msg = down_msg + 1;
-        lx_window_backend_t* b = lx_window_backend();
-        int cx = 0, cy = 0, px = s_cursor_x, py = s_cursor_y;
-        const int placed = !ev->synthetic && lx_screen_window_is_open() && !lx_mouse_cursor_virtual() && b->pointer_position &&
-                           b->pointer_position(b, &cx, &cy);
-        if (placed) lx_screen_client_to_overlay(cx, cy, &px, &py);
-        else if (lx_screen_window_is_open()) lx_screen_guest_to_overlay(s_cursor_x, s_cursor_y, &px, &py);
-        if (lx_features_pointer_button(ev->vk, ev->down, px, py)) break;
-        if (ev->down && placed && !lx_screen_press_accepted(cx, cy)) break;
-        if (ev->down && w && s_class[w->cls].style & CS_DBLCLKS) {
+        /* The guest's menu hit testing reads the position from WM_MOUSEMOVE. */
+        if (gx != s_cursor_x || gy != s_cursor_y) {
+            s_cursor_x = gx, s_cursor_y = gy;
+            if (w) lx_user32_post(target, WM_MOUSEMOVE, key_state_flags(), mouse_lparam(gx, gy));
+        }
+        if (!ev->down) {
+            release_mouse_button(w ? target : 0, ev->vk);
+            break;
+        }
+        s_buttons |= (int)ev->vk;
+        const uint32_t down_msg = mouse_button_down_message(ev->vk);
+        uint32_t msg = down_msg;
+        if (w && s_class[w->cls].style & CS_DBLCLKS) {
             uint64_t t = jpt_time_ms();
             if (s_last_click_message == down_msg && t - s_last_click_ms < 500 && s_last_click_x == s_cursor_x && s_last_click_y == s_cursor_y)
                 msg = down_msg + 2, s_last_click_message = 0;
@@ -371,6 +392,9 @@ static void translate_event(const lx_event_t* ev) {
         break;
     case LX_EV_FOCUS:
         if (!ev->down) {
+            for (uint32_t vk = 1; vk <= 4; vk <<= 1)
+                if (s_buttons & vk) release_mouse_button(w ? target : 0, vk);
+            s_last_click_message = 0;
             open_press_reset(&s_open_press);
             gamepad_menu_focus_lost();
         }
@@ -1120,14 +1144,19 @@ static uint64_t u_GetForegroundWindow(const uint32_t* a, void* u) {
     return s_active;
 }
 
+static int key_down(uint32_t vk) {
+    if (vk == 1 || vk == 2 || vk == 4) return (s_buttons & vk) != 0;
+    return vk < 256 && (s_keys[vk] & 0x80) != 0;
+}
+
 static uint64_t u_GetAsyncKeyState(const uint32_t* a, void* u) {
     (void)u;
-    return a[0] < 256 && (s_keys[a[0]] & 0x80) ? 0x8000u : 0;
+    return key_down(a[0]) ? 0x8000u : 0;
 }
 
 static uint64_t u_GetKeyState(const uint32_t* a, void* u) {
     (void)u;
-    return a[0] < 256 ? (uint32_t)(s_keys[a[0]] & 0x80 ? 0xFF80u : 0) : 0;
+    return key_down(a[0]) ? 0xFF80u : 0;
 }
 
 static uint64_t u_GetSystemMetrics(const uint32_t* a, void* u) {

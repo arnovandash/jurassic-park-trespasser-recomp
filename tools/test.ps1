@@ -265,7 +265,7 @@ foreach ($row in @(
         , @('linux_memory_tests', 'memory telemetry: the host cache budget by RAM size, the low-memory hysteresis, this process, the guest heap and a stand-in renderer video memory, once-a-second sampling', 29)
         , @('linux_guest_ptr_tests', 'guest pointers and strings at the window''s edges', 15)
         , @('linux_cs_tests', 'guest critical sections', 2)
-        , @('linux_user32_tests', 'user32 HLE: windows, messages, dialogs', 80)
+        , @('linux_user32_tests', 'user32 HLE: windows, messages, dialogs and mouse events', 80)
         , @('linux_gdi_tests', 'gdi32 HLE', 70)
         , @('linux_prompts_tests', 'the controls card, its hint and inline key glyphs drawn through the game''s text overlay, at every size and translated', 40)
         , @('linux_ddraw_tests', 'DirectDraw HLE over guest memory, gamma ramps with the presenters'' rounded channel widening', 70)
@@ -285,7 +285,9 @@ foreach ($row in @(
         , @('linux_hotkey_tests', 'host hotkeys and settings', 37)
         , @('linux_sdl_window_tests', 'SDL3 window backend on the dummy video driver: created hidden, fitted to the usable area, then shown; fullscreen and F11 restore the windowed rectangle', 37)
         , @('linux_startup_tests', 'the command line build.ps1 passes, a stray argument refused with its cause, the requested log file opened before the arguments are parsed', 25)
-        , @('linux_hle_tests', 'kernel32 and msvcrt HLE, the native _ftol import thunk, UTF-8 paths with spaces and Cyrillic', 76)
+        , @('linux_hle_tests', 'kernel32 and msvcrt HLE, the native _ftol import thunk, UTF-8 paths with spaces and Cyrillic, package loader DDF file handles', 76)
+        , @('linux_frontend_tests', 'HD front end with virtual windows, package menu precedence', 40)
+        , @('linux_mouse_tests', 'mouse polling, capture, focus and menu hit testing with virtual windows', 40)
         , @('linux_save_files_tests', 'saves and their pictures, x86 .jpg pictures included', 39)
         , @('update_tests', 'auto update of the AMD64 build: the 32-bit release upgrades to it, an x86 package is never installed over it', 250)
         , @('vulkan_policy_tests', 'renderer selection: the setting asked for and the renderer that draws, both in the session log', 400))) {
@@ -608,8 +610,12 @@ function Group-InOrder([object[]]$Items) {
 }
 
 $allSuites = $suites.ToArray()
+$linuxMatchingSuites = @(Get-LinuxSuiteNames $Filter)
 if ($Filter) {
-    $suites = New-Object System.Collections.Generic.List[object] (, @($allSuites | Where-Object { $_.Options['Always'] -or "$($_.Section) $($_.Name) $($_.Description)" -like "*$Filter*" }))
+    $suites = New-Object System.Collections.Generic.List[object] (, @($allSuites | Where-Object {
+        $_.Options['Always'] -or "$($_.Section) $($_.Name) $($_.Description)" -like "*$Filter*" -or
+        ($_.Kind -eq 'exe' -and $linuxMatchingSuites -contains $_.Options['Exe'])
+    }))
 }
 
 if ($List) {
@@ -619,12 +625,12 @@ if ($List) {
     }
     if (-not $Filter) { foreach ($entry in $notRunSuites) { Write-Host ('  {0,-44} NOT RUN: {1}' -f $entry.Name, $entry.Summary) -ForegroundColor Yellow } }
     Write-Host ('{0} suites in {1} sections' -f $suites.Count, @(Group-InOrder $suites).Count)
-    foreach ($name in @(Get-LinuxSuiteNames | Where-Object { -not $Filter -or $_ -like "*$Filter*" })) { Write-Host ("    linux  {0}" -f $name) -ForegroundColor DarkGray }
+    foreach ($name in $linuxMatchingSuites) { Write-Host ("    linux  {0}" -f $name) -ForegroundColor DarkGray }
     exit 0
 }
 
 if ($Filter -and @($suites | Where-Object { -not $_.Options['Always'] }).Count -eq 0 -and
-    -not ($runLinux -and @(Get-LinuxSuiteNames | Where-Object { $_ -like "*$Filter*" }).Count)) {
+    -not ($runLinux -and $linuxMatchingSuites.Count)) {
     Write-Host "FAILED: no suite matches '$Filter' (tools\test.ps1 -List shows them)" -ForegroundColor Red
     exit 1
 }
@@ -1306,7 +1312,7 @@ $script:Started = Get-Date
 $gateStopped = $false
 $clock = [System.Diagnostics.Stopwatch]::StartNew()
 if (-not $runWindows) { $suites = New-Object System.Collections.Generic.List[object] }
-$linuxPlanned = @(Get-LinuxSuiteNames | Where-Object { -not $Filter -or $_ -like "*$Filter*" })
+$linuxPlanned = $linuxMatchingSuites
 $gameIsoDir = if ($runLinux) { Find-GameIsoDirectory $GameIsoDir } else { '' }
 $importRequested = [bool]$gameIsoDir -and (-not $Filter -or $Filter -match 'linux_boot_tests|game imports')
 $missingVersionPaths = @()

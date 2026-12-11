@@ -362,6 +362,7 @@ int loading_hd_read(uint32_t loader, int screen_w, int screen_h, ld_scene_t* s, 
     memset(s, 0, sizeof *s);
     slot[0] = 0;
     if (peek32(loader) != LOADER_VTABLE) return refuse("the window in front is not the loading window");
+    if (jpt_custom_level_menu_replaced("loader.ddf")) return refuse("the package supplies the loading layout");
     if (screen_w <= ART_W || screen_h <= ART_H) return refuse("the screen is no larger than the game's 640x480");
     if (!read_art(loader, s, &origin_x, &origin_y)) return refuse("its picture cannot be read");
     if (!read_controls(loader, s, origin_x, origin_y)) return 0;

@@ -351,6 +351,7 @@ static int sdl_next_event(lx_window_backend_t* b, int timeout_ms, lx_event_t* ev
             return 1;
         case SDL_EVENT_MOUSE_BUTTON_DOWN:
         case SDL_EVENT_MOUSE_BUTTON_UP:
+            if (e.button.button != SDL_BUTTON_LEFT && e.button.button != SDL_BUTTON_RIGHT && e.button.button != SDL_BUTTON_MIDDLE) break;
             ev->kind = LX_EV_MOUSE_BUTTON, ev->down = e.button.down;
             ev->vk = e.button.button == SDL_BUTTON_LEFT ? 1u : e.button.button == SDL_BUTTON_RIGHT ? 2u : 4u;
             to_client(e.button.x, e.button.y, &ev->x, &ev->y);

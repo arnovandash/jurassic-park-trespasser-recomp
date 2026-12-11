@@ -798,7 +798,11 @@ static uint32_t open_memory(const char* name, uint8_t* bytes, size_t size) {
     h.kind = H_FILE;
     h.vfile = stream_vfile_open_memory(bytes, size);
     if (!h.vfile) return INVALID_HANDLE;
+#ifdef _WIN32
+    h.fd = open("NUL", O_RDONLY | O_CLOEXEC);
+#else
     h.fd = open("/dev/null", O_RDONLY | O_CLOEXEC);
+#endif
     h.guest_name = strdup(name);
     if (h.fd >= 0) v = new_handle(&h);
     if (v) return v;
@@ -834,17 +838,33 @@ static uint64_t k_CreateFileA(const uint32_t* a, void* u) {
         size_t size = 0;
         uint8_t* set = jpt_custom_level_active() ? jpt_level_world_take_set(name, &size) : NULL;
         if (set) return open_memory(name, set, size);
-        if (!resolve_read(name, host, sizeof host, &overlaid) && !resolve_menu_audio(name, host, sizeof host, &overlaid)) {
+        if (l10n_package_menu_file(name, host, sizeof host)) overlaid = 1;
+        else if (!resolve_read(name, host, sizeof host, &overlaid) && !resolve_menu_audio(name, host, sizeof host, &overlaid)) {
             uint8_t* picture = NULL;
             missing_texture_attempt(name, &picture, &size);
             return picture ? open_memory(name, picture, size) : INVALID_HANDLE;
+        }
+        if (overlaid) {
+            uint8_t* bytes;
+            const int loader = jpt_custom_level_prepare_loader(host, &bytes, &size);
+            if (loader < 0) {
+                lx_log("custom-level", "cannot read %s", host);
+                return set_error(ERROR_READ_FAULT), INVALID_HANDLE;
+            }
+            if (loader > 0) {
+                const uint32_t handle = open_memory(name, bytes, size);
+                if (handle == INVALID_HANDLE) return set_error(ERROR_NOT_ENOUGH_MEMORY), INVALID_HANDLE;
+                lx_log("custom-level", "menu\\loader.ddf: supplied the missing progress controls");
+                return handle;
+            }
         }
         kind = stream_vfile_kind(name, access, a[5], overlaid);
         if (overlaid || kind >= 0) flags = O_RDONLY;
     } else if (write_refused(name) || !resolve(name, disposition != TRUNCATE_EXISTING, host, sizeof host)) {
         return INVALID_HANDLE;
     }
-    if (disposition == OPEN_EXISTING && l10n_menu_file(name, translated, sizeof translated)) memcpy(host, translated, strlen(translated) + 1), kind = -1;
+    if (!overlaid && disposition == OPEN_EXISTING && l10n_menu_file(name, translated, sizeof translated))
+        memcpy(host, translated, strlen(translated) + 1), kind = -1;
     switch (disposition) {
     case CREATE_NEW: flags |= O_CREAT | O_EXCL; break;
     case CREATE_ALWAYS: flags |= O_CREAT | O_TRUNC; break;
@@ -1000,11 +1020,16 @@ static uint64_t k_SetFilePointer(const uint32_t* a, void* u) {
 static uint64_t k_GetFileSize(const uint32_t* a, void* u) {
     handle_t* h = file_of(a[0]);
     struct stat st;
+    uint64_t size;
     (void)u;
-    if (!h || fstat(h->fd, &st) != 0) return set_error(ERROR_INVALID_HANDLE), INVALID_HANDLE;
-    if (h->vfile) st.st_size = (off_t)stream_vfile_size(h->vfile);
-    if (a[1]) gp_write_u32(a[1], (uint32_t)((uint64_t)st.st_size >> 32));
-    return (uint32_t)st.st_size;
+    if (!h) return set_error(ERROR_INVALID_HANDLE), INVALID_HANDLE;
+    if (h->vfile) size = stream_vfile_size(h->vfile);
+    else {
+        if (fstat(h->fd, &st) != 0) return set_error(ERROR_INVALID_HANDLE), INVALID_HANDLE;
+        size = (uint64_t)st.st_size;
+    }
+    if (a[1]) gp_write_u32(a[1], (uint32_t)(size >> 32));
+    return (uint32_t)size;
 }
 
 static uint32_t attributes_of(const struct stat* st) {

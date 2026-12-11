@@ -2,11 +2,15 @@
 # Windows/Linux feature parity computed from the per-platform results. Dot-sourced by tools\test.ps1 after tools\_test_runner.ps1
 # (Invoke-Process, Start-Proc). Nothing here starts the game, the launcher, a window or a sound.
 
-function Get-LinuxSuiteNames {
+function Get-LinuxSuiteNames([string]$Filter = '') {
     $path = Join-Path $root 'tests\linux_suites.json'
     if (-not (Test-Path -LiteralPath $path)) { return @() }
     $config = [IO.File]::ReadAllText($path) | ConvertFrom-Json
-    return @(@($config.portable) + @($config.linux_specific) + @($config.python | ForEach-Object { "tests\$_" }) + @($config.tools | ForEach-Object { $_ -replace '/', '\' }) + @($config.static))
+    $names = @($config.portable) + @($config.linux_specific) + @($config.python | ForEach-Object { "tests\$_" }) + @($config.tools | ForEach-Object { $_ -replace '/', '\' }) + @($config.static)
+    if (-not $Filter) { return $names }
+    $aliases = Get-Prop $config 'filters'
+    $tagged = @(if ($aliases) { $aliases.PSObject.Properties | Where-Object { $_.Name -like "*$Filter*" } | ForEach-Object { $_.Value } })
+    return @($names | Where-Object { $_ -like "*$Filter*" -or $tagged -contains $_ })
 }
 
 # Strict mode makes a missing property an error; the contract leaves out what a feature does not need.

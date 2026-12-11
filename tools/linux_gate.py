@@ -148,7 +148,8 @@ def plan(config, build_dir, flt):
     rows += [("elf", ""), ("link", "")]
     if flt:
         low = flt.lower()
-        rows = [r for r in rows if low in r[1].lower() or low in r[0]]
+        tagged = {name for tag, names in config.get("filters", {}).items() if low in tag.lower() for name in names}
+        rows = [r for r in rows if r[1] in tagged or low in r[1].lower() or low in r[0]]
     return rows
 
 
@@ -208,6 +209,8 @@ def main():
     build_dir = Path(args.build_dir)
     config = json.loads((REPO / "tests" / "linux_suites.json").read_text(encoding="utf-8"))
     rows = plan(config, build_dir, args.filter)
+    if args.filter and not rows:
+        parser.error(f"no suite matches {args.filter!r}")
     if args.sanitize:
         rows = [r for r in rows if r[0] == "exe" and r[1] not in config.get("sanitizer_exclusions", [])]
     if args.targets:

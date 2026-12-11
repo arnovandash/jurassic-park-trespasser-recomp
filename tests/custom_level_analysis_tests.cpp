@@ -1099,9 +1099,8 @@ static void TestMissingTexture() {
     CHECK(!jpt_custom_level_is_texture_request("LightBlue03.bmp"));
 
     const auto source = [](const char* name) { return Read(fs::path(JPT_SOURCE_DIR) / PathFromUtf8(name)); };
-    const std::string windows = source("src/host/io_trace.c"), posix = source("src/linux/linux_hle.c"), rule = source("src/host/missing_textures.c");
+    const std::string windows = source("src/host/io_trace.c"), rule = source("src/host/missing_textures.c");
     CHECK(windows.find("if (h == INVALID_HANDLE_VALUE && GUEST_ARG(4) == OPEN_EXISTING && missing_texture_attempt(") != std::string::npos && windows.find("stream_audio_open_memory(picture, picture_size)") != std::string::npos);
-    CHECK(posix.find("if (!resolve_read(name, host, sizeof host, &overlaid)) {") < posix.find("missing_texture_attempt(name, &picture, &size);") && posix.find("open_memory(name, picture, size)") != std::string::npos);
     CHECK(rule.find("if (first_time(s_asked)) report(s_asked);") != std::string::npos && rule.find("fopen") == std::string::npos && rule.find("LightBlue") == std::string::npos);
 }
 

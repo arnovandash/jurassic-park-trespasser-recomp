@@ -14,6 +14,8 @@
 #include <string.h>
 
 #include "debug_menu_panel.h"
+#include "jpt_custom_level.h"
+#include "jpt_fs.h"
 #include "jpt_l10n.h"
 #include "jpt_string_table.h"
 #include "jpt_tr.h"
@@ -715,6 +717,20 @@ static int translate_menu_file(const char* source, const char* name, char* out, 
 }
 
 void l10n_set_user_folder(const char* folder) { snprintf(L.user_dir, sizeof L.user_dir, "%s", folder ? folder : ""); }
+
+int l10n_package_menu_file(const char* path, char* out, size_t cap) {
+    char normalized[JPT_PATH_MAX], source[MAX_PATH], name[64], relative[sizeof name + 5];
+    if (!path || !jpt_custom_level_active()) return 0;
+    if (strchr(path, '/')) {
+        const size_t length = strlen(path);
+        if (length >= sizeof normalized) return 0;
+        for (size_t i = 0; i <= length; i++) normalized[i] = path[i] == '/' ? '\\' : path[i];
+        path = normalized;
+    }
+    if (!jpt_menu_ddf_source(L.game_dir, L.user_dir, path, source, sizeof source, name, sizeof name)) return 0;
+    snprintf(relative, sizeof relative, "menu/%s", name);
+    return jpt_custom_level_find(relative, out, cap);
+}
 
 int l10n_menu_file(const char* path, char* out, size_t cap) {
     char source[MAX_PATH], name[64];

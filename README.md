@@ -71,6 +71,7 @@ The launcher's **Custom Levels** page plays community levels and fan missions, o
 - **Compatibility report**: a level that is not Ready has **Bug Report**, which puts its compatibility reasons in a report you can preview and choose to send; after a problem in a level, Bug Report picks the log of its last run. Nothing is sent automatically.
 - **Levels you already have**: you do not need a ZIP. **Import Folder** installs a copy of an extracted level's files in `user_data\custom_levels`; your folder is not changed. **Link External Folder** plays one or several levels where they already are, without a copy: the folder is only read, it must stay where it is, and **Unlink** forgets it without deleting anything in it. A moved folder shows **Folder unavailable** and can be found again with **Relocate Folder**; its saves stay.
 - **Trespasser CE mod folders**: link a folder with `tp_mod.ini` and each fan mission of its `FMPath` becomes a package, with the shared folders `ModPaths` and `UberModPaths` name and nothing reorganised, copied or packed. Not every mod is supported: each mission goes through the same checks.
+- **Custom menus and loading screens**: package DDFs use the game's own drawing and hit testing. A loading screen can omit a progress bar from its layout, and the port supplies the control the game expects without drawing it.
 - **Trespasser CE and ATX**: extended ActionTypes, ATX's particle rain, textures (BMP, TGA, DDS DXT1-DXT5 with mipmaps and alpha), normal maps, custom skies (including the `2X_ALPHA` and `2X_BURN` blend modes), scene formats 23-26 and larger engine limits for custom sessions.
 - **Scripts**: the port embeds the Squirrel interpreter and implements part of Trespasser CE's scripting API, so a level's scripts can call into the game. Each level gets its own script machine with memory and instruction budgets.
 - **Isolated from the campaign**: levels are installed in `user_data\custom_levels`, saves go to their own folder per package, and nothing in the installed game is changed. No program inside a package is ever run.
@@ -151,7 +152,7 @@ The game's own cheat console (**Ctrl+F11** in a level) and original level select
 
 ## Controls
 
-- **Keyboard and mouse**: the game's own bindings are the defaults and are remapped in the game's Options > Controls screen. Mouse sensitivity (0.25 to 4.00) and the port's hotkeys are in the launcher.
+- **Keyboard and mouse**: the game's own bindings are the defaults and are remapped in the game's Options > Controls screen. Menu clicks use the pointer position at the time of the click. Mouse sensitivity (0.25 to 4.00) and the port's hotkeys are in the launcher.
 - **Gamepads** (SDL3): Xbox, PlayStation, Switch and Steam Deck controllers, together with the keyboard and mouse, with hotplug.
 - **Analog movement**, a layout built around Anne's arm, menu navigation, rebindable buttons, stick and trigger deadzones, look sensitivity and Y inversion.
 - **Button glyphs** follow the device used last (Xbox, PlayStation, Steam Deck, Nintendo or generic); the tutorial prompts show the bound key or button.

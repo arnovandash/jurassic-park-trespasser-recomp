@@ -158,6 +158,8 @@ int jpt_custom_level_play_video(const char* data_relative);
 int jpt_custom_level_menu_file(const char* data_relative, char* out, size_t cap);
 /* 1 when the package supplies the menu DDF of that name ("mainscreen.ddf"). */
 int jpt_custom_level_menu_replaced(const char* ddf_name);
+/* A loader.ddf from the package gets any missing retail progress controls in memory. 1: caller owns bytes, 0: unchanged, -1: read failed. */
+int jpt_custom_level_prepare_loader(const char* path, uint8_t** bytes, size_t* size);
 /* The scene New Game loads in a session, by the name the game loads it as. A package with an fm.ini follows Trespasser CE:
  * its StartLevel, which may name a scene of the original game; 0 when it has none, and the game's own BE.SCN stands, found
  * through the package first. Any other package starts the scene the launcher chose. */
