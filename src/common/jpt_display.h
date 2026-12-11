@@ -15,6 +15,10 @@ typedef struct {
     int compat_w, compat_h; /* gameplay mode of the software renderer and of the Original preset */
 } jpt_aspect_t;
 
+/* The game's scanline rasteriser stores one pixel left of the first row when a left edge rounds just below x = 0; on
+ * the original hardware that landed in neighbouring video memory. Drawable surfaces own this much on each side. */
+#define JPT_SURFACE_MARGIN 4096u
+
 #define JPT_ASPECT_COUNT 5
 extern const jpt_aspect_t jpt_aspects[JPT_ASPECT_COUNT];
 /* Index of the key; 0 (4:3) when unknown. */

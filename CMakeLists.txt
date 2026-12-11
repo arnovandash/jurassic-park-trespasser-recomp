@@ -1127,7 +1127,7 @@ target_compile_definitions(ao_fog_tests PRIVATE _CRT_SECURE_NO_WARNINGS)
 add_executable(com_tests EXCLUDE_FROM_ALL tests/com_tests.c src/host/ce_effects.c src/host/ddraw/dd_common.c src/host/ddraw/dd_device.c
   src/host/ddraw/dd_surface.c src/host/ddraw/dd_objects.c src/host/ddraw/d3d_objects.c src/host/ddraw/d3d_translate.c
   src/host/ddraw/page_guard.c src/host/ddraw/page_arena.c src/host/text_layer.c src/host/frame_metrics.c src/host/perf_sections.c)
-target_include_directories(com_tests PRIVATE src/host src/host/ddraw src/recomp/gen ${PCRECOMP}/runtime/native32
+target_include_directories(com_tests PRIVATE src/host src/host/ddraw src/common src/recomp/gen ${PCRECOMP}/runtime/native32
   ${PCRECOMP}/runtime/recomp32)
 target_compile_options(com_tests PRIVATE /W3)
 target_compile_definitions(com_tests PRIVATE _CRT_SECURE_NO_WARNINGS RECOMP_FLAT_MEMORY RECOMP_LOCAL_REGS

@@ -1711,10 +1711,73 @@ static int bump_native_cases(unsigned long cases, int bytes_texels) {
            pixels, differ, state_differ, shader_differ);
     return !differ && !state_differ && !shader_differ && ran == cases;
 }
+
+static void first_span(void* context, const bump_span_t* s) {
+    bump_span_t* first = (bump_span_t*)context;
+    if (!first->n) *first = *s;
+}
+
+/* Issues #9 and #10: a top-row left edge just below x = 0 (16.16 fx in [-1.0, 0)) makes 0x00641142 store its first
+ * pixel at pvScreen - 2, one pixel before the surface, and nowhere else outside it. */
+static int bump_top_row_underflow(void) {
+    typedef void(__cdecl * scanline_fn)(uint32_t, uint32_t);
+    static const int32_t edges[] = { -1, -0x8000, -0x10000 };
+    enum { CANARY = 64, PIXELS = 3416 };
+    scanline_fn native_fn = (scanline_fn)(uintptr_t)BUMP_LINEAR_SCANLINE_VA;
+    int ok = 1;
+    if (!load_selfmod()) {
+        printf("bump top-row underflow: SKIP (%s not readable)\n", WATER_GAME_EXE);
+        return 1;
+    }
+    for (size_t i = 0; i < sizeof edges / sizeof edges[0]; i++) {
+        bump_case_t c;
+        bump_span_t first;
+        uint8_t scan_state[0x40], tri_state[0x60];
+        uint32_t pscan, pdtri, block, screen, outside = 0;
+        memset(&c, 0, sizeof c);
+        bump_setup(&c, &pscan, &pdtri);
+        block = alloc(CANARY + PIXELS * 2 + CANARY);
+        memset(G(block), 0xCC, CANARY + PIXELS * 2 + CANARY);
+        screen = block + CANARY;
+        put32(B_SCREEN, screen);
+        put32(B_SCREEN_LINE, PIXELS);
+        put32(B_EVEN_ROWS, 0);
+        put32(pscan, (uint32_t)edges[i]);
+        put32(pdtri, 0);
+        put32(pdtri + 4, 1);
+        put32(pdtri + 8, 0);
+        put32(pdtri + 0xC, 5u << 16);
+        memcpy(scan_state, G(pscan), sizeof scan_state);
+        memcpy(tri_state, G(pdtri), sizeof tri_state);
+        memset(&first, 0, sizeof first);
+        bump_linear_spans(pscan, pdtri, &c.walk, first_span, &first);
+        memcpy(G(pscan), scan_state, sizeof scan_state);
+        memcpy(G(pdtri), tri_state, sizeof tri_state);
+        native_fn(pscan, pdtri);
+        for (uint32_t k = 0; k < CANARY; k++) {
+            if (k < CANARY - 2 && *(uint8_t*)G(block + k) != 0xCC) outside++;
+            if (*(uint8_t*)G(screen + PIXELS * 2 + k) != 0xCC) outside++;
+        }
+        if (first.x0 != -1 || first.dst_index != 0xFFFFFFFFu || first.n != 5 || outside ||
+            *(uint16_t*)G(screen - 2) == 0xCCCC || *(uint16_t*)G(screen + 6) == 0xCCCC || *(uint16_t*)G(screen + 8) != 0xCCCC) {
+            printf("FAIL bump top-row underflow fx=%d: model x0 %d index 0x%08X n %d, %u canary bytes changed\n",
+                   edges[i], first.x0, first.dst_index, first.n, outside);
+            ok = 0;
+        }
+    }
+    printf("bump top-row underflow: native 0x00640FE0 stores one pixel at pvScreen - 2 for fx in [-1.0, 0): %s\n",
+           ok ? "ok" : "FAILED");
+    return ok;
+}
 #else
 static int bump_native_cases(unsigned long cases, int bytes_texels) {
     (void)cases;
     printf("%s scanlines: the native SelfMod routine runs on x86 only\n", bytes_texels ? "8-bit textured" : "bump");
+    return 1;
+}
+
+static int bump_top_row_underflow(void) {
+    printf("bump top-row underflow: the native SelfMod routine runs on x86 only\n");
     return 1;
 }
 #endif
@@ -3178,6 +3241,7 @@ int main(int argc, char** argv) {
 #endif
     bump = bump_native_cases(quick ? 200 : 2000, 0);
     bump = bump_native_cases(quick ? 200 : 2000, 1) && bump;
+    bump = bump_top_row_underflow() && bump;
     paced = wave_cadence_cases();
     dump = water_dump();
     const int failed = g_kernel[0].nan_payload || g_kernel[0].different || !alias || !bump || !paced || !dump || !spans || !shaded_ran ||

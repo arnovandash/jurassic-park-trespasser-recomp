@@ -5,6 +5,7 @@
  */
 #include "d3d_legacy.h"
 #include "host.h"
+#include "jpt_display.h"
 #include "page_arena.h"
 #include "page_guard.h"
 #include "text_layer.h"
@@ -89,16 +90,18 @@ static int allocate_pixels(dd_surface_t* s) {
         info.extra[1] = s->format.dwGBitMask;
         info.extra[2] = s->format.dwBBitMask;
     }
-    if (!map_dib_section(s, (BITMAPINFO*)&info)) {
+    if (map_dib_section(s, (BITMAPINFO*)&info)) {
+        bits = s->view + JPT_SURFACE_MARGIN;
+    } else {
         s->dib = CreateDIBSection(NULL, (BITMAPINFO*)&info, DIB_RGB_COLORS, &bits, NULL, 0);
         if (!s->dib || !bits) return 0;
         s->view = (BYTE*)bits;
     }
     if (s->heap_bits) {
-        memcpy(s->view, s->heap_bits, (size_t)s->pitch * s->height);
+        memcpy(bits, s->heap_bits, (size_t)s->pitch * s->height);
         free_heap_pixels(s);
     }
-    s->bits = s->view;
+    s->bits = (BYTE*)bits;
     s->pitch = (LONG)(((s->width * s->format.dwRGBBitCount + 31) / 32) * 4);
     return 1;
 }
@@ -107,12 +110,12 @@ static int allocate_pixels(dd_surface_t* s) {
  * ours leaves this process its own view, which the renderer can make inaccessible while a Lock waits
  * for its first touch. GDI keeps writing through its view of the same pages. */
 static int map_dib_section(dd_surface_t* s, const BITMAPINFO* info) {
-    DWORD bytes = (DWORD)((((s->width * s->format.dwRGBBitCount + 31) / 32) * 4) * s->height);
+    DWORD bytes = (DWORD)((((s->width * s->format.dwRGBBitCount + 31) / 32) * 4) * s->height) + 2u * JPT_SURFACE_MARGIN;
     void* gdi_bits = NULL;
     s->section = CreateFileMappingA(INVALID_HANDLE_VALUE, NULL, PAGE_READWRITE, 0, bytes, NULL);
     if (!s->section) return 0;
     s->view = (BYTE*)MapViewOfFile(s->section, FILE_MAP_ALL_ACCESS, 0, 0, 0);
-    if (s->view) s->dib = CreateDIBSection(NULL, info, DIB_RGB_COLORS, &gdi_bits, s->section, 0);
+    if (s->view) s->dib = CreateDIBSection(NULL, info, DIB_RGB_COLORS, &gdi_bits, s->section, JPT_SURFACE_MARGIN);
     if (s->dib && gdi_bits) return 1;
     if (s->dib) DeleteObject(s->dib);
     if (s->view) UnmapViewOfFile(s->view);
@@ -883,7 +886,8 @@ static HRESULT STDMETHODCALLTYPE s_Lock(IDirectDrawSurface* This, LPRECT rect, L
     describe(s, out, size);
     out->dwFlags |= DDSD_LPSURFACE;
     out->lpSurface = pixel_address(s, rect->left, rect->top);
-    if (s->lock_alias) out->lpSurface = page_alias_view(s->guard_alias) + ((BYTE*)out->lpSurface - s->bits);
+    if (s->lock_alias)
+        out->lpSurface = page_alias_view(s->guard_alias) + JPT_SURFACE_MARGIN + ((BYTE*)out->lpSurface - s->bits);
     if (s->watched) s->exposed = 1;
     s->locked = 1;
     DD_RETURN(DD_OK);

@@ -8,6 +8,7 @@
 #include "ddraw/d3d_legacy.h"
 #include "ddraw/page_guard.h"
 #include "host.h"
+#include "jpt_display.h"
 
 #include <stdio.h>
 
@@ -102,12 +103,13 @@ void d3dr_surface_cpu_access(dd_surface_t* s, int will_write, cpu_access_t acces
     size_t bytes = (size_t)s->pitch * s->height;
     (void)will_write;
     if (s != s_guarded || access != CPU_ACCESS_LOCK) return;
-    if (!s->guard_alias && s->section) s->guard_alias = page_alias_create(s->section, bytes);
+    if (!s->guard_alias && s->section) s->guard_alias = page_alias_create(s->section, JPT_SURFACE_MARGIN + bytes);
     if (s->guard_alias && page_guard_arm_alias(s->guard_alias, guard_touched, s) == PAGE_GUARD_ARMED) {
         s->lock_alias = 1;
         return;
     }
-    if (page_guard_arm(s->bits, bytes, guard_touched, s) != PAGE_GUARD_ARMED) {
+    if ((s->section ? page_guard_arm(s->view, JPT_SURFACE_MARGIN + bytes, guard_touched, s)
+                    : page_guard_arm(s->bits, bytes, guard_touched, s)) != PAGE_GUARD_ARMED) {
         s_immediate++;
         s_readbacks++;
     }
@@ -205,7 +207,8 @@ static void test_back_buffer_lock_waits_for_touch(IDirectDraw4* dd4) {
     CHECK(SUCCEEDED(back->lpVtbl->Lock(back, NULL, &lock, DDLOCK_WAIT, NULL)));
     CHECK(lock.dwWidth == 800 && lock.dwHeight == 600 && lock.lPitch == 1600);
     /* The Lock's pointer is the alias; the host's own view stays usable and touches nothing. */
-    CHECK(s_guarded->guard_alias && (BYTE*)lock.lpSurface == page_alias_view(s_guarded->guard_alias));
+    CHECK(s_guarded->guard_alias &&
+          (BYTE*)lock.lpSurface == page_alias_view(s_guarded->guard_alias) + JPT_SURFACE_MARGIN);
     CHECK(((volatile WORD*)s_guarded->bits)[17] == 0 && s_touched == 0);
     CHECK(SUCCEEDED(back->lpVtbl->Unlock(back, NULL)));
     CHECK(s_immediate == 0 && s_readbacks == 0 && s_untouched == 1 && s_touched == 0);
@@ -239,11 +242,54 @@ static void test_back_buffer_lock_waits_for_touch(IDirectDraw4* dd4) {
     CHECK(SUCCEEDED(back->lpVtbl->Unlock(back, NULL)));
     CHECK(s_touched == 3 && !page_guard_armed());
 
+    /* A top-row span whose left edge rounds below x = 0 stores first one pixel before the alias's pixels. */
+    CHECK(SUCCEEDED(back->lpVtbl->Lock(back, NULL, &lock, DDLOCK_WAIT, NULL)));
+    pixels = (volatile WORD*)lock.lpSurface;
+    pixels[-1] = 0x07E0;
+    pixels[600 * 800] = 0x07E0;
+    CHECK(SUCCEEDED(back->lpVtbl->Unlock(back, NULL)));
+    CHECK(s_touched == 4 && !page_guard_armed());
+    CHECK(SUCCEEDED(back->lpVtbl->GetDC(back, &dc)));
+    CHECK(GetPixel(dc, 0, 0) == RGB(0, 0, 0) && GetPixel(dc, 799, 599) == RGB(0, 0, 0) &&
+          GetPixel(dc, 799, 0) == RGB(0, 0, 0) && GetPixel(dc, 3, 2) == RGB(255, 0, 0));
+    CHECK(SUCCEEDED(back->lpVtbl->ReleaseDC(back, dc)));
+
     s_guarded = NULL;
     back->lpVtbl->Release(back);
     CHECK(front->lpVtbl->Release(front) == 0);
     CHECK(SUCCEEDED(dd4->lpVtbl->RestoreDisplayMode(dd4)));
     CHECK(SUCCEEDED(dd4->lpVtbl->SetCooperativeLevel(dd4, NULL, DDSCL_NORMAL)));
+}
+
+/* The rasteriser's one-pixel store before the first row and after the last, at common sizes and the 3416x1440 mode of
+ * issues #9 and #10: both land in the surface's own margin and the picture GDI sees is unchanged. */
+static void test_surface_margins(IDirectDraw4* dd4, const DDPIXELFORMAT* rgb565) {
+    static const DWORD sizes[][2] = { { 1920, 1080 }, { 2560, 1440 }, { 3416, 1440 } };
+    for (size_t i = 0; i < sizeof sizes / sizeof sizes[0]; i++) {
+        const DWORD w = sizes[i][0], h = sizes[i][1];
+        IDirectDrawSurface4* s = make_surface(dd4, DDSCAPS_OFFSCREENPLAIN | DDSCAPS_3DDEVICE, w, h, rgb565);
+        const dd_surface_t* own;
+        DDSURFACEDESC2 lock;
+        WORD* px;
+        HDC dc;
+        if (!s) continue;
+        own = dd_surface_from(s);
+        CHECK(own && own->section && own->bits == own->view + JPT_SURFACE_MARGIN);
+        memset(&lock, 0, sizeof lock);
+        lock.dwSize = sizeof lock;
+        CHECK(SUCCEEDED(s->lpVtbl->Lock(s, NULL, &lock, DDLOCK_WAIT, NULL)) && lock.lPitch == (LONG)(w * 2));
+        px = (WORD*)lock.lpSurface;
+        px[-1] = 0xFFFF;
+        px[(size_t)w * h] = 0xFFFF;
+        px[0] = 0xF800;
+        px[(size_t)w * h - 1] = 0x001F;
+        CHECK(SUCCEEDED(s->lpVtbl->Unlock(s, NULL)));
+        CHECK(SUCCEEDED(s->lpVtbl->GetDC(s, &dc)));
+        CHECK(GetPixel(dc, 0, 0) == RGB(255, 0, 0) && GetPixel(dc, (int)w - 1, (int)h - 1) == RGB(0, 0, 255));
+        CHECK(GetPixel(dc, (int)w - 1, 0) == RGB(0, 0, 0) && GetPixel(dc, 0, (int)h - 1) == RGB(0, 0, 0));
+        CHECK(SUCCEEDED(s->lpVtbl->ReleaseDC(s, dc)));
+        CHECK(s->lpVtbl->Release(s) == 0);
+    }
 }
 
 int main(void) {
@@ -290,6 +336,7 @@ int main(void) {
     rgb565.dwRBitMask = 0xF800;
     rgb565.dwGBitMask = 0x07E0;
     rgb565.dwBBitMask = 0x001F;
+    test_surface_margins(dd4, &rgb565);
     back = make_surface(dd4, DDSCAPS_OFFSCREENPLAIN | DDSCAPS_3DDEVICE, 640, 480, &rgb565);
     z = make_surface(dd4, DDSCAPS_ZBUFFER | DDSCAPS_VIDEOMEMORY, 640, 480, &zpf);
     CHECK(back && z);

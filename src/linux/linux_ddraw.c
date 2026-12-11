@@ -289,13 +289,18 @@ static uint32_t convert_pixel(uint32_t v, const uint32_t from[8], const uint32_t
 
 /* ---- surface storage ---- */
 
+static uint32_t pixel_margin(const surface_t* s) {
+    return (s->caps & (DDSCAPS_TEXTURE | DDSCAPS_ZBUFFER)) ? 0u : JPT_SURFACE_MARGIN;
+}
+
 static int alloc_pixels(surface_t* s) {
-    uint32_t bytes = (uint32_t)format_bytes(s->pf);
+    uint32_t bytes = (uint32_t)format_bytes(s->pf), margin = pixel_margin(s), block;
     uint64_t size;
     s->pitch = (int32_t)((s->width * bytes + 3u) & ~3u);
     size = (uint64_t)(uint32_t)s->pitch * s->height;
     if (!bytes || size > 0x40000000u) return 0;
-    s->bits = gm_heap_alloc((uint32_t)size, 1);
+    block = gm_heap_alloc((uint32_t)size + 2u * margin, 1);
+    s->bits = block ? block + margin : 0;
     return s->bits != 0;
 }
 
@@ -323,7 +328,7 @@ static void free_surface(int slot) {
     surface_t* s = surf(slot);
     int z = s->zbuffer;
     lx_d3d_surface_freed(slot);
-    if (s->bits) gm_heap_free(s->bits);
+    if (s->bits) gm_heap_free(s->bits - pixel_margin(s));
     if (dev(s->device)->surfaces > 0) dev(s->device)->surfaces--;
     gm_heap_free(s_obj[slot].faces);
     s_obj[slot].used = 0;

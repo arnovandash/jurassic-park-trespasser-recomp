@@ -4,6 +4,7 @@
  * change, stale objects, the presented frame reaching the (virtual) host window unconverted, and the primary's gamma ramp. */
 #include <stdlib.h>
 
+#include "jpt_display.h"
 #include "linux_d3d.h"
 #include "linux_ddraw.h"
 #include "linux_user32.h"
@@ -159,8 +160,10 @@ static void test_flip_chain(void) {
     CHECK(lock(s_back, locked) == 0, "Lock the back buffer");
     back_bits = rd(locked + 36);
     pitch = rd(locked + 16);
-    CHECK(pitch == W * 2 && back_bits != 0 && gm_heap_ok(back_bits) && (rd(locked + 4) & 0x800) != 0,
+    CHECK(pitch == W * 2 && back_bits != 0 && gm_heap_ok(back_bits - JPT_SURFACE_MARGIN) && (rd(locked + 4) & 0x800) != 0,
           "Lock hands the guest an address in guest memory with the pitch (0x%08X)", back_bits);
+    CHECK(gm_ptr_checked(back_bits - JPT_SURFACE_MARGIN, W * H * 2 + 2 * JPT_SURFACE_MARGIN, 1) != NULL,
+          "the back buffer owns a margin before its first row and after its last");
     CHECK(lock(s_back, g_scratch + 0x2500) == DDERR_SURFACEBUSY, "a locked surface is busy");
     CHECK(com(s_front, S_FLIP, 3, 0u, 1u) == DDERR_SURFACEBUSY, "a chain with a locked member does not flip");
     px = (uint16_t*)gm_ptr_checked(back_bits, W * H * 2, 1);
@@ -170,6 +173,9 @@ static void test_flip_chain(void) {
             px[y * W + x] = p;
             expect[(y * W + x) * 2] = (uint8_t)p, expect[(y * W + x) * 2 + 1] = (uint8_t)(p >> 8);
         }
+    /* The span rasteriser's top-row store one pixel left of x = 0, and its counterpart past the last row. */
+    gp_write_u32(back_bits - 4, 0xFFFFFFFFu);
+    gp_write_u32(back_bits + W * H * 2, 0xFFFFFFFFu);
     CHECK(com(s_back, S_UNLOCK, 2, back_bits) == 0 && com(s_back, S_UNLOCK, 2, back_bits) == DDERR_NOTLOCKED, "Unlock, once");
 
     lock(s_front, locked);

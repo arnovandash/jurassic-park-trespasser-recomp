@@ -2701,11 +2701,12 @@ static void settle_deferred(void) {
 static page_guard_result_t arm_lock_guard(vk_win_target_t* t) {
     dd_surface_t* s = t->surface;
     size_t bytes = (size_t)s->pitch * s->height;
-    if (!s->guard_alias && s->section) s->guard_alias = page_alias_create(s->section, bytes);
+    if (!s->guard_alias && s->section) s->guard_alias = page_alias_create(s->section, JPT_SURFACE_MARGIN + bytes);
     if (s->guard_alias && page_guard_arm_alias(s->guard_alias, deferred_touched, t) == PAGE_GUARD_ARMED) {
         s->lock_alias = 1;
         return PAGE_GUARD_ARMED;
     }
+    if (s->section) return page_guard_arm(s->view, JPT_SURFACE_MARGIN + bytes, deferred_touched, t);
     return page_guard_arm(s->bits, bytes, deferred_touched, t);
 }
 
