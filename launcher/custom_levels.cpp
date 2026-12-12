@@ -450,6 +450,10 @@ void FinishAnalysis(PackageAnalysis& a, const PackageSource& source, std::vector
             for (const ScriptUse& use : facts.scripts) a.script_references.push_back({scene.file, use.class_name, use.object, use.action});
     PlaceMapPictures(a, source, scenes);
     SizeHeaps(a, scenes);
+    if (!a.ai_activity_ex_explicit) {
+        if (MostOf(scenes, "act_jump")) a.ai_activity_ex |= JPT_AI_ACT_JUMP;
+        if (MostOf(scenes, "act_die")) a.ai_activity_ex |= JPT_AI_ACT_DIE;
+    }
 
     // The setting is used only when a level ends the game (ActionType 31) or a script does (SignalGameCompleted).
     bool end_game = std::any_of(scenes.begin(), scenes.end(), [](const LevelScene& scene) {
@@ -2061,6 +2065,13 @@ std::string ArchiveSha256(const fs::path& archive) { return HashFile(archive); }
 
 std::vector<std::string> RequiredFeatures(const PackageAnalysis& a, const LevelScene& scene) {
     std::set<std::string> names(a.required.begin(), a.required.end());
+    const auto ai_activity = [&](unsigned bit, const char* count, const char* feature) {
+        if ((a.ai_activity_ex & bit) && (a.ai_activity_ex_explicit || std::any_of(scene.worlds.begin(), scene.worlds.end(), [count](const auto& world) {
+            return world.second.count(count) != 0;
+        }))) names.insert(feature);
+    };
+    ai_activity(JPT_AI_ACT_JUMP, "act_jump", "CE_ACT_JUMP");
+    ai_activity(JPT_AI_ACT_DIE, "act_die", "CE_ACT_DIE");
     for (const auto& [world, facts] : scene.worlds)
         for (const std::string& name : RequiredByWorld(facts)) names.insert(name);
     if (scene.version > JPT_SCENE_VERSION_OWN) names.insert(scene.version >= JPT_SCENE_VERSION_SCRIPTS ? "CE_SCN_26" : "CE_SCN_23_25");

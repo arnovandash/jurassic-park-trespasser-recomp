@@ -203,6 +203,78 @@ static void test_input(void) {
     lx_shutdown_reset();
 }
 
+static void test_console_keys(void) {
+    const uint32_t msg = g_scratch + 0x800;
+    send_event(LX_EV_KEY, 0, 0, 0xA2, 1);
+    send_event(LX_EV_KEY, 0, 0, 0xA3, 1);
+    send_event(LX_EV_KEY, 0, 0, 0xA2, 0);
+    CHECK(U32(PeekMessageA, 5, msg, 0u, 0u, 0u, 1u) && rd(msg + 8) == 0x11,
+          "the guest receives the generic VK_CONTROL for either Ctrl key");
+    CHECK(U32(GetKeyState, 1, 0x11u) && U32(GetAsyncKeyState, 1, 0xA3u) && !U32(GetAsyncKeyState, 1, 0xA2u),
+          "right Ctrl remains held when left Ctrl is released");
+
+    send_event(LX_EV_KEY, 0, 0, 'W', 1);
+    send_event(LX_EV_FOCUS, 0, 0, 0, 0);
+    for (int i = 0; i < 16 && U32(PeekMessageA, 5, msg, 0u, 0u, 0u, 1u); i++) {}
+    CHECK(!U32(GetKeyState, 1, 0x11u) && !U32(GetAsyncKeyState, 1, 0xA3u) && !U32(GetAsyncKeyState, 1, (uint32_t)'W'),
+          "focus loss clears both the modifier and gameplay key state");
+
+    send_event(LX_EV_FOCUS, 0, 0, 0, 1);
+    for (int i = 0; i < 16 && U32(PeekMessageA, 5, msg, 0u, 0u, 0u, 1u); i++) {}
+    const lx_event_t text = { .kind = LX_EV_CHAR, .text = "LoC 12" };
+    lx_virtual_queue_event(&text);
+    for (const char* p = text.text; *p; ++p) {
+        CHECK(U32(PeekMessageA, 5, msg, 0u, 0x102u, 0x102u, 1u) && rd(msg + 8) == (uint32_t)*p,
+              "the same text event delivers %c to the guest edit box", *p);
+    }
+}
+
+static void test_console_dispatch(void) {
+    const uint32_t msg = g_scratch + 0x800;
+    const unsigned fullscreen = lx_virtual_state()->fullscreen_toggles;
+    const lx_event_t f11 = { .kind = LX_EV_KEY, .vk = 0x7A, .down = 1, .modifiers_valid = 1, .ctrl = 1 };
+    lx_event_t repeat = f11;
+    repeat.repeat = 1;
+    g_fake_wp_count = 0;
+    g_fake_wp_async_ctrl_thunk = hle_resolve("user32.dll", "GetAsyncKeyState", 0, NULL);
+    for (unsigned order = 0; order < 2; ++order) {
+        const uint32_t ctrl = order ? 0xA3 : 0xA2;
+        unsigned downs = 0, ups = 0;
+        send_event(LX_EV_KEY, 0, 0, ctrl, 1);
+        lx_virtual_queue_event(&f11);
+        lx_virtual_queue_event(&repeat);
+        send_event(LX_EV_KEY, 0, 0, order ? 0x7A : ctrl, 0);
+        send_event(LX_EV_KEY, 0, 0, order ? ctrl : 0x7A, 0);
+        for (int i = 0; i < 16 && U32(PeekMessageA, 5, msg, 0u, 0u, 0u, 1u); i++) {
+            if (rd(msg + 8) != 0x7A) continue;
+            if (rd(msg + 4) == WM_KEYDOWN) {
+                const unsigned log = g_fake_wp_count;
+                ++downs;
+                CHECK(!U32(GetAsyncKeyState, 1, 0x11u), "Ctrl is physically up before the queued F11 is dispatched");
+                CHECK(U32(DispatchMessageA, 1, msg) == 0x8000u, "the retail handler sees the Ctrl state of the F11 key-down");
+                CHECK(log < FAKE_WNDPROC_LOG && !(g_fake_wp_lparam[log] & (1u << 25)), "the private modifier bit stays out of the guest lParam");
+                CHECK(!U32(GetAsyncKeyState, 1, 0x11u), "the dispatch-only Ctrl state ends with the window procedure");
+            } else if (rd(msg + 4) == WM_KEYUP) {
+                ++ups;
+            }
+        }
+        CHECK(downs == 1 && ups == 1 && lx_virtual_state()->fullscreen_toggles == fullscreen,
+              "Ctrl+F11 delivers one down and one up for release order %u, with repeat dropped and no fullscreen toggle (%u, %u)", order, downs, ups);
+        CHECK(!U32(GetAsyncKeyState, 1, ctrl) && !U32(GetAsyncKeyState, 1, 0x7Au), "both keys are released after dispatch");
+    }
+    g_fake_wp_async_ctrl_thunk = 0;
+
+    lx_virtual_queue_event(&f11);
+    CHECK(U32(PeekMessageA, 5, msg, 0u, WM_KEYDOWN, WM_KEYDOWN, 1u) && rd(msg + 8) == 0x7A && U32(GetAsyncKeyState, 1, 0x7Au),
+          "F11 down is held after reaching the guest with the event's Ctrl modifier");
+    send_event(LX_EV_KEY, 0, 0, 0x12, 1);
+    send_event(LX_EV_KEY, 0, 0, 0x7A, 0);
+    CHECK(!U32(PeekMessageA, 5, msg, 0u, 0x105u, 0x105u, 1u) && !U32(GetAsyncKeyState, 1, 0x7Au),
+          "a host-consumed F11 key-up with Alt held still releases F11 in GetAsyncKeyState");
+    send_event(LX_EV_KEY, 0, 0, 0x12, 0);
+    for (int i = 0; i < 16 && U32(PeekMessageA, 5, msg, 0u, 0u, 0u, 1u); i++) {}
+}
+
 static void test_cursor_and_clip(void) {
     uint32_t rect = g_scratch + 0xA00;
     uint32_t r[4] = { 0, 0, 640, 480 };
@@ -311,6 +383,8 @@ int main(void) {
     test_classes_and_messages();
     test_window_creation();
     test_message_queue();
+    test_console_keys();
+    test_console_dispatch();
     test_timers();
     test_input();
     test_cursor_and_clip();

@@ -60,6 +60,8 @@ enum { PM_REMOVE = 1 };
 enum { SC_CLOSE = 0xF060 };
 enum { GWL_WNDPROC = -4, GWL_HINSTANCE = -6, GWL_ID = -12, GWL_STYLE = -16, GWL_EXSTYLE = -20, GWL_USERDATA = -21 };
 enum { MB_TYPEMASK = 0xF };
+enum { VK_CONTROL_ = 0x11, VK_F11_ = 0x7A, VK_LCONTROL_ = 0xA2, VK_RCONTROL_ = 0xA3 };
+#define CONSOLE_CTRL (1u << 25)
 
 typedef struct {
     int used;
@@ -105,6 +107,7 @@ static uint32_t s_cursor;
 static uint32_t s_clip[4];
 static int s_clipped;
 static uint8_t s_keys[256];
+static int s_console_ctrl;
 static int s_buttons;
 static unsigned s_idle_limit, s_empty_peeks;
 static uint64_t s_last_click_ms;
@@ -121,6 +124,7 @@ void hle_user32_init(void) {
     memset(s_timer, 0, sizeof s_timer);
     memset(s_message_name, 0, sizeof s_message_name);
     memset(s_keys, 0, sizeof s_keys);
+    s_console_ctrl = 0;
     memset(s_clip, 0, sizeof s_clip);
     s_next_generation = 1;
     s_qhead = s_qcount = 0;
@@ -296,6 +300,11 @@ static void release_mouse_button(uint32_t target, uint32_t vk) {
     if (target) lx_user32_post(target, mouse_button_down_message(vk) + 1, key_state_flags(), mouse_lparam(s_cursor_x, s_cursor_y));
 }
 
+static void post_char(uint32_t target, uint32_t ch) {
+    if (lx_features_running() && ch < 128u && debug_menu_char((char)ch)) return;
+    if (target) lx_user32_post(target, WM_CHAR, ch, 1);
+}
+
 static void translate_event(const lx_event_t* ev) {
     uint32_t target = input_target();
     window_t* w = window_of(target);
@@ -304,30 +313,39 @@ static void translate_event(const lx_event_t* ev) {
         lx_shutdown_request(ev->vk == 1 ? LX_QUIT_ALT_F4 : LX_QUIT_WINDOW);
         break;
     case LX_EV_KEY: {
-        int alt = (s_keys[0x12] & 0x80) != 0, was_down = (s_keys[ev->vk & 0xFF] & 0x80) != 0;
-        uint32_t lp = 1u | ((ev->scancode & 0xFFu) << 16);
-        unsigned msg = ev->down ? (alt || ev->vk == 0x12 ? WM_SYSKEYDOWN : WM_KEYDOWN) : (alt || ev->vk == 0x12 ? WM_SYSKEYUP : WM_KEYUP);
-        if (ev->down && !ev->synthetic) lx_gamepad_note_keyboard();
-        if (lx_hostkeys_filter(msg, ev->vk, ev->repeat, (s_keys[0x10] & 0x80) != 0, (s_keys[0x11] & 0x80) != 0, alt)) {
-            if (!ev->down) s_keys[ev->vk & 0xFF] = 0;
-            break;
+        uint32_t vk = ev->vk & 0xFFu;
+        const int alt = (s_keys[0x12] & 0x80) != 0;
+        const int side_ctrl = vk == VK_LCONTROL_ || vk == VK_RCONTROL_;
+        if (side_ctrl) {
+            s_keys[vk] = ev->down ? 0x80 : 0;
+            vk = VK_CONTROL_;
         }
-        if (!ev->synthetic &&
-            gamepad_menu_key_event(ev->vk, ev->down, ev->repeat, (s_keys[0x10] & 0x80) != 0, (s_keys[0x11] & 0x80) != 0,
-                               (uint32_t)jpt_time_ms()))
+        const int was_down = (s_keys[vk] & 0x80) != 0;
+        const int ctrl = ev->modifiers_valid ? ev->ctrl : (s_keys[VK_CONTROL_] & 0x80) != 0;
+        const int console = vk == VK_F11_ && (ctrl || (!ev->down && was_down));
+        uint32_t lp = 1u | ((ev->scancode & 0xFFu) << 16);
+        const unsigned msg = ev->down ? (alt || vk == 0x12 ? WM_SYSKEYDOWN : WM_KEYDOWN) : (alt || vk == 0x12 ? WM_SYSKEYUP : WM_KEYUP);
+        if (side_ctrl) s_keys[VK_CONTROL_] = s_keys[VK_LCONTROL_] | s_keys[VK_RCONTROL_];
+        else if (!ev->down) s_keys[vk] = 0;
+        if (ev->down && !ev->synthetic) lx_gamepad_note_keyboard();
+        if (lx_hostkeys_filter(msg, vk, ev->repeat, (s_keys[0x10] & 0x80) != 0, ctrl || console, alt))
             break;
-        s_keys[ev->vk & 0xFF] = ev->down ? 0x80 : 0;
+        if (!ev->synthetic &&
+            gamepad_menu_key_event(vk, ev->down, ev->repeat, (s_keys[0x10] & 0x80) != 0, ctrl, (uint32_t)jpt_time_ms()))
+            break;
+        if (ev->down && !side_ctrl) s_keys[vk] = 0x80;
         if (ev->down && was_down) lp |= 1u << 30;
         if (!ev->down) lp |= (1u << 30) | (1u << 31);
-        if (alt || ev->vk == 0x12) lp |= 1u << 29;
-        if (w) lx_user32_post(target, ev->down ? (alt || ev->vk == 0x12 ? WM_SYSKEYDOWN : WM_KEYDOWN)
-                                               : (alt || ev->vk == 0x12 ? WM_SYSKEYUP : WM_KEYUP),
-                              ev->vk, lp);
+        if (alt || vk == 0x12) lp |= 1u << 29;
+        if (console && msg == WM_KEYDOWN) lp |= CONSOLE_CTRL;
+        if (w) lx_user32_post(target, msg, vk, lp);
         break;
     }
     case LX_EV_CHAR:
-        if (lx_features_running() && ev->vk < 128u && debug_menu_char((char)ev->vk)) break;
-        if (w) lx_user32_post(target, WM_CHAR, ev->vk, 1);
+        if (ev->text) {
+            for (const unsigned char* p = (const unsigned char*)ev->text; *p; p++)
+                if (*p >= 0x20 && *p < 0x7F) post_char(target, *p);
+        } else post_char(target, ev->vk);
         break;
     case LX_EV_MOUSE_MOVE: {
         int gx = ev->x, gy = ev->y;
@@ -392,6 +410,7 @@ static void translate_event(const lx_event_t* ev) {
         break;
     case LX_EV_FOCUS:
         if (!ev->down) {
+            memset(s_keys, 0, sizeof s_keys);
             for (uint32_t vk = 1; vk <= 4; vk <<= 1)
                 if (s_buttons & vk) release_mouse_button(w ? target : 0, vk);
             s_last_click_message = 0;
@@ -1013,6 +1032,7 @@ static uint64_t u_TranslateAcceleratorA(const uint32_t* a, void* u) {
 
 static uint64_t u_DispatchMessageA(const uint32_t* a, void* u) {
     uint32_t m[7];
+    const int previous = s_console_ctrl;
     (void)u;
     if (!gp_copy_in(m, a[0], sizeof m)) return 0;
     if (m[1] == WM_TIMER && m[3]) {
@@ -1027,7 +1047,14 @@ static uint64_t u_DispatchMessageA(const uint32_t* a, void* u) {
             send_to(w, WM_ERASEBKGND, 0, 0);
         }
     }
-    return lx_user32_send(m[0], m[1], m[2], m[3]);
+    /* The retail handler polls Ctrl after the backend may already have delivered its key-up. */
+    if (m[1] == WM_KEYDOWN && m[2] == VK_F11_ && (m[3] & CONSOLE_CTRL)) {
+        s_console_ctrl = 1;
+        m[3] &= ~CONSOLE_CTRL;
+    }
+    const uint64_t result = lx_user32_send(m[0], m[1], m[2], m[3]);
+    s_console_ctrl = previous;
+    return result;
 }
 
 static uint64_t u_PostQuitMessage(const uint32_t* a, void* u) {
@@ -1151,7 +1178,7 @@ static int key_down(uint32_t vk) {
 
 static uint64_t u_GetAsyncKeyState(const uint32_t* a, void* u) {
     (void)u;
-    return key_down(a[0]) ? 0x8000u : 0;
+    return (a[0] == VK_CONTROL_ && s_console_ctrl) || key_down(a[0]) ? 0x8000u : 0;
 }
 
 static uint64_t u_GetKeyState(const uint32_t* a, void* u) {

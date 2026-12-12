@@ -33,6 +33,7 @@ extern const unsigned g_fake_table_count;
 #define FAKE_WNDPROC_LOG 256
 extern uint32_t g_fake_wp_hwnd[FAKE_WNDPROC_LOG], g_fake_wp_msg[FAKE_WNDPROC_LOG], g_fake_wp_wparam[FAKE_WNDPROC_LOG], g_fake_wp_lparam[FAKE_WNDPROC_LOG];
 extern unsigned g_fake_wp_count;
+extern uint32_t g_fake_wp_async_ctrl_thunk;
 /* A (pointer, context) stdcall callback that counts its calls and answers 1; the first pointer argument's first dword is saved. */
 extern unsigned g_fake_enum_count;
 extern uint32_t g_fake_enum_first_dword[64];

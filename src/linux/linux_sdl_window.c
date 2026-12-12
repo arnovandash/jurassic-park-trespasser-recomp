@@ -50,7 +50,8 @@ static uint32_t vk_of(SDL_Scancode sc) {
     case SDL_SCANCODE_TAB: return 0x09;
     case SDL_SCANCODE_SPACE: return 0x20;
     case SDL_SCANCODE_LSHIFT: case SDL_SCANCODE_RSHIFT: return 0x10;
-    case SDL_SCANCODE_LCTRL: case SDL_SCANCODE_RCTRL: return 0x11;
+    case SDL_SCANCODE_LCTRL: return 0xA2;
+    case SDL_SCANCODE_RCTRL: return 0xA3;
     case SDL_SCANCODE_LALT: case SDL_SCANCODE_RALT: return 0x12;
     case SDL_SCANCODE_CAPSLOCK: return 0x14;
     case SDL_SCANCODE_PAGEUP: return 0x21;
@@ -323,11 +324,13 @@ static int sdl_next_event(lx_window_backend_t* b, int timeout_ms, lx_event_t* ev
             }
             if (!vk) break;
             ev->kind = LX_EV_KEY, ev->vk = vk, ev->scancode = (uint32_t)e.key.scancode, ev->down = e.key.down, ev->repeat = e.key.repeat;
+            ev->modifiers_valid = 1;
+            ev->ctrl = (e.key.mod & SDL_KMOD_CTRL) != 0;
             return 1;
         }
         case SDL_EVENT_TEXT_INPUT:
-            if (e.text.text && (unsigned char)e.text.text[0] >= 0x20 && (unsigned char)e.text.text[0] < 0x7F) {
-                ev->kind = LX_EV_CHAR, ev->vk = (unsigned char)e.text.text[0];
+            if (e.text.text && e.text.text[0]) {
+                ev->kind = LX_EV_CHAR, ev->text = e.text.text;
                 return 1;
             }
             break;

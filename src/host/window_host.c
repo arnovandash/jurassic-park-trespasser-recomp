@@ -1285,8 +1285,11 @@ static int is_user_input(UINT msg) {
     return (msg >= WM_KEYFIRST && msg <= WM_KEYLAST) || (msg >= WM_MOUSEFIRST && msg <= WM_MOUSELAST);
 }
 
+static __declspec(thread) int s_console_ctrl;
+
 static LRESULT CALLBACK host_proc(HWND window, UINT msg, WPARAM wparam, LPARAM lparam) {
     LRESULT result;
+    const int previous_console_ctrl = s_console_ctrl;
     if (shutdown_host_driving(&s.shutdown) && is_user_input(msg))
         return msg == WM_SYSKEYDOWN || msg == WM_SYSKEYUP || msg == WM_SYSCHAR ? 0 : DefWindowProcA(window, msg, wparam, lparam);
     switch (msg) {
@@ -1445,7 +1448,10 @@ static LRESULT CALLBACK host_proc(HWND window, UINT msg, WPARAM wparam, LPARAM l
         if (virtual_input_active() && !route_mouse(msg, &lparam)) return 0;
         break;
     }
+    /* Only Ctrl+F11 passes handle_key on key-down. The guest polls the modifier again. */
+    if (msg == WM_KEYDOWN && wparam == VK_F11) s_console_ctrl = 1;
     result = CallWindowProcA(window_message_skips_sdl(msg) ? s.game_proc : s.next, window, msg, wparam, lparam);
+    s_console_ctrl = previous_console_ctrl;
     /* SDL shows its own cursor when the window gains focus. */
     if (msg == WM_ACTIVATE || msg == WM_SETFOCUS) refresh_pointer_shape();
     if (msg == WM_NCDESTROY) {
@@ -1916,6 +1922,12 @@ void shim_PeekMessageA(void) {
     }
     g_eax = (uint32_t)got;
     GUEST_RETURN_STDCALL(5);
+}
+
+void shim_GetAsyncKeyState(void) {
+    const int key = (int)GUEST_ARG(0);
+    g_eax = key == VK_CONTROL && s_console_ctrl ? 0x8000u : (uint16_t)GetAsyncKeyState(key);
+    GUEST_RETURN_STDCALL(1);
 }
 
 /* While the host leads the game out its pump must return even when the window is minimised or

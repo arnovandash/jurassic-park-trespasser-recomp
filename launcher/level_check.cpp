@@ -30,7 +30,6 @@ LevelIssue FaultIssue(const jpt_groff_fault_t& f, const std::string& subject) {
     return {f.code, subject, std::to_string(f.value) + " where the engine takes " + std::to_string(f.limit) + ", in " + std::to_string(f.count) + " place(s)", IssuePolicy::kUnsupported};
 }
 
-constexpr char kCacheHead[] = "level-check 11";
 
 struct Closer {
     void operator()(jpt_groff_t* g) const { jpt_groff_close(g); }
@@ -189,7 +188,7 @@ WorldChecker::WorldChecker(const LevelFiles& files) : files_(files) {
     if (files_.package_dir.empty() || !ReadWhole(files_.package_dir / JPT_CUSTOM_LEVEL_GENERATED_DIR / kCacheFile, 4 << 20, text)) return;
     std::stringstream in(text);
     std::string line, key, body;
-    if (!std::getline(in, line) || line != kCacheHead) return;
+    if (!std::getline(in, line) || line != kWorldCheckFormat) return;
     const auto keep = [&] {
         WorldFacts facts;
         if (!key.empty() && ReadWorldFacts(body, facts)) known_[key] = std::move(facts);
@@ -209,7 +208,7 @@ WorldChecker::~WorldChecker() {
     if (fs::is_symlink(fs::symlink_status(folder, ec)) || fs::is_symlink(fs::symlink_status(file, ec))) return;
     fs::create_directories(folder, ec);
     std::ofstream out(file, std::ios::binary | std::ios::trunc);
-    out << kCacheHead << "\n";
+    out << kWorldCheckFormat << "\n";
     for (const std::string& key : used_) out << "world " << key << "\n" << WorldFactsText(known_[key]);
 }
 
@@ -346,6 +345,8 @@ WorldFacts WorldChecker::Read(const WorldRequest& request) {
                     {"points", (unsigned long)report.points}, {"vertices", (unsigned long)report.vertices}, {"faces", (unsigned long)report.faces},      {"largest_mesh", report.largest_mesh},
                     {"terrains", report.terrains},   {"mesh_build", report.mesh_build}, {"mesh_bytes", (unsigned long)std::min<uint64_t>(report.mesh_bytes, 0xFFFFFFFFu)}};
     if (report.scripts_overflow) facts.counts["script_classes_unread"] = 1;
+    if (report.act_jump) facts.counts["act_jump"] = report.act_jump;
+    if (report.act_die) facts.counts["act_die"] = report.act_die;
     for (unsigned i = 0; i < report.fault_count; ++i) {
         const jpt_groff_fault_t& f = report.faults[i];
         facts.faults.push_back(FaultIssue(f, f.subject));

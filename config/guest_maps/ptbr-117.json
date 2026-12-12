@@ -452,6 +452,13 @@
    "via": "hash",
    "where": "src/host/active_ai.c:57"
   },
+  "0042C460": {
+   "class": "identical",
+   "to": "006256B0",
+   "function": "0042C460",
+   "via": "hash",
+   "where": "src/host/ai_activities.c:15"
+  },
   "004329A0": {
    "class": "identical",
    "to": "00621C50",

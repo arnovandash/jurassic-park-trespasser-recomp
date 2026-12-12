@@ -171,12 +171,13 @@ static void queue_typed(uint32_t vk) {
     queue_key_state(vk, 0);
 }
 
-/* Ctrl is held while the game handles F11 (it reads GetAsyncKeyState): the chord is spread over frames as a keyboard does. */
-static void ctrl_f11_step(unsigned step) {
-    if (step == 0) queue_key_state(0x11, 1);
-    if (step == 5) queue_key_state(0x7A, 1);
-    if (step == 10) queue_key_state(0x7A, 0);
-    if (step == 15) queue_key_state(0x11, 0);
+static void ctrl_f11(uint32_t ctrl) {
+    const lx_event_t repeat = { .kind = LX_EV_KEY, .vk = 0x7A, .down = 1, .repeat = 1 };
+    queue_key_state(ctrl, 1);
+    queue_key_state(0x7A, 1);
+    lx_virtual_queue_event(&repeat);
+    queue_key_state(ctrl, 0);
+    queue_key_state(0x7A, 0);
 }
 
 #define GAMEWND_CONSOLE 0x38u
@@ -260,7 +261,7 @@ static int region_counts(const char* path, int x0, int y0, int x1, int y1, int* 
 static void console_steps(unsigned frame, state_t* s) {
     const unsigned e = s->frames;
     if (frame == e - 520) s->console_ammo_before = read_byte(AMMO_FLAGS_VA);
-    if (frame >= e - 520 && frame <= e - 505) ctrl_f11_step(frame - (e - 520));
+    if (frame == e - 520) ctrl_f11(0xA2);
     if (frame == e - 500) {
         s->console_shown = console_control() != 0 && (read32(console_control() + 8u) & 4u) != 0;
         s->console_input_open = game_input_enabled();
@@ -286,7 +287,7 @@ static void console_steps(unsigned frame, state_t* s) {
     }
     if (frame == e - 470) queue_typed(0x0D);
     if (frame == e - 450) s->console_ammo_after = read_byte(AMMO_FLAGS_VA);
-    if (frame >= e - 440 && frame <= e - 425) ctrl_f11_step(frame - (e - 440));
+    if (frame == e - 440) ctrl_f11(0xA3);
     if (frame == e - 420) {
         s->console_closed = console_control() != 0 && (read32(console_control() + 8u) & 4u) == 0;
         s->console_input_closed = game_input_enabled();
@@ -382,7 +383,7 @@ static void click_new_game(unsigned frame, unsigned first);
 static void commands_hook(unsigned frame, void* user) {
     commands_state_t* s = (commands_state_t*)user;
     click_new_game(frame, MENU_FRAMES);
-    if (frame >= CMD_FIRST - 40u && frame <= CMD_FIRST - 25u) ctrl_f11_step(frame - (CMD_FIRST - 40u));
+    if (frame == CMD_FIRST - 40u) ctrl_f11(0xA3);
     if (frame == CMD_FIRST - 2u) {
         s->shown = console_control() != 0 && (read32(console_control() + 8u) & 4u) != 0;
         read_game(&s->before);
@@ -588,10 +589,10 @@ static int red_pixels(const char* path) {
 static void bones_steps(unsigned frame, state_t* s) {
     const unsigned e = s->frames;
     if (frame == e - 410) s->bones_off_red = red_pixels("build/linux_features_bones_off.ppm");
-    if (frame >= e - 400 && frame <= e - 385) ctrl_f11_step(frame - (e - 400));
+    if (frame == e - 400) ctrl_f11(0xA2);
     if (frame >= e - 380 && frame < e - 375) type_char("BONES"[frame - (e - 380)]);
     if (frame == e - 370) queue_typed(0x0D);
-    if (frame >= e - 360 && frame <= e - 345) ctrl_f11_step(frame - (e - 360));
+    if (frame == e - 360) queue_key_state(0x1B, 1), queue_key_state(0x1B, 0);
     if (frame == e - 300) {
         const uint32_t physics = read32(PHYSICS_SYSTEM_VA);
         s->bones_flag = physics ? read_byte(physics + SHOW_BONES) : -1;

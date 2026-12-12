@@ -23,14 +23,18 @@ static int g_checks, g_failures;
         }                                                                                                               \
     } while (0)
 
+static SDL_Window* only_window(void);
+
 static void push_key(SDL_Scancode scancode, int down, SDL_Keymod mod) {
     SDL_Event e;
     memset(&e, 0, sizeof e);
     e.type = down ? SDL_EVENT_KEY_DOWN : SDL_EVENT_KEY_UP;
+    e.key.windowID = SDL_GetWindowID(only_window());
     e.key.scancode = scancode;
+    e.key.key = SDL_GetKeyFromScancode(scancode, mod, false);
     e.key.down = down != 0;
     e.key.mod = mod;
-    SDL_PushEvent(&e);
+    CHECK(SDL_PushEvent(&e), "SDL queues scancode %d (down %d): %s", scancode, down, SDL_GetError());
 }
 
 static void push_motion(float x, float y, uint64_t timestamp) {
@@ -111,6 +115,42 @@ static SDL_Window* only_window(void) {
     SDL_Window* window = windows && count > 0 ? windows[0] : NULL;
     SDL_free(windows);
     return window;
+}
+
+static void test_ctrl_events(void) {
+    lx_window_backend_t* b = open_window();
+    lx_event_t ev;
+    CHECK(b != NULL, "the Ctrl event fixture opens");
+    if (!b) return;
+    SDL_PumpEvents();
+    SDL_FlushEvents(SDL_EVENT_FIRST, SDL_EVENT_LAST);
+    SDL_SetModState(SDL_KMOD_NONE);
+    push_key(SDL_SCANCODE_LCTRL, 1, SDL_KMOD_LCTRL);
+    push_key(SDL_SCANCODE_RCTRL, 1, SDL_KMOD_CTRL);
+    push_key(SDL_SCANCODE_LCTRL, 0, SDL_KMOD_RCTRL);
+    push_key(SDL_SCANCODE_F11, 1, SDL_KMOD_RCTRL);
+    push_key(SDL_SCANCODE_RCTRL, 0, SDL_KMOD_NONE);
+    push_key(SDL_SCANCODE_F11, 0, SDL_KMOD_NONE);
+    CHECK(!(SDL_GetModState() & SDL_KMOD_CTRL), "the SDL modifier state is already up before queued events are read");
+    ev = next(b);
+    CHECK(ev.kind == LX_EV_KEY && ev.vk == 0xA2 && ev.down && ev.ctrl && ev.modifiers_valid,
+          "left Ctrl has its own virtual key (kind %d vk 0x%X)", ev.kind, ev.vk);
+    ev = next(b);
+    CHECK(ev.kind == LX_EV_KEY && ev.vk == 0xA3 && ev.down && ev.ctrl && ev.modifiers_valid,
+          "right Ctrl has its own virtual key (kind %d vk 0x%X)", ev.kind, ev.vk);
+    ev = next(b);
+    CHECK(ev.kind == LX_EV_KEY && ev.vk == 0xA2 && !ev.down && ev.ctrl && ev.modifiers_valid,
+          "left Ctrl release preserves the right Ctrl modifier");
+    ev = next(b);
+    CHECK(ev.kind == LX_EV_KEY && ev.vk == 0x7A && ev.down && ev.ctrl && ev.modifiers_valid,
+          "F11 carries the Ctrl state of its SDL event (kind %d vk 0x%X)", ev.kind, ev.vk);
+    ev = next(b);
+    CHECK(ev.kind == LX_EV_KEY && ev.vk == 0xA3 && !ev.down && !ev.ctrl && ev.modifiers_valid,
+          "right Ctrl release clears the event's Ctrl modifier");
+    ev = next(b);
+    CHECK(ev.kind == LX_EV_KEY && ev.vk == 0x7A && !ev.down && !ev.ctrl && ev.modifiers_valid,
+          "F11 release follows Ctrl release without the Ctrl modifier");
+    b->destroy(b);
 }
 
 /* As dragons-crown-pro-pc: fitted while hidden, fullscreen returns to that size, and a size the user gives survives it. */
@@ -194,6 +234,7 @@ int main(void) {
     b->toggle_fullscreen(b);
     CHECK(!lx_sdl_fullscreen(), "and again returns to a window");
     b->destroy(b);
+    test_ctrl_events();
 
     b = open_window();
     CHECK(b != NULL, "a second window opens");

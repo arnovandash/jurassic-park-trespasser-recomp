@@ -60,7 +60,7 @@ typedef struct {
     unsigned level_count;
     char maps[JPT_GROFF_LEVELS_MAX][JPT_GROFF_TEXT_MAX]; /* the pictures its map actions name */
     unsigned map_count;
-    unsigned animals, triggers;
+    unsigned animals, triggers, act_jump, act_die;
     unsigned more_dinosaurs; /* that name one past the 7 kinds of the 1998 game's sounds */
     unsigned meshes; /* kinds of them, which instances share */
     uint64_t points, vertices, faces; /* of one mesh of each kind */

@@ -139,6 +139,7 @@ static native32_shim_t s_shims[] = {
     { "ReleaseCapture", shim_ReleaseCapture },
     { "EnableMenuItem", shim_EnableMenuItem },
     { "PeekMessageA", shim_PeekMessageA },
+    { "GetAsyncKeyState", shim_GetAsyncKeyState },
     { "IsIconic", shim_IsIconic },
     { "GetForegroundWindow", shim_GetForegroundWindow },
     { "CreateThread", shim_CreateThread },

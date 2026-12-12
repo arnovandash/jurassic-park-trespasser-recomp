@@ -369,6 +369,8 @@ static void TestAiActivities() {
     CHECK(other.ai_activity_ex == 16384u && UseOf(other, "EnableAiActivityEx") == "required" && Has(other.required, "CE_EXTENDED_AI"));
     const PackageAnalysis all = AiPackage("[Game]\nEnableAiActivityEx=-1\n");
     CHECK(all.ai_activity_ex == 0xFFFFFFFFu && UseOf(all, "EnableAiActivityEx") == "required" && Has(all.required, "CE_EXTENDED_AI"));
+    const PackageAnalysis wide = AiPackage("[Game]\nEnableAiActivityEx=0x800008000\n");
+    CHECK(wide.ai_activity_ex_explicit && wide.ai_activity_ex == 32768u && Has(wide.required, "CE_EXTENDED_AI"));
     const PackageAnalysis elsewhere = Analyze({{"ai.scn", Scene("ai")}, {"ai.grf", World("ai")}, {"ai.wtd", "terrain"},
                                                {"fm.ini", "[General]\nStartLevel=ai.scn\nEnableAiActivityEx=32768\n"}});
     CHECK(elsewhere.ai_activity_ex == 0 && UseOf(elsewhere, "EnableAiActivityEx") == "ineffective");

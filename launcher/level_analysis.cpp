@@ -764,8 +764,11 @@ private:
             }
             if (kind == SettingFile::kTrespasserIni && SameText(entry.section, "Game") && SameText(entry.key, "EnableAiActivityEx") &&
                 (setting.meaning.use == SettingUse::kBuiltIn || setting.meaning.use == SettingUse::kRequired)) {
-                long mask = 0;
-                if (ParseIniInt(entry.value, mask) && mask != 0) a_.ai_activity_ex = static_cast<unsigned>(mask);
+                long long mask = 0;
+                if (SameText(PathName(path), "trespasser.ini") && ParseIniInt(entry.value, mask)) {
+                    a_.ai_activity_ex = static_cast<unsigned>(mask);
+                    a_.ai_activity_ex_explicit = true;
+                }
             }
             if (setting.meaning.use == SettingUse::kInvalid) Warn("config_invalid_value", path + ": " + entry.key + "=" + entry.value);
             if (setting.meaning.use == SettingUse::kMapped) Override(setting);

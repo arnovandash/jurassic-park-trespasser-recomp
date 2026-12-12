@@ -497,11 +497,14 @@ Space, Return and Escape closes it. A setting a level never uses changes nothing
 as a configuration warning, leaves the level Limited Compatibility and falls back to the original ending; the package's
 menu pictures are only served while its ending is on screen.
 
-`trespasser.ini`'s `[Game] EnableAiActivityEx` is a bit mask. Bits 13 (ActDie) and 15 (ActJump) are the game's own
-activities, installed in each brain when the package switches them on: ActJump rates a running animal moving toward an
-obstacle and asks the brain's physics request for a jump, ActDie rates a dead animal and plays its dying vocal. The
-other twelve activities are not in the port, so a package that sets one of their bits is Limited Compatibility with
-`CE_EXTENDED_AI`, while a package that sets only these two is not.
+The port detects `ActJump = true` and `ActDie = true` on animals in a package's own worlds and enables the corresponding
+activities for that package's session. Each animal still reads its own activity flags. ActJump uses the animal's physics
+velocity and the obstacle's collision volume to rate a jump, then sends the engine's jump request. ActDie lets a dying
+animal vocalize during the game's normal death sequence.
+
+An explicit `[Game] EnableAiActivityEx` in the package's `trespasser.ini` takes precedence. Bit 13 enables ActDie, bit 15
+enables ActJump, and `0` turns both off. The other twelve activities are unavailable and mark a package that requests
+them as Limited Compatibility (`CE_EXTENDED_AI`).
 
 ### ActionTypes, skies and menus
 

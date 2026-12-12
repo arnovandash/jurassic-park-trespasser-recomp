@@ -17,6 +17,7 @@
 #include "jpt_alloc.h"
 #include "jpt_custom_level.h"
 #include "jpt_groff.h"
+#include "jpt_level_features.h"
 #include "jpt_level_gate.h"
 #include "jpt_level_world.h"
 #include "jpt_save.h"
@@ -130,6 +131,30 @@ static bool Describe(const std::string& world, jpt_groff_report_t& report) {
     const bool ok = g && jpt_groff_describe(g, &report);
     jpt_groff_close(g);
     return ok;
+}
+
+static void TestAiActivities() {
+    WorldShape shape;
+    shape.terrain = "isle";
+    shape.meshes = {{"Crate-00", "Map\\isle\\crate.bmp"}};
+    shape.placed = {{"Jumper", "CAnimal", 0, 0, 0, 1, 0}, {"Vocal", "CAnimal", 0, 0, 0, -1, 1},
+                    {"Prop", "CInstance", 0, 0, 0, 1, 1}, {"Retail", "CAnimal"}};
+    const std::string world = MakeWorld(shape);
+    jpt_groff_report_t report{};
+    CHECK(Describe(world, report) && report.animals == 3 && report.act_jump == 1 && report.act_die == 1);
+
+    const fs::path user = Fresh("ai_activities"), game = Fresh("ai_activities_game");
+    const Files level = With(Level("", "isle"), "isle.grf", world);
+    CHECK(Install(user, "Inferred", level, game).ok());
+    CHECK(Activate(user, "Inferred", "isle.scn") && jpt_custom_level_ai_activities() == (JPT_AI_ACT_JUMP | JPT_AI_ACT_DIE));
+
+    CHECK(Install(user, "ExplicitOff", level + Files{{"trespasser.ini", "[Game]\nEnableAiActivityEx=0\n"}}, game).ok());
+    CHECK(Activate(user, "ExplicitOff", "isle.scn") && jpt_custom_level_ai_activities() == 0);
+
+    CHECK(Install(user, "DieOnly", level + Files{{"trespasser.ini", "[Game]\nEnableAiActivityEx=8192\n"}}, game).ok());
+    CHECK(Activate(user, "DieOnly", "isle.scn") && jpt_custom_level_ai_activities() == JPT_AI_ACT_DIE);
+    jpt_custom_level_deactivate();
+    CHECK(jpt_custom_level_ai_activities() == 0);
 }
 
 static std::string FaultsOf(const WorldShape& shape) {
@@ -965,6 +990,7 @@ static void TestScriptReferences() {
 void RunLevelCheckTests(const fs::path& scratch, int& checks, int& failures) {
     g_scratch = scratch;
     TestWorlds();
+    TestAiActivities();
     TestFaults();
     TestMissingTerrain();
     TestCurvedMaps();

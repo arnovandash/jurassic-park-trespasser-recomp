@@ -69,6 +69,7 @@ struct MeshShape {
 struct PlacedObject {
     std::string name, type;
     float x = 0, y = 0, z = 0;
+    int act_jump = -1, act_die = -1;
 };
 
 struct WorldShape {
@@ -150,7 +151,12 @@ public:
                                   {"Element1", Text("Card-00")}, {"Element2", Text("Reader-00")}});
         }
         for (const std::string& map : shape.maps) Object("Map-00", 0, {{"Class", Text("CLocationTrigger")}, {"ActionType", Whole(102)}, {"Sample", Text(map)}});
-        for (const PlacedObject& o : shape.placed) Object(o.name, 0, {{"Class", Text(o.type)}}, o.x, o.y, o.z);
+        for (const PlacedObject& o : shape.placed) {
+            std::vector<std::pair<std::string, Value>> values{{"Class", Text(o.type)}};
+            if (o.act_jump >= 0) values.push_back({"ActJump", Flag(o.act_jump != 0)});
+            if (o.act_die >= 0) values.push_back({"ActDie", Flag(o.act_die != 0)});
+            Object(o.name, 0, values, o.x, o.y, o.z);
+        }
         for (const auto& [name, hint] : shape.hints)
             Object(name, 0, {{"Class", Text("CLocationTrigger")}, {"Action00", Group({{"ActionType", Whole(28)}, {"HintID", Whole(hint)}})}});
         for (const auto& [name, script] : shape.scripted) Object(name, 0, {{"Class", Text("CInstance")}, {"Script", Text(script)}});

@@ -17,6 +17,8 @@
 
 namespace jpt {
 
+inline constexpr char kWorldCheckFormat[] = "level-check 12";
+
 inline constexpr char kInstalledGame[] = "the installed game";
 
 // What the scanner found; jpt_level_compat decides from the code what it means for the level.

@@ -905,7 +905,12 @@ static int describe_object(const jpt_groff_t* g, const object_t* o, const map_t*
     const int skeleton = whole(g, o->values, NAME_JOINTS) > 0;
     sizes_t sizes;
     mesh_t mesh;
-    report->animals += !strcmp(type, "CAnimal");
+    if (!strcmp(type, "CAnimal")) {
+        jpt_groff_value_t value;
+        report->animals++;
+        report->act_jump += jpt_groff_value_named(g, o->values, "ActJump", &value) && value.type == JPT_GROFF_VALUE_BOOL && value.number != 0;
+        report->act_die += jpt_groff_value_named(g, o->values, "ActDie", &value) && value.type == JPT_GROFF_VALUE_BOOL && value.number != 0;
+    }
     report->triggers += n > 7 && !strcmp(type + n - 7, "Trigger");
     describe_scripts(g, o->values, name, report);
     if (!strcmp(type, "TerrainPlacement") && !report->terrains++) copy(report->terrain, text_property(g, o->values, NAME_FILE));

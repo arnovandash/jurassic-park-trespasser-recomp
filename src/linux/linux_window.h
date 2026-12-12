@@ -47,6 +47,8 @@ typedef struct {
     int x, y;
     uint32_t vk, scancode;
     int down, repeat;
+    int ctrl, modifiers_valid;
+    const char* text; /* LX_EV_CHAR: backend text for this event, valid until the next poll */
     int relative;    /* LX_EV_MOUSE_MOVE in relative mode: dx and dy are the motion, x and y mean nothing */
     int synthetic;   /* made by the host (the gamepad), not by the user's keyboard or mouse: no device switch */
     float dx, dy;

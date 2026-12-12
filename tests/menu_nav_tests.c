@@ -334,7 +334,9 @@ static void test_original_level_select_chord(void) {
     CHECK(key_down_with('W', 0, 1, 1) == 0 && s_pad_x == -1 && s_pad_y == -1, "Ctrl+Shift+W is not menu navigation");
     CHECK(key_up('W') == 0, "its key-up, which the main menu acts on, reaches the game");
     CHECK(key_down_with('W', 0, 1, 0) == 1 && key_up('W') == 1, "Shift+W alone is still the menu's");
-    CHECK(key_down_with('W', 0, 0, 1) == 1 && key_up('W') == 1, "Ctrl+W alone is still the menu's");
+    s_pad_x = s_pad_y = -1;
+    CHECK(key_down_with('W', 0, 0, 1) == 0 && key_down_with('W', 1, 0, 1) == 0 && key_up('W') == 0 && s_pad_x == -1 && s_pad_y == -1,
+          "Ctrl+W reaches the game without moving menu focus, including repeats and key-up");
     CHECK(key_down_with(VK_DOWN_, 0, 1, 1) == 1 && key_up(VK_DOWN_) == 1, "Ctrl+Shift+Down is still navigation");
     set_key(JPT_CMD_JUMP, 'W');
     set_key(JPT_CMD_RUN, 'Q');

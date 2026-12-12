@@ -6,6 +6,7 @@
 #include <iterator>
 
 #include "jpt_config.h"
+#include "jpt_level_features.h"
 
 namespace jpt {
 namespace {
@@ -123,8 +124,8 @@ SettingMeaning Limited(const Row& row, const IniEntry& entry) {
 
 // Optional AI activities: 13 is ActDie and 15 ActJump, the two the port has. Other bits keep the original warning.
 SettingMeaning AiActivities(const Row& row, SettingFile file, const std::string& path, const IniEntry& entry) {
-    constexpr unsigned long kSupported = (1ul << 13) | (1ul << 15);
-    long value = 0;
+    constexpr unsigned long long kSupported = JPT_AI_ACT_DIE | JPT_AI_ACT_JUMP;
+    long long value = 0;
     const size_t slash = path.rfind('/');
     if (!ParseIniInt(entry.value, value)) return {SettingUse::kInvalid, "", "", "not a bit mask"};
     if (!value) return {SettingUse::kBuiltIn, "", "", "off, as in the original game"};
@@ -132,7 +133,7 @@ SettingMeaning AiActivities(const Row& row, SettingFile file, const std::string&
         return {SettingUse::kIneffective, "", "", "Trespasser CE does not read it here"};
     if (!SameText(slash == std::string::npos ? path : path.substr(slash + 1), "trespasser.ini"))
         return {SettingUse::kRecommended, "", "", "in a settings file that the player may take over by hand"};
-    if ((static_cast<unsigned long>(value) & ~kSupported) == 0) return {SettingUse::kBuiltIn, "", "", "ActJump and ActDie only"};
+    if ((static_cast<unsigned long long>(value) & ~kSupported) == 0) return {SettingUse::kBuiltIn, "", "", "ActJump and ActDie only"};
     return {SettingUse::kRequired, row.setting, "", "the other AI activities are not in this port"};
 }
 

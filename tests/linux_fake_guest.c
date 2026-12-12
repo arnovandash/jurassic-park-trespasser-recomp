@@ -127,6 +127,7 @@ void fake_recurse(void) {
 
 uint32_t g_fake_wp_hwnd[FAKE_WNDPROC_LOG], g_fake_wp_msg[FAKE_WNDPROC_LOG], g_fake_wp_wparam[FAKE_WNDPROC_LOG], g_fake_wp_lparam[FAKE_WNDPROC_LOG];
 unsigned g_fake_wp_count;
+uint32_t g_fake_wp_async_ctrl_thunk;
 unsigned g_fake_enum_count;
 uint32_t g_fake_enum_first_dword[64];
 uint32_t g_fake_enum_device[5];
@@ -141,6 +142,10 @@ void fake_wndproc(void) {
     }
     g_fake_wp_count++;
     eax = MEM32(esp + 8) == 0x81 ? 1 : MEM32(esp + 8) == 0x400 ? MEM32(esp + 16) + 1 : 0;
+    if (g_fake_wp_async_ctrl_thunk && MEM32(esp + 8) == 0x100 && MEM32(esp + 12) == 0x7A) {
+        PUSH32(esp, 0x11);
+        RECOMP_ICALL(g_fake_wp_async_ctrl_thunk);
+    }
     GUEST_RET(16)
 }
 

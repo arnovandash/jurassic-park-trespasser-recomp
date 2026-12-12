@@ -31,5 +31,6 @@ bool SameText(std::string_view a, std::string_view b);
 std::string TrimText(std::string_view text);
 bool ParseIniBool(const std::string& text, bool& value);
 bool ParseIniInt(const std::string& text, long& value);
+bool ParseIniInt(const std::string& text, long long& value);
 
 } // namespace jpt

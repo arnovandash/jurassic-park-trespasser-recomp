@@ -3,8 +3,8 @@
 #include "guest_features.h"
 #include "host_code.h"
 #include "jpt_custom_level.h"
+#include "jpt_level_features.h"
 
-#include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -12,9 +12,12 @@
 #define AI_SYSTEM GVA(0x0066E77C)
 #define VOCAL_VTABLE GVA(0x00647F64)
 #define ADD_OBJECTLESS GVA(0x00421000)
+#define CLOSEST_POINT GVA(0x0042C460)
 
 #define BRAIN_WORLDVIEW 0x8u
 #define BRAIN_CURRENT 0x31B8u
+#define BODY_VELOCITY 0x31BCu
+#define BODY_SPEED 0x31C8u
 #define BRAIN_OWNER 0x11Cu
 #define BRAIN_JUMP_ENABLED 0x118u
 #define BRAIN_CAN_JUMP 0x119u
@@ -45,10 +48,8 @@
 #define ACT_MOUTH_SPEED 0x6Cu
 #define ACT_HEAD_COCK 0x70u
 #define ACT_WAIT 0x74u
-#define ACT_LAST_POS 0x78u
-#define ACT_LAST_TIME 0x84u
-#define ACT_LAST_VALID 0x88u
-#define ACT_BYTES 0x90u
+#define ACT_BYTES 0x78u
+#define ACT_LOAD_SLOT 11u
 
 #define FLAG_ACTIVE 0x4u
 #define FLAG_CHOSEN_LAST 0x8u
@@ -61,7 +62,7 @@
 #define EVT_DIE 6
 #define INFLUENCE_PASSABLE 4u
 #define INFLUENCE_SET 0x4u
-#define INFLUENCE_LOCATION 0x2ECu
+#define INFLUENCE_COUNT 0x8u
 #define INFLUENCE_TO_TARGET 0x2F8u
 #define PI_F 3.14159265358979323846f
 
@@ -70,14 +71,17 @@ static struct {
     uint32_t base_vtable;
     uint32_t jump_vtable, die_vtable;
     uint32_t activate_va, jump_act_va, jump_rate_va, die_act_va, die_rate_va, destroy_va;
-    uint32_t vocal_act, add_objectless;
+    uint32_t vocal_act, add_objectless, base_load, load_va;
     unsigned made;
 } A;
 
 static int active(uint32_t act) { return (MEM32(act + ACT_FLAGS) & FLAG_ACTIVE) != 0; }
 static float now(void) { return MEMF(MEM32(AI_SYSTEM) + 0x3178u); }
-static uint32_t brain(void) { return MEM32(MEM32(AI_SYSTEM) + BRAIN_CURRENT); }
-static uint32_t owner(void) { return MEM32(brain() + BRAIN_OWNER); }
+static uint32_t brain(void) {
+    const uint32_t system = MEM32(AI_SYSTEM);
+    return system ? MEM32(system + BRAIN_CURRENT) : 0;
+}
+static uint32_t owner(uint32_t b) { return b ? MEM32(b + BRAIN_OWNER) : 0; }
 
 
 static int call_virtual(uint32_t self, uint32_t slot, const uint32_t* args, int count, uint32_t* result) {
@@ -90,45 +94,6 @@ static int dead(uint32_t object) {
     uint32_t r = 0;
     call_virtual(object, VF_DEAD, NULL, 0, &r);
     return (r & 0xFFu) != 0;
-}
-
-static int object_position(uint32_t object, float out[3]) {
-    uint32_t buf = guest_scratch(2, 16u), at = 0;
-    if (!call_virtual(object, VF_POSITION, &buf, 1, &at) || !at) {
-        out[0] = out[1] = out[2] = 0.0f;
-        return 0;
-    }
-    out[0] = MEMF(at), out[1] = MEMF(at + 4u), out[2] = MEMF(at + 8u);
-    return 1;
-}
-
-static int read_float(uint32_t at, float* out) {
-    uint32_t bits;
-    if (!guest_read32(at, &bits)) return 0;
-    memcpy(out, &bits, sizeof bits);
-    return 1;
-}
-
-/* The body's speed and direction, from the owner's movement since the last rating. */
-static float movement(uint32_t act, float velocity[3]) {
-    float at[3], was[3], dx, dy, dz, t = now(), dt;
-    const uint32_t b = brain();
-    velocity[0] = velocity[1] = velocity[2] = 0.0f;
-    if (!b || !object_position(MEM32(b + BRAIN_OWNER), at)) return 0.0f;
-    was[0] = MEMF(act + ACT_LAST_POS), was[1] = MEMF(act + ACT_LAST_POS + 4u), was[2] = MEMF(act + ACT_LAST_POS + 8u);
-    if (!MEM8(act + ACT_LAST_VALID)) {
-        MEMF(act + ACT_LAST_POS) = at[0], MEMF(act + ACT_LAST_POS + 4u) = at[1], MEMF(act + ACT_LAST_POS + 8u) = at[2];
-        MEMF(act + ACT_LAST_TIME) = t;
-        MEM8(act + ACT_LAST_VALID) = 1;
-        return 0.0f;
-    }
-    dt = t - MEMF(act + ACT_LAST_TIME);
-    MEMF(act + ACT_LAST_POS) = at[0], MEMF(act + ACT_LAST_POS + 4u) = at[1], MEMF(act + ACT_LAST_POS + 8u) = at[2];
-    MEMF(act + ACT_LAST_TIME) = t;
-    if (dt <= 0.0001f) return 0.0f;
-    dx = at[0] - was[0], dy = at[1] - was[1], dz = at[2] - was[2];
-    velocity[0] = dx / dt, velocity[1] = dy / dt, velocity[2] = dz / dt;
-    return sqrtf(dx * dx + dy * dy + dz * dz) / dt;
 }
 
 static void set_active(uint32_t act, int on) {
@@ -154,44 +119,50 @@ static void dont_continue(uint32_t act) {
 
 static void jump_act(void) {
     const uint32_t act = g_ecx, b = brain();
-    const float t = now(), importance = MEMF(g_esp + 4u);
-    if (!(MEM32(act + ACT_FLAGS) & FLAG_CHOSEN_LAST)) MEMF(act + ACT_GIVE_UP) = t + 0.4f;
-    if (MEMF(act + ACT_GIVE_UP) > t) {
+    const uint32_t own = owner(b);
+    if (!active(act) || !own || dead(own)) {
         GUEST_RETURN_STDCALL(2);
         return;
     }
-    if (importance > MEMF(b + BRAIN_SUB_JUMP)) {
-        MEMF(b + BRAIN_SUB_JUMP) = importance;
-        MEMF(b + BRAIN_SUB_JUMP_SPEED) = 1.0f;
-        MEM8(b + BRAIN_SUB_JUMP_VALID) = 1;
+    const float t = now(), importance = MEMF(g_esp + 4u);
+    if (!(MEM32(act + ACT_FLAGS) & FLAG_CHOSEN_LAST)) MEMF(act + ACT_GIVE_UP) = t + 0.4f;
+    if (MEMF(act + ACT_GIVE_UP) <= t) {
+        if (importance > MEMF(b + BRAIN_SUB_JUMP)) {
+            MEMF(b + BRAIN_SUB_JUMP) = importance;
+            MEMF(b + BRAIN_SUB_JUMP_SPEED) = 1.0f;
+            MEM8(b + BRAIN_SUB_JUMP_VALID) = 1;
+        }
+        MEMF(act + ACT_CAN) = t + 0.5f;
+        dont_continue(act);
     }
-    MEMF(act + ACT_CAN) = t + 0.5f;
-    dont_continue(act);
     GUEST_RETURN_STDCALL(2);
 }
 
-/* The influence a jump would clear: near the body, ahead of its movement, and not walk-through. */
-static float jump_influence(float speed, const float velocity[3]) {
-    const uint32_t b = brain();
-    float at[3], location[3], to_target[3];
-    uint32_t view = 0, header = 0, it = 0, right = 0;
-    int steps = 0;
-    if (!b || !guest_read32(b + BRAIN_WORLDVIEW, &view) || !view || !guest_read32(view + INFLUENCE_SET, &header) || !header) return 0.0f;
-    if (!guest_read32(header + 8u, &it) || !object_position(MEM32(b + BRAIN_OWNER), at)) return 0.0f;
-    while (it != header && steps++ < 64) {
+static float jump_influence(uint32_t b, uint32_t own, uint32_t velocity, float speed) {
+    const uint32_t buf = guest_scratch(2, 32u);
+    uint32_t at = 0, nil = 0;
+    uint32_t view = 0, header = 0, count = 0, it = 0, right = 0;
+    if (!buf || !guest_read32(b + BRAIN_WORLDVIEW, &view) || !view || !guest_read32(view + INFLUENCE_SET, &header) || !header) return 0.0f;
+    if (!guest_read32(view + INFLUENCE_COUNT, &count) || !count || !guest_read32(header + 8u, &it) || it == header ||
+        !guest_read32(it + 8u, &nil) || !nil ||
+        !call_virtual(own, VF_POSITION, &buf, 1, &at) || !at) return 0.0f;
+    const uint32_t args[2] = {buf + 16u, at};
+    const float speed_sq = speed * speed;
+    const uint64_t limit = (uint64_t)count * 4u;
+    uint64_t steps = 0;
+    while (it != header && it != nil && steps++ < limit) {
         const uint32_t influence = it + 0x10u;
         uint32_t flags = 0;
         if (!guest_read32(influence + 4u, &flags)) return 0.0f;
-        if (!(flags & INFLUENCE_PASSABLE) && read_float(influence + INFLUENCE_LOCATION, &location[0]) &&
-            read_float(influence + INFLUENCE_LOCATION + 4u, &location[1]) && read_float(influence + INFLUENCE_LOCATION + 8u, &location[2]) &&
-            read_float(influence + INFLUENCE_TO_TARGET, &to_target[0]) && read_float(influence + INFLUENCE_TO_TARGET + 4u, &to_target[1]) &&
-            read_float(influence + INFLUENCE_TO_TARGET + 8u, &to_target[2])) {
-            const float dx = location[0] - at[0], dy = location[1] - at[1], dz = location[2] - at[2];
+        uint32_t closest = 0;
+        if (!(flags & INFLUENCE_PASSABLE) && guest_call_keep(CLOSEST_POINT, influence, args, 2, &closest) && closest) {
+            const float dx = MEMF(closest) - MEMF(at), dy = MEMF(closest + 4u) - MEMF(at + 4u), dz = MEMF(closest + 8u) - MEMF(at + 8u);
             const float distance = dx * dx + dy * dy + dz * dz;
-            if (distance <= speed * speed * 0.5f) {
-                const float ahead = velocity[0] * to_target[0] + velocity[1] * to_target[1] + velocity[2] * to_target[2];
+            if (distance <= speed_sq * 0.5f) {
+                const uint32_t target = influence + INFLUENCE_TO_TARGET;
+                const float ahead = MEMF(velocity) * MEMF(target) + MEMF(velocity + 4u) * MEMF(target + 4u) + MEMF(velocity + 8u) * MEMF(target + 8u);
                 if (ahead >= 0.0f) {
-                    if (distance < speed * speed * 0.25f) {
+                    if (distance < speed_sq * 0.25f) {
                         MEM8(b + BRAIN_CAN_JUMP) = 0;
                     } else {
                         return 1.0f;
@@ -199,19 +170,19 @@ static float jump_influence(float speed, const float velocity[3]) {
                 }
             }
         }
-        /* ++iterator: right child's leftmost, else the first parent it is a left child of. */
+        /* This STL uses a leaf sentinel distinct from the header. */
         if (!guest_read32(it + 0xCu, &right)) return 0.0f;
-        if (right != header) {
+        if (right != nil) {
             it = right;
-            while (steps++ < 64) {
+            while (steps++ < limit) {
                 if (!guest_read32(it + 8u, &right)) return 0.0f;
-                if (right == header) break;
+                if (right == nil) break;
                 it = right;
             }
         } else {
             uint32_t parent = 0;
             if (!guest_read32(it + 4u, &parent)) return 0.0f;
-            while (parent != header && steps++ < 64) {
+            while (parent != header && steps++ < limit) {
                 if (!guest_read32(parent + 0xCu, &right)) return 0.0f;
                 if (it != right) break;
                 it = parent;
@@ -226,48 +197,70 @@ static float jump_influence(float speed, const float velocity[3]) {
 static void jump_rate(void) {
     const uint32_t act = g_ecx, b = brain();
     const uint32_t result = MEM32(g_esp + 4u);
-    float velocity[3] = {0.0f, 0.0f, 0.0f}, value = 0.0f, speed;
-    const int on = active(act) && b;
-    if (!b) {
-        if (result) MEMF(result) = 0.0f;
-        GUEST_RETURN_STDCALL(3);
-        return;
+    const uint32_t own = owner(b);
+    float value = 0.0f;
+    const int on = active(act) && own && !dead(own);
+    if (b) {
+        MEM8(b + BRAIN_JUMP_ENABLED) = on;
+        MEM8(b + BRAIN_CAN_JUMP) = on;
     }
-    MEM8(b + BRAIN_JUMP_ENABLED) = on;
-    MEM8(b + BRAIN_CAN_JUMP) = on;
     if (on && !(MEMF(act + ACT_CAN) > now())) {
         if (MEM32(act + ACT_FLAGS) & FLAG_CHOSEN_LAST) {
             value = 1.0f;
         } else {
-            speed = movement(act, velocity);
+            const uint32_t system = MEM32(AI_SYSTEM);
+            const float speed = MEMF(system + BODY_SPEED);
             MEM8(b + BRAIN_CAN_JUMP) = speed > 2.0f;
-            if (speed > 2.0f) value = jump_influence(speed, velocity);
+            if (speed > 2.0f) value = jump_influence(b, own, system + BODY_VELOCITY, speed);
         }
     }
     if (result) MEMF(result) = value;
+    g_eax = result;
     GUEST_RETURN_STDCALL(3);
 }
 
 static void die_rate(void) {
     const uint32_t act = g_ecx;
-    const uint32_t result = MEM32(g_esp + 4u), feel = MEM32(g_esp + 8u), own = owner();
+    const uint32_t result = MEM32(g_esp + 4u), feel = MEM32(g_esp + 8u), own = owner(brain());
     float value = 0.0f;
     if (active(act) && !(MEMF(act + ACT_CAN) > now()) && own && feel && dead(own)) {
-        for (int i = 0; i < 9; i++) value += MEMF(act + ACT_FEELINGS + (uint32_t)i * 4u) * MEMF(feel + (uint32_t)i * 4u);
+        for (int i = 8; i >= 0; i--) value += MEMF(act + ACT_FEELINGS + (uint32_t)i * 4u) * MEMF(feel + (uint32_t)i * 4u);
+        value = value > 0.0f ? value * (1.0f / 9.0f) : 0.0f;
+        if (value > 1.0f) value = 1.0f;
         value *= MEMF(act + ACT_MULTIPLIER);
         if (value > 1.0f) value = 1.0f;
     }
     if (result) MEMF(result) = value;
+    g_eax = result;
     GUEST_RETURN_STDCALL(3);
 }
 
 static void die_act(void) {
     const uint32_t act = g_ecx;
     const uint32_t args[2] = {MEM32(g_esp + 4u), MEM32(g_esp + 8u)};
-    if (!(MEM32(act + ACT_FLAGS) & FLAG_CHOSEN_LAST))
-        MEMF(act + ACT_HEAD_COCK) = ((float)rand() / (float)RAND_MAX - 0.5f) * PI_F * 0.5f;
-    if (A.vocal_act) guest_call_keep(A.vocal_act, act, args, 2, NULL);
+    const uint32_t own = owner(brain());
+    if (active(act) && own && dead(own)) {
+        if (!(MEM32(act + ACT_FLAGS) & FLAG_CHOSEN_LAST))
+            MEMF(act + ACT_HEAD_COCK) = ((float)rand() / (float)RAND_MAX - 0.5f) * PI_F * 0.5f;
+        guest_call_keep(A.vocal_act, act, args, 2, NULL);
+    }
     GUEST_RETURN_STDCALL(2);
+}
+
+static void load_activity(void) {
+    const uint32_t act = g_ecx, source = MEM32(g_esp + 4u);
+    const uint32_t flags = MEM32(act + ACT_FLAGS);
+    const float can_act = MEMF(act + ACT_CAN), threshold = MEMF(act + ACT_THRESHOLD);
+    uint32_t end = source;
+    if (guest_call_keep(A.base_load, act, &source, 1, &end) &&
+        (MEM32(act + ACT_FLAGS) & ~(uint32_t)FLAG_ACTIVE) == 0 && MEMF(act + ACT_THRESHOLD) == threshold &&
+        MEMF(act + ACT_CAN) == 0.0f && MEMF(act + ACT_GIVE_UP) == 0.0f) {
+        /* Older saves can carry the single retail placeholder's flags in both slots. */
+        MEM32(act + ACT_FLAGS) = flags;
+        MEMF(act + ACT_CAN) = can_act;
+    }
+    g_eax = end;
+    GUEST_RETURN_STDCALL(1);
 }
 
 static void table(uint32_t vtable, uint32_t activate_va, uint32_t act, uint32_t rate) {
@@ -276,6 +269,7 @@ static void table(uint32_t vtable, uint32_t activate_va, uint32_t act, uint32_t 
     MEM32(vtable + 4u) = activate_va;
     MEM32(vtable + 8u) = act;
     MEM32(vtable + 12u) = rate;
+    MEM32(vtable + 4u * ACT_LOAD_SLOT) = A.load_va;
 }
 
 static void base_fields(uint32_t act, uint32_t vtable, const char* name) {
@@ -295,7 +289,8 @@ static int prepare(uint32_t b) {
     if (!placeholder || !guest_read32(placeholder, &A.base_vtable) || !A.base_vtable) return 0;
     A.vocal_act = MEM32(VOCAL_VTABLE + 8u);
     A.add_objectless = ADD_OBJECTLESS;
-    if (!A.vocal_act || !A.add_objectless) return 0;
+    A.base_load = MEM32(A.base_vtable + 4u * ACT_LOAD_SLOT);
+    if (!A.vocal_act || !A.add_objectless || !A.base_load) return 0;
     A.jump_vtable = guest_persist(12u * 4u);
     A.die_vtable = guest_persist(12u * 4u);
     if (!A.jump_vtable || !A.die_vtable) return 0;
@@ -305,7 +300,8 @@ static int prepare(uint32_t b) {
     A.jump_rate_va = guest_host_code_register(jump_rate);
     A.die_act_va = guest_host_code_register(die_act);
     A.die_rate_va = guest_host_code_register(die_rate);
-    if (!A.destroy_va || !A.activate_va || !A.jump_act_va || !A.jump_rate_va || !A.die_act_va || !A.die_rate_va) return 0;
+    A.load_va = guest_host_code_register(load_activity);
+    if (!A.destroy_va || !A.activate_va || !A.jump_act_va || !A.jump_rate_va || !A.die_act_va || !A.die_rate_va || !A.load_va) return 0;
     table(A.jump_vtable, A.activate_va, A.jump_act_va, A.jump_rate_va);
     table(A.die_vtable, A.activate_va, A.die_act_va, A.die_rate_va);
     A.ready = 1;
@@ -313,18 +309,24 @@ static int prepare(uint32_t b) {
 }
 
 static int install(uint32_t b, uint32_t object, uint32_t slot) {
+    if (!guest_call_keep(A.add_objectless, b, &object, 1, NULL)) return 0;
     MEM32(b + ACTIVITIES + slot) = object;
-    return guest_call_keep(A.add_objectless, b, &object, 1, NULL);
+    return 1;
+}
+
+static int installed(uint32_t b, uint32_t slot, uint32_t vtable) {
+    const uint32_t object = MEM32(b + ACTIVITIES + slot);
+    return object && MEM32(object) == vtable;
 }
 
 void ai_activities_brain_hook(void) {
     const unsigned mask = jpt_custom_level_active() ? jpt_custom_level_ai_activities() : 0;
-    const int want_die = (mask & (1u << 13)) != 0, want_jump = (mask & (1u << 15)) != 0;
+    const int want_die = (mask & JPT_AI_ACT_DIE) != 0, want_jump = (mask & JPT_AI_ACT_JUMP) != 0;
     uint32_t b, object;
     if (g_alias_entry || g_edi != 0 || (!want_die && !want_jump)) return;
     b = g_esi - (ACTIVITIES + ACTIVITY_COUNT * 4u);
     if (!prepare(b)) return;
-    if (want_die && MEM32(b + ACTIVITIES + EAT_DIE * 4u) != A.die_vtable) {
+    if (want_die && !installed(b, EAT_DIE * 4u, A.die_vtable)) {
         object = guest_persist(ACT_BYTES);
         if (!object) {
             host_log("ai", "ActDie: no room for its activity object; the activity stays off");
@@ -345,7 +347,7 @@ void ai_activities_brain_hook(void) {
         }
         A.made++;
     }
-    if (want_jump && MEM32(b + ACTIVITIES + EAT_JUMP * 4u) != A.jump_vtable) {
+    if (want_jump && !installed(b, EAT_JUMP * 4u, A.jump_vtable)) {
         object = guest_persist(ACT_BYTES);
         if (!object) {
             host_log("ai", "ActJump: no room for its activity object; the activity stays off");
@@ -360,6 +362,7 @@ void ai_activities_brain_hook(void) {
         MEMF(object + ACT_FEELINGS + 7u * 4u) = 1.0f; /* PAIN */
         MEMF(object + ACT_FEELINGS + 8u * 4u) = 1.0f; /* SOLIDITY */
         MEM32(object + ACT_REQUIRED) = RES_HINDLEGS;
+        MEM32(object + ACT_USED) = 0;
         MEM32(object + ACT_FLAGS) |= FLAG_EXCLUSIVE;
         if (!install(b, object, EAT_JUMP * 4u)) {
             host_log("ai", "ActJump: the brain would not take its activity; it stays off");

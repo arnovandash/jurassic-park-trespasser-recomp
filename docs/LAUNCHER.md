@@ -756,9 +756,9 @@ Quick Save and Quick Load are not options: they are always available, with their
     objects. A world file is read again on every load, saves included, so the placements follow the setting at once;
     the rifle's applies when AS starts from its level file. `[patch117] applied 172 official object placements to IJ`.
 
-Not listed: **Experimental AI behaviours** (CE's `EnableAiActivityEx`) are not launcher options. A package's
-`trespasser.ini` switches them on for that package: bits 13 (ActDie) and 15 (ActJump) are supported by the port; the other
-twelve activities stay a missing feature, so a level that needs one is Limited Compatibility. There is no **Bump mapping**
+The launcher detects **ActDie and ActJump** from a custom world's animal properties. The package's explicit
+`[Game] EnableAiActivityEx` takes precedence, with bit 13 for ActDie, bit 15 for ActJump and `0` to disable both.
+A package that requests another extended activity is listed as Limited Compatibility. There is no **Bump mapping**
 option: the original bump maps are already drawn by the game's own bump spans into the Direct3D 11 frame, exactly as
 retail.
 

@@ -23,6 +23,8 @@ typedef struct {
     const char* note;
 } jpt_level_feature_t;
 
+enum { JPT_AI_ACT_DIE = 1u << 13, JPT_AI_ACT_JUMP = 1u << 15 };
+
 const jpt_level_feature_t* jpt_level_feature_at(int index); /* NULL past the last one */
 const jpt_level_feature_t* jpt_level_feature(const char* name);
 const char* jpt_feature_status_name(jpt_feature_status_t status);

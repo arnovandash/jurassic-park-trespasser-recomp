@@ -79,6 +79,7 @@ The launcher's **Custom Levels** page plays community levels and fan missions, o
 - **Bug Report** includes the selected level's analysis and compatibility.
 
 - **Script keys**: a level whose Trespasser CE scripts read the USER commands gets keys for them (`script_user1_key` to `script_user8_key` in `trespasser.ini`; the keys 1 to 8 by default).
+- **Extended dinosaur AI**: custom levels enable ActJump and ActDie from their animal properties. An explicit package `EnableAiActivityEx` takes precedence.
 - On Linux and the Steam Deck, the launcher's own file browser chooses the package when `zenity` or `kdialog` is not available.
 
 See the [Custom Levels guide](docs/CUSTOM_LEVELS.md), [CE scripting reference](docs/CE_SCRIPTS.md) and [CE and ATX ActionTypes 99–121](docs/CE_ATX_ACTIONS.md). Some packages are marked Not Supported: see [Content Author Requests](docs/CUSTOM_LEVELS.md#content-author-requests).
@@ -156,7 +157,7 @@ The game's own cheat console (**Ctrl+F11** in a level) and original level select
 - **Gamepads** (SDL3): Xbox, PlayStation, Switch and Steam Deck controllers, together with the keyboard and mouse, with hotplug.
 - **Analog movement**, a layout built around Anne's arm, menu navigation, rebindable buttons, stick and trigger deadzones, look sensitivity and Y inversion.
 - **Button glyphs** follow the device used last (Xbox, PlayStation, Steam Deck, Nintendo or generic); the tutorial prompts show the bound key or button.
-- **Ctrl+F11** opens the game's own cheat console in a level, and **Ctrl+Shift+Q, then W** opens its level selection in the main menu ([Cheats](#cheats)).
+- **Ctrl+F11** opens the game's own cheat console in a level with either Ctrl key. **Ctrl+Shift+Q, then W** opens its level selection in the main menu. Holding Ctrl keeps W from moving menu focus. See [Cheats](#cheats).
 - **F2** (or View) shows a controls card in a level. Rumble is not driven by any game event, so there is no vibration.
 
 Details: [CONTROLS](docs/CONTROLS.md).

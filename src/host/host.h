@@ -169,6 +169,7 @@ void shim_SetCapture(void);
 void shim_ReleaseCapture(void);
 void shim_EnableMenuItem(void);
 void shim_PeekMessageA(void);
+void shim_GetAsyncKeyState(void);
 void shim_IsIconic(void);
 void shim_GetForegroundWindow(void);
 

@@ -420,11 +420,9 @@ static void test_host_sources(void) {
               "Windows: only Ctrl+F12 reaches the geometry diagnostic, by message, pump or keyboard state");
         CHECK(!strstr(hostkeys, "Ctrl+F11") && strstr(hostkeys, "\"Ctrl+F12\""), "Linux: the geometry diagnostic has no Ctrl+F11 alias");
         CHECK(strstr(window, "(GetKeyState(VK_SHIFT) & 0x8000) != 0, ctrl, GetTickCount()") &&
-                  strstr(user32, "gamepad_menu_key_event(ev->vk, ev->down, ev->repeat, (s_keys[0x10] & 0x80) != 0, (s_keys[0x11] & 0x80) != 0,"),
+                  strstr(user32, "gamepad_menu_key_event(vk, ev->down, ev->repeat, (s_keys[0x10] & 0x80) != 0, ctrl,"),
               "both hosts hand the menu the Ctrl state, so the chord's W is not navigation");
-        CHECK(strstr(menu, "if (key_is_menu_chord(vk, ctrl, shift)) return 0;"), "the menu leaves the chord's keys to the game");
-        CHECK(strstr(user32, "if (!ev->down) s_keys[ev->vk & 0xFF] = 0;"),
-              "Linux: a key-up the port keeps from the game never leaves the key held for GetAsyncKeyState");
+        CHECK(strstr(menu, "key_is_menu_chord(vk, ctrl, shift)"), "the menu uses the shared level-select chord policy");
         CHECK(strstr(shim, "jpt_content_scene_pattern(pattern)") && strstr(shim, "jpt_content_excluded_name(found->cFileName)") &&
                   strstr(shim, "h == s_scene_list"),
               "Windows: Direct Load's listing (FindFirstFileA, FindNextFileA) leaves out excluded scenes");

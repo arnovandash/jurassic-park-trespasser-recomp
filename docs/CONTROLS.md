@@ -140,7 +140,8 @@ port's F10 Cheats menu, which is unchanged.
 - **Ctrl+Shift+Q, then W, in the main menu: Direct Load.** Hold Ctrl, Shift and Q and press W: the game's own Direct Load window
   lists the `.scn` files of `data` by file name and loads the one chosen, as New Game does. Only the main menu has this shortcut
   (in a level, use F10's Level Select). It is the original level selection,
-  not F10's numbered Level Select. A scene of a package the project does not support is never listed.
+  not F10's numbered Level Select. A scene of a package the project does not support is never listed. Holding Ctrl keeps W from
+  moving menu focus.
 
 Both shortcuts are restored from the game's own code. Ctrl+F12 does nothing in a player build: the port takes the key and passes
 it to neither the game nor its own geometry diagnostic, which only the automated tests enable.

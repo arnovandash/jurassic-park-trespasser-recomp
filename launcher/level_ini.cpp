@@ -70,12 +70,16 @@ bool ParseIniBool(const std::string& text, bool& value) {
     return true;
 }
 
-bool ParseIniInt(const std::string& text, long& value) {
+template<typename Integer>
+static bool ParseInteger(const std::string& text, Integer& value, Integer (*parse)(const char*, char**, int)) {
     const std::string trimmed = TrimText(text);
     char* end = nullptr;
     if (trimmed.empty()) return false;
-    value = std::strtol(trimmed.c_str(), &end, 0);
+    value = parse(trimmed.c_str(), &end, 0);
     return *end == 0;
 }
+
+bool ParseIniInt(const std::string& text, long& value) { return ParseInteger(text, value, std::strtol); }
+bool ParseIniInt(const std::string& text, long long& value) { return ParseInteger(text, value, std::strtoll); }
 
 } // namespace jpt

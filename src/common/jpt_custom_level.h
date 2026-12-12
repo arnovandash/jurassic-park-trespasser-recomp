@@ -180,7 +180,7 @@ void jpt_custom_level_end_ending(void);
 int jpt_custom_level_ending_active(void);
 /* The EndGameDDF name runtime.map records for a package whose ending uses it; "" when it has none. */
 const char* jpt_custom_level_end_game_name(void);
-/* EnableAiActivityEx's bit mask from the package; 0 when it has none. */
+/* The current package's activity mask, or 0 outside a package session. */
 unsigned jpt_custom_level_ai_activities(void);
 
 /* ATX's rain: [RainEffect] of the package's ATXconfig.ini and the CParticles of its MAPS\RNE\default.ini, as ATX reads them, with
