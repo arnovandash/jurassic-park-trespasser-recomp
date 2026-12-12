@@ -168,6 +168,8 @@ typedef const char* (*jpt_lookup_fn)(void* ctx, unsigned id);
 /* Rewrites a DDF: each listed `"English" ; Initial Text` takes the looked-up text when there is one. *out is
  * malloc'd. Returns the number of labels replaced, -1 on allocation failure. */
 int jpt_ddf_translate(const char* in, size_t n, jpt_lookup_fn lookup, void* ctx, char** out, size_t* out_n);
+const char* jpt_ddf_token(const char** cursor, const char* end, size_t* len);
+int jpt_ddf_resolve_ids(const char* in, size_t n, jpt_lookup_fn lookup, void* ctx, char** out, size_t* out_n);
 
 /* The beach tutorial's lines: the level's TEXT actions hold their English text, not a string ID. A line gets its key in
  * the interface table (jpt_tr.h), where its translations write the controls as <TOKENS>; blanks do not matter in the

@@ -1,5 +1,5 @@
 /* What the HD front end and the HD loading screen need from the host that is not the game: where their layer goes, the host pointer,
- * the clock and files. Windows hands the layer to the Direct3D 11 renderer (inline here); Linux composes it over the guest frame
+ * the clock and files. The x86 host hands the layer to the active renderer; the x64 host composes it over the guest frame
  * (src/linux/linux_frontend.c). The painter, layouts, scenes and bridges are shared. */
 #ifndef JPT_FRONTEND_PLATFORM_H
 #define JPT_FRONTEND_PLATFORM_H
@@ -30,6 +30,8 @@ int fe_host_frame_size(int guest_w, int guest_h, int* w, int* h);
 /* The size the HD loading screen is painted at over a guest display of guest_w x guest_h: the display itself on Windows (the
  * renderer scales it), the picture's rectangle in the window on Linux. */
 int fe_host_loading_size(int guest_w, int guest_h, int* w, int* h);
+int fe_host_custom_loading_size(int* w, int* h);
+static inline void fe_host_custom_loading_view(int enabled) { (void)enabled; }
 /* 1 when HD layers are shown at all (Windows: the hardware renderer; Linux: always). */
 int fe_host_layer_available(void);
 /* The host pointer in guest pixels; 0 when it is outside the game's screen. */
@@ -87,6 +89,8 @@ static inline int fe_host_loading_size(int guest_w, int guest_h, int* w, int* h)
     *h = guest_h;
     return 1;
 }
+static inline int fe_host_custom_loading_size(int* w, int* h) { return window_host_loading_size(w, h); }
+static inline void fe_host_custom_loading_view(int enabled) { window_host_loading_view(enabled); }
 static inline int fe_host_layer_available(void) { return d3dr_hardware(); }
 static inline int fe_host_pointer_position(int* x, int* y) { return window_host_pointer(x, y); }
 static inline int fe_host_pad_focus(void) { return gamepad_menu_focus(); }

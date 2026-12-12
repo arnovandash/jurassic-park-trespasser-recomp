@@ -6132,6 +6132,13 @@ void d3dr_present_dib(HWND window, const BYTE* bits, LONG pitch, const RECT* sou
             d3dt_convert_row(D3DT_FMT_XRGB1555, in, out, w, 0, 0, 0);
     }
     upload_picture(R.screen, R.screen_scratch, w, h);
+#ifdef JPT_NATIVE32
+    int loading_w, loading_h;
+    if (loading_hd_fullscreen_layer(&loading_w, &loading_h)) {
+        out_w = (UINT)loading_w;
+        out_h = (UINT)loading_h;
+    } else
+#endif
     choose_size(w, h, &out_w, &out_h);
     R.subtitle.pending = video_subtitles_for_screen((int)w, (int)h, (int)out_w, (int)out_h);
     if (present_view(window, R.screen_srv, out_w, out_h, R.linear_clamp, gamma, vsync, generation)) R.frames_dib++;

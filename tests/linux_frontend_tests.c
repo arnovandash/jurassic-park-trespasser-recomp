@@ -31,9 +31,14 @@
 #include "linux_spine.h"
 #include "linux_user32.h"
 #include "linux_window.h"
+#include "l10n.h"
 #include "loading_hd.h"
 #include "loading_layout.h"
 #include "recomp_types.h"
+
+#ifdef _WIN32
+#include <windows.h>
+#endif
 
 static int g_checks, g_failures;
 
@@ -252,26 +257,212 @@ static void test_scene_reading(void) {
     reset_game();
 }
 
+static char s_loading_fallback[JPT_PATH_MAX];
+
+static int loading_game_file(const char* name, char* out, size_t cap) {
+    if (strcmp(name, "menu/sample_0.tga")) return 0;
+    const int n = snprintf(out, cap, "%s", s_loading_fallback);
+    return n >= 0 && (size_t)n < cap;
+}
+
+static void test_package_loading(const char* root) {
+    static const char* const paths[] = { "/portrait.tga", "/sample_0.tga", "/fallback.tga" };
+    static const uint32_t colors[] = { 0xFFF00020u, 0xFF30D000u, 0xFF6010E0u };
+    char path[JPT_PATH_MAX], slot[LD_SLOT_BYTES];
+    ld_scene_t first, s;
+    int w = 0, h = 0, threads = 1;
+    uint32_t c[3], loader;
+    int i;
+
+    reset_game();
+    for (i = 0; i < 3; i++) {
+        uint8_t art[18 + 2 * 3 * 3] = { 0 };
+        art[2] = 2, art[12] = 2, art[14] = 3, art[16] = 24, art[17] = 0x20;
+        for (int p = 18; p < (int)sizeof art; p += 3) {
+            art[p] = (uint8_t)colors[i];
+            art[p + 1] = (uint8_t)(colors[i] >> 8);
+            art[p + 2] = (uint8_t)(colors[i] >> 16);
+        }
+        snprintf(path, sizeof path, "%s/custom_levels/Mission/menu%s", root, paths[i]);
+        FILE* f = fopen(path, "wb");
+        CHECK(f != NULL, "open a package loading picture");
+        if (f) {
+            CHECK(fwrite(art, 1, sizeof art, f) == sizeof art, "write a synthetic TGA");
+            fclose(f);
+        }
+    }
+    snprintf(s_loading_fallback, sizeof s_loading_fallback, "%s", path);
+    jpt_custom_level_set_game(loading_game_file);
+    for (i = 0; i < LD_TABLE_ROWS; i++) {
+        static const char name[] = "menu\\sample";
+        gp_copy_out(ART_TABLE + 0x28u * (uint32_t)i + 0x14u, name, sizeof name);
+    }
+
+    c[0] = control(VT_PROGRESS, 101, fe_rect(0, 0, 0, 0));
+    put32(c[0] + 0x08, 2);
+    c[1] = control(VT_PROGRESS, 100, fe_rect(20, 410, 500, 430));
+    put32(c[1] + 0x08, 2);
+    put32(c[1] + 0x24, 100);
+    put32(c[1] + 0x28, 40);
+    put32(c[1] + 0x30, 0x07E0);
+    c[2] = label(1000, fe_rect(20, 385, 500, 405), "Package loading");
+    loader = window(VT_LOADER, fe_rect(0, 0, 640, 480), c, 3, 0);
+
+    lx_virtual_reset();
+    lx_screen_reset();
+    CHECK(lx_screen_window_open("loading", 400, 300), "headless loading viewport");
+    CHECK(loading_hd_screen(&w, &h) && w == 400 && h == 300, "custom art uses the 400x300 viewport");
+    CHECK(loading_hd_read(loader, 400, 300, &first, slot, sizeof slot) && first.fullscreen &&
+              first.art32 && first.art_w == 2 && first.art_h == 3 && first.art32[0] == colors[0],
+          "the DDF background wins over the package's selected slot, even without a guest raster");
+    CHECK(first.gauge_count == 1 && fabsf(first.gauges[0].fraction - 0.4f) < 0.001f &&
+              !strcmp(first.gauges[0].caption, "Package loading"), "the added empty gauge stays invisible");
+    lx_virtual_resize(560, 240);
+    CHECK(loading_hd_screen(&w, &h) && w == 560 && h == 240, "custom fullscreen art follows the resized viewport");
+    CHECK(loading_hd_read(loader, 560, 240, &s, slot, sizeof slot), "read the same loading window after resize");
+    {
+        fe_painter_t* painter = frontend_hd_painter(&threads);
+        uint32_t* pixels = new_layer(560, 240);
+        fe_rect_t dirty, bar, caption;
+        ld_layout_t layout;
+        ld_layout_scene(&layout, &s);
+        bar = ld_gauge_pixels(&layout, &s.gauges[0]);
+        caption = fe_view_rect(&layout.view, s.gauges[0].text.rect);
+        CHECK(ld_scene_diff(&first, &s, &layout, &dirty) == LD_DIFF_ALL, "resize invalidates the complete layer");
+        CHECK(painter && fe_paint_loading(painter, &s, pixels, 560, fe_rect(0, 0, 560, 240), threads), "paint the fullscreen layer");
+        CHECK(pixels[0] == colors[0] && pixels[559] == colors[0] && pixels[559 + 239 * 560] == colors[0],
+              "portrait art fills the corners of the ultrawide viewport");
+        CHECK(bar.top == 205 && bar.bottom == 215 && bar.left == 130 && caption.bottom < bar.top &&
+                  pixels[bar.top * 560 + bar.left] == 0xFF00FF00u, "the bar and caption keep the safe layout");
+        free(pixels);
+    }
+
+    snprintf(path, sizeof path, "%s/custom_levels/Mission/menu/portrait.tga", root);
+    FILE* f = fopen(path, "wb");
+    CHECK(f != NULL, "open the invalid picture fixture");
+    if (f) {
+        fputs("invalid TGA", f);
+        fclose(f);
+    }
+    loading_hd_ui_frame();
+    CHECK(loading_hd_read(loader, 320, 240, &s, slot, sizeof slot) && s.art32 && s.art32[0] == colors[1],
+          "cleanup drops decoded art; an invalid DDF picture falls back to the package's selected slot");
+    jpt_custom_level_scene_loading("other.scn");
+    CHECK(loading_hd_read(loader, 320, 240, &s, slot, sizeof slot) && s.art32 && s.art32[0] == colors[2],
+          "a transition away from the package scene uses the campaign file for the slot, without stale art");
+    jpt_custom_level_set_game(NULL);
+    jpt_custom_level_scene_loading("another.scn");
+    put32(loader + 0x24, get32(loader + 0x20));
+    CHECK(loading_hd_read(loader, 320, 240, &s, slot, sizeof slot) && s.fullscreen && !s.art32 && !s.gauge_count,
+          "an incomplete layout with no usable artwork has no stale picture or controls");
+    lx_screen_window_close();
+    loading_hd_ui_frame();
+}
+
+static int make_package_root(char* root, size_t cap) {
+#ifdef _WIN32
+    char temp[JPT_PATH_MAX], absolute[JPT_PATH_MAX];
+    DWORD n = GetTempPathA(sizeof temp, temp);
+    if (!n || n >= sizeof temp) return 0;
+    if (n > 3 && (temp[n - 1] == '\\' || temp[n - 1] == '/')) temp[n - 1] = 0;
+    HANDLE parent = CreateFileA(temp, FILE_READ_ATTRIBUTES, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                                NULL, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, NULL);
+    if (parent == INVALID_HANDLE_VALUE) return 0;
+    n = GetFinalPathNameByHandleA(parent, absolute, sizeof absolute, FILE_NAME_NORMALIZED | VOLUME_NAME_DOS);
+    CloseHandle(parent);
+    if (n < 7 || n >= sizeof absolute || strncmp(absolute, "\\\\?\\", 4) || absolute[5] != ':') return 0;
+    const int len = snprintf(root, cap, "%s/jpt-frontend-%d", absolute + 4, (int)getpid());
+    return len > 0 && (size_t)len < cap && CreateDirectoryA(root, NULL);
+#else
+    const char* temp = getenv("TMPDIR");
+    char* absolute = realpath(temp && *temp ? temp : "/tmp", NULL);
+    if (!absolute) return 0;
+    const int len = snprintf(root, cap, "%s/jpt-frontend-XXXXXX", absolute);
+    free(absolute);
+    return len > 0 && (size_t)len < cap && mkdtemp(root) != NULL;
+#endif
+}
+
+static void test_package_dialog(fe_scene_t* scene) {
+    static const int sizes[][2] = {{640, 480}, {1920, 1080}, {2560, 1440}};
+    const fe_rect_t panel = fe_rect(160, 140, 480, 340);
+    const fe_rect_t button_rect = fe_rect(175, 190, 299, 222);
+    const fe_rect_t label_rect = fe_rect(175, 239, 445, 259);
+    uint32_t controls[] = {button(1001, 175, 190, 124, 32, 0x4208), label(6042, label_rect, "Mission controls")};
+    const uint32_t windows[] = {main_window(), window(VT_OPTIONS, panel, controls, 2, raster(320, 200, 0x528A))};
+    stack(windows, 2);
+    put8(SCENE_NAME - 2u, 1);
+    frontend_hd_window_centred(windows[1]);
+    CHECK(get32(controls[0] + 0x08) == 6 && get32(controls[0] + 0x10) == (uint32_t)button_rect.left,
+          "the package Options keeps its graphics button visible and clickable");
+    int threads = 1;
+    fe_painter_t* painter = frontend_hd_painter(&threads);
+    for (size_t i = 0; i < sizeof sizes / sizeof sizes[0]; i++) {
+        const int w = sizes[i][0], h = sizes[i][1];
+        if (!frontend_hd_read_scene_for(scene, 640, 480, w, h)) {
+            CHECK(0, "compose the package dialog at %dx%d", w, h);
+            continue;
+        }
+        const fe_window_t* top = &scene->windows[1];
+        CHECK(scene->windows[0].package && top->package && top->count == 3, "both package windows keep their art and controls");
+        if (top->count != 3) continue;
+        const fe_widget_t* widgets = &scene->widgets[top->first];
+        CHECK(widgets[1].id == 1001 && fe_rect_equal(widgets[1].rect, button_rect), "button geometry matches the guest");
+        CHECK(widgets[2].id == 6042 && fe_rect_equal(widgets[2].rect, label_rect) &&
+              !strcmp(fe_scene_str(scene, widgets[2].text), "Mission controls"), "authored text and control ID survive HD composition");
+        const fe_view_t view = fe_view_make_for(640, 480, w, h);
+        const fe_rect_t dst = fe_view_rect(&view, button_rect);
+        int x, y;
+        fe_view_to_canvas(&view, (dst.left + dst.right) / 2, (dst.top + dst.bottom) / 2, &x, &y);
+        CHECK(x >= button_rect.left && x < button_rect.right && y >= button_rect.top && y < button_rect.bottom &&
+              fe_rect_empty(fe_rect_intersect(dst, fe_view_rect(&view, label_rect))), "scaled pointer lands in the original button, clear of the label");
+        uint32_t* pixels = new_layer(w, h);
+        CHECK(painter && pixels && fe_paint(painter, scene, pixels, w, fe_view_rect(&view, panel), 1) &&
+              lit(pixels, w, dst) > 0, "the real painter draws the package panel and button at %dx%d", w, h);
+        free(pixels);
+    }
+    put32(controls[0], VT_PROGRESS);
+    CHECK(!frontend_hd_read_scene_for(scene, 640, 480, 640, 480), "a package with an unsupported widget falls back to guest drawing");
+    put32(controls[0], VT_BUTTON);
+    put8(SCENE_NAME - 2u, 0);
+    frontend_hd_window_centred(windows[1]);
+    CHECK(get32(controls[0] + 0x08) == 0 && frontend_hd_read_scene_for(scene, 640, 480, 640, 480) &&
+          scene->windows[0].package && !scene->windows[1].package, "stock Options keeps its retail adaptation within the same package");
+}
+
 static void test_package_menu(void) {
+    static const char options[] = "BACKGROUND 0 0 320 200 \"\"\r\n"
+                                  "UICTRL \"textbox\" 1 1 6042 4 12 290 32\r\n"
+                                  "1 0 0 0 0 0\r\n20 ; Initial Text\r\n10 500 0 0 0 255 255 255 0x21 0\r\n"
+                                  "UICTRL \"TEXTBOX\" 1 1 6043 4 40 290 62\r\n"
+                                  "1 0 0 0 0 0\r\n10036 ; Initial Text\r\n10 500 0 0 0 255 255 255 0x21 0\r\n"
+                                  "UICTRL \"textbox\" 1 1 6044 4 72 290 94\r\n"
+                                  "1 0 0 0 0 0\r\n\"20\" ; Initial Text\r\n10 500 0 0 0 255 255 255 0x21 0\r\n";
     static const char* const folders[] = {"", "/custom_levels", "/custom_levels/Mission", "/custom_levels/Mission/menu"};
     static const struct { const char* path; const char* data; } files[] = {
         {"/custom_levels/Mission/Mission.scn", "synthetic scene"},
         {"/custom_levels/Mission/menu/mainscreen.ddf", "BACKGROUND 0 0 640 480 \"\"\n"},
-        {"/custom_levels/Mission/runtime.map", "trespasser-runtime 1\nfile menu/mainscreen.ddf|menu/mainscreen.ddf\n"},
+        {"/custom_levels/Mission/menu/options2.ddf", options},
+        {"/custom_levels/Mission/menu/game_strings.txt", "10020=\"Mission controls\"\r\n"},
+        {"/custom_levels/Mission/menu/loader.ddf", "; BACKGROUND 0 0 320 200 \"wrong.tga\"\n"
+                                                     "BACKGROUND 0 0 320 200 \"MeNu\\\\Portrait.TGA\"\n"},
+        {"/custom_levels/Mission/menu/portrait.tga", ""},
+        {"/custom_levels/Mission/menu/sample_0.tga", ""},
+        {"/custom_levels/Mission/menu/fallback.tga", ""},
+        {"/custom_levels/Mission/runtime.map", "trespasser-runtime 1\nfile menu/mainscreen.ddf|menu/mainscreen.ddf\n"
+                                               "file menu/options2.ddf|menu/options2.ddf\n"
+                                               "file menu/loader.ddf|menu/loader.ddf\n"},
     };
-    const char* tmp = getenv("TMPDIR");
-    char root[JPT_PATH_MAX], path[JPT_PATH_MAX], error[256];
+    char root[JPT_PATH_MAX - 64], path[JPT_PATH_MAX], error[256];
     jpt_custom_level_request_t request = {0};
-    if (!tmp || !*tmp) tmp = getenv("TEMP");
-#ifndef _WIN32
-    if (!tmp || !*tmp) tmp = "/tmp";
-#endif
-    const int len = tmp && *tmp ? snprintf(root, sizeof root, "%s/jpt-frontend-%d", tmp, (int)getpid()) : -1;
-    CHECK(len > 0 && len < (int)sizeof root - 64 && !jpt_fs_exists(root), "the frontend fixture has a fresh temporary root");
-    if (len <= 0 || len >= (int)sizeof root - 64 || jpt_fs_exists(root)) return;
-    for (size_t i = 0; i < sizeof folders / sizeof folders[0]; i++) {
+    const int made = make_package_root(root, sizeof root);
+    CHECK(made, "the frontend fixture has a fresh temporary root");
+    if (!made) return;
+    for (size_t i = 1; i < sizeof folders / sizeof folders[0]; i++) {
         snprintf(path, sizeof path, "%s%s", root, folders[i]);
-        CHECK(jpt_fs_mkdir(path), "create a temporary package directory");
+        const int owned = !jpt_fs_exists(path) && jpt_fs_mkdir(path) && !jpt_fs_is_link(path);
+        CHECK(owned, "create a temporary package directory");
+        if (!owned) return;
     }
     for (size_t i = 0; i < sizeof files / sizeof files[0]; i++) {
         snprintf(path, sizeof path, "%s%s", root, files[i].path);
@@ -287,21 +478,61 @@ static void test_package_menu(void) {
     snprintf(request.package, sizeof request.package, "Mission");
     snprintf(request.scene, sizeof request.scene, "Mission.scn");
     CHECK(jpt_custom_level_activate(root, &request, error, sizeof error), "activate the package supplying the main-menu DDF");
+    if (jpt_custom_level_menu_file("menu/options2.ddf", path, sizeof path)) {
+        uint8_t* bytes = NULL;
+        size_t size = 0;
+        CHECK(l10n_package_ddf_text("menu/options2.ddf", path, &bytes, &size) && bytes && size == strlen((const char*)bytes) &&
+              strstr((const char*)bytes, "\"Mission controls\" ; Initial Text\r\n") &&
+              strstr((const char*)bytes, "\"Invert Mouse\" ; Initial Text\r\n") &&
+              strstr((const char*)bytes, "\"20\" ; Initial Text\r\n") &&
+              strstr((const char*)bytes, "10 500 0 0 0 255 255 255 0x21 0\r\n"),
+              "package labels, stock fallback and literal text keep their DDF fields");
+        free(bytes);
+        char original[sizeof options];
+        uint64_t original_size = 0;
+        jpt_fs_file_t* file = jpt_fs_open_read(path, &original_size);
+        CHECK(file && original_size == sizeof options - 1 && jpt_fs_read_at(file, 0, original, sizeof options - 1) &&
+              !memcmp(original, options, sizeof options - 1), "numeric label resolution leaves the package file unchanged");
+        if (file) jpt_fs_close(file);
+    } else CHECK(0, "resolve the package Options file");
     if (scene) {
-        CHECK(!frontend_hd_read_scene_for(scene, 640, 480, 1280, 960), "the HD renderer leaves the package's 640x480 menu to the guest");
-        CHECK(!frontend_hd_read_scene_for(scene, 512, 384, 1024, 768), "the same precedence applies to a 512x384 frame");
+        CHECK(frontend_hd_read_scene_for(scene, 640, 480, 1280, 960) && scene->windows[0].package,
+              "the HD renderer reads the package's 640x480 menu");
+        test_package_dialog(scene);
     } else CHECK(0, "allocate the frontend scene");
+    test_package_loading(root);
     jpt_custom_level_deactivate();
+    main_menu_stack();
     if (scene) CHECK(frontend_hd_read_scene_for(scene, 640, 480, 1280, 960), "the campaign main menu still uses the HD frontend");
     free(scene);
     reset_game();
+    for (size_t i = 0; i < sizeof folders / sizeof folders[0]; i++) {
+        snprintf(path, sizeof path, "%s%s", root, folders[i]);
+        if (jpt_fs_is_link(path)) {
+            CHECK(0, "unexpected link in the frontend fixture at %s", path);
+            return;
+        }
+    }
     for (size_t i = 0; i < sizeof files / sizeof files[0]; i++) {
         snprintf(path, sizeof path, "%s%s", root, files[i].path);
-        jpt_fs_remove(path);
+        if (jpt_fs_is_link(path)) {
+            CHECK(0, "unexpected link in the frontend fixture at %s", path);
+            return;
+        }
+    }
+    for (size_t i = 0; i < sizeof files / sizeof files[0]; i++) {
+        snprintf(path, sizeof path, "%s%s", root, files[i].path);
+        if (!jpt_fs_remove(path)) {
+            CHECK(0, "cannot remove the temporary fixture file %s", path);
+            return;
+        }
     }
     for (size_t i = sizeof folders / sizeof folders[0]; i > 0; i--) {
         snprintf(path, sizeof path, "%s%s", root, folders[i - 1]);
-        jpt_fs_remove_dir(path);
+        if (!jpt_fs_remove_dir(path)) {
+            CHECK(0, "cannot remove the temporary fixture directory %s", path);
+            return;
+        }
     }
 }
 
@@ -484,17 +715,17 @@ static void test_pointer_and_mapping(void) {
     lx_frontend_frame_done();
     {
         int cw = 0, ch = 0;
-        lx_view_t small;
+        lx_view_t resized_view;
         put32(s_manager + 0x20, 1);
         lx_virtual_resize(1280, 720);
         lx_screen_window_client(&cw, &ch);
-        small = lx_present_view(cw, ch, 640, 480, 0);
+        resized_view = lx_present_view(cw, ch, 640, 480, 0);
         CHECK(cw == 1280 && ch == 720, "the window is resized to 1280x720 (%dx%d)", cw, ch);
         CHECK(lx_frontend_frame(640, 480, cw, ch) && lx_frontend_compose(&in, &out, cw, ch, 0), "the menu is composed again after the resize");
         lx_frontend_stats(&st);
-        CHECK(st.view_x == small.x && st.view_y == small.y && st.view_w == small.w && st.view_h == small.h, "the layer follows the new rectangle (%d,%d %dx%d)", st.view_x, st.view_y, st.view_w, st.view_h);
+        CHECK(st.view_x == resized_view.x && st.view_y == resized_view.y && st.view_w == resized_view.w && st.view_h == resized_view.h, "the layer follows the new rectangle (%d,%d %dx%d)", st.view_x, st.view_y, st.view_w, st.view_h);
         CHECK(out.width == 1280 && out.height == 720, "and the frame is the new window's size");
-        CHECK(lx_screen_client_to_guest(small.x + small.w / 2, small.y + small.h / 2, &gx, &gy) && gx == 320 && gy == 240, "the mouse maps through the new rectangle (%d,%d)", gx, gy);
+        CHECK(lx_screen_client_to_guest(resized_view.x + resized_view.w / 2, resized_view.y + resized_view.h / 2, &gx, &gy) && gx == 320 && gy == 240, "the mouse maps through the new rectangle (%d,%d)", gx, gy);
         lx_frontend_frame_done();
     }
     lx_screen_window_close();

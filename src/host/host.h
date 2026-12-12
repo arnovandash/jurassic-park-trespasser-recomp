@@ -320,6 +320,8 @@ int debug_menu_overlay_gpu(struct dmp_gpu_draw_s* out, int width, int height);
 HWND window_host_game_window(void);
 /* window_host.c: the presentation surface inside the game window's client. */
 int window_host_view_rect(RECT* view);
+int window_host_loading_size(int* w, int* h);
+void window_host_loading_view(int enabled);
 /* The real pointer in the game's screen pixels; 0 when it is outside the picture. */
 int window_host_pointer(int* x, int* y);
 /* Gamepad input reaches the game as its own key, character and mouse messages (gamepad.c, gamepad_menu.c). */

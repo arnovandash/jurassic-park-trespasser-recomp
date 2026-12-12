@@ -15,6 +15,7 @@ extern "C" {
 #define LD_TABLE_ROWS 10
 #define LD_MAX_GAUGES 4
 #define LD_MAX_NOTES 2
+#define LD_MAX_CONTROLS 32
 #define LD_TEXT_BYTES 96
 #define LD_SLOT_BYTES 32
 
@@ -55,19 +56,28 @@ typedef struct {
     uint32_t frame_hash;
 } ld_gauge_t;
 
+typedef struct {
+    fe_rect_t rect;
+    const uint16_t* bits;
+    int w, h, pitch, keyed;
+    uint32_t hash;
+} ld_picture_t;
+
 enum { LD_SCENE_NONE, LD_SCENE_LOADER, LD_SCENE_MESSAGE };
 
 typedef struct {
-    int kind, screen_w, screen_h;
+    int kind, screen_w, screen_h, fullscreen;
     const uint16_t* art565; /* the game's picture of the level, RGB565 rows art_pitch pixels apart */
     const uint32_t* art32;  /* or an HD picture, opaque BGRA rows art_w pixels apart */
     int art_w, art_h, art_pitch;
     uint32_t art_key;
-    ld_gauge_t gauges[LD_MAX_GAUGES];
+    ld_picture_t pictures[LD_MAX_CONTROLS];
+    int picture_count;
+    ld_gauge_t gauges[LD_MAX_CONTROLS];
     int gauge_count;
-    char notes[LD_MAX_NOTES][LD_TEXT_BYTES]; /* the window's other lines of text */
-    uint32_t note_colors[LD_MAX_NOTES];
-    ld_text_t note_text[LD_MAX_NOTES];
+    char notes[LD_MAX_CONTROLS][LD_TEXT_BYTES]; /* the window's other lines of text */
+    uint32_t note_colors[LD_MAX_CONTROLS];
+    ld_text_t note_text[LD_MAX_CONTROLS];
     int note_count;
     char message[LD_TEXT_BYTES];
 } ld_scene_t;

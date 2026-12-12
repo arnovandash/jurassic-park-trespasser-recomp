@@ -732,6 +732,73 @@ int l10n_package_menu_file(const char* path, char* out, size_t cap) {
     return jpt_custom_level_find(relative, out, cap);
 }
 
+static char* read_package_text(const char* path, size_t* size) {
+    uint64_t n = 0;
+    jpt_fs_file_t* file = jpt_fs_open_read(path, &n);
+    if (!file) return NULL;
+    char* text = n && n <= (1u << 20) ? (char*)malloc((size_t)n) : NULL;
+    if (text && !jpt_fs_read_at(file, 0, text, (size_t)n)) {
+        free(text);
+        text = NULL;
+    }
+    jpt_fs_close(file);
+    *size = (size_t)n;
+    return text;
+}
+
+typedef struct {
+    unsigned id;
+    char text[256];
+} package_label_t;
+
+typedef struct {
+    int codepage, count;
+    package_label_t labels[512];
+} package_labels_t;
+
+static void package_label_add(void* ctx, unsigned id, const char* utf8) {
+    package_labels_t* labels = (package_labels_t*)ctx;
+    if (id < 10000 || labels->count == (int)(sizeof labels->labels / sizeof labels->labels[0])) return;
+    package_label_t* label = &labels->labels[labels->count];
+    if (jpt_utf8_to_cp(labels->codepage, utf8, label->text, sizeof label->text) == (size_t)-1) return;
+    label->id = id;
+    labels->count++;
+}
+
+static const char* package_label_lookup(void* ctx, unsigned id) {
+    const package_labels_t* labels = (const package_labels_t*)ctx;
+    for (int i = 0; labels && i < labels->count; i++)
+        if (labels->labels[i].id == id) return labels->labels[i].text;
+    return l10n_text(id);
+}
+
+int l10n_package_ddf_text(const char* request, const char* path, uint8_t** bytes, size_t* size) {
+    char strings[JPT_PATH_MAX], *out;
+    size_t n;
+    const char* ext = strrchr(request, '.');
+    const char* name = request;
+    for (const char* c = request; *c; c++)
+        if (*c == '/' || *c == '\\') name = c + 1;
+    if (!ext || _stricmp(ext, ".ddf") || !_stricmp(name, "loader.ddf")) return 0;
+    char* ddf = read_package_text(path, &n);
+    if (!ddf) return 0;
+    package_labels_t* labels = NULL;
+    if (jpt_custom_level_game_strings(strings, sizeof strings)) {
+        size_t length;
+        char* data = read_package_text(strings, &length);
+        if (data && (labels = (package_labels_t*)calloc(1, sizeof *labels)) != NULL) {
+            labels->codepage = L.codepage ? L.codepage : 1252;
+            jpt_gs_parse(data, length, labels->codepage, 0, package_label_add, labels, NULL);
+        }
+        free(data);
+    }
+    const int count = jpt_ddf_resolve_ids(ddf, n, package_label_lookup, labels, &out, size);
+    free(labels);
+    free(ddf);
+    *bytes = (uint8_t*)out;
+    return count > 0;
+}
+
 int l10n_menu_file(const char* path, char* out, size_t cap) {
     char source[MAX_PATH], name[64];
     menu_file_t* m = NULL;

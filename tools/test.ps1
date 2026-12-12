@@ -287,6 +287,8 @@ foreach ($row in @(
         , @('linux_startup_tests', 'the command line build.ps1 passes, a stray argument refused with its cause, the requested log file opened before the arguments are parsed', 25)
         , @('linux_hle_tests', 'kernel32 and msvcrt HLE, the native _ftol import thunk, UTF-8 paths with spaces and Cyrillic, package loader DDF file handles', 76)
         , @('linux_frontend_tests', 'HD front end with virtual windows, package menu precedence', 40)
+        , @('custom_level_session_tests', 'custom level resource lookup, restart, guide objectives and map projection', 250)
+        , @('menu_nav_tests', 'keyboard and gamepad navigation over the game''s own controls', 60)
         , @('linux_mouse_tests', 'mouse polling, capture, focus and menu hit testing with virtual windows', 40)
         , @('linux_save_files_tests', 'saves and their pictures, x86 .jpg pictures included', 39)
         , @('update_tests', 'auto update of the AMD64 build: the 32-bit release upgrades to it, an x86 package is never installed over it', 250)
@@ -614,7 +616,7 @@ $linuxMatchingSuites = @(Get-LinuxSuiteNames $Filter)
 if ($Filter) {
     $suites = New-Object System.Collections.Generic.List[object] (, @($allSuites | Where-Object {
         $_.Options['Always'] -or "$($_.Section) $($_.Name) $($_.Description)" -like "*$Filter*" -or
-        ($_.Kind -eq 'exe' -and $linuxMatchingSuites -contains $_.Options['Exe'])
+        ($_.Kind -eq 'exe' -and ($linuxMatchingSuites -contains $_.Options['Exe'] -or $linuxMatchingSuites -contains $_.Name))
     }))
 }
 

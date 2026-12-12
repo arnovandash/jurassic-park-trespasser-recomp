@@ -177,7 +177,7 @@ std::string PackageListingKey(const fs::path& package_dir, const std::string& ga
                        "|runtime " + Str(JPT_CUSTOM_LEVEL_RUNTIME_VERSION) + "|manifest " + Str(kManifestSchema) + "|guide " + Str(kLevelGuideVersion) + "|game " + game_key + "|features ";
     for (int i = 0; const jpt_level_feature_t* feature = jpt_level_feature_at(i); ++i)
         text += Str(int(feature->status)) + Str(int(jpt_level_issue_kind("UNSUPPORTED_FEATURE", feature->name, 0)));
-    text += "|script api";
+    text += "|loading source|script api";
     for (const jpt::script::ApiEntry& e : jpt::script::Api()) text += std::string(" ") + e.owner + "." + e.name + ":" + Str(int(e.scopes));
     text += "\n";
     std::error_code ec;

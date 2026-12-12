@@ -19,6 +19,9 @@
 #include "jpt_video_subtitles.h"
 #include "perf_sections.h"
 #include "renderer_backend.h"
+#ifdef JPT_NATIVE32
+#include "loading_hd.h"
+#endif
 #include "text_layer.h"
 
 #include <d3d11.h>
@@ -578,6 +581,7 @@ void d3d11_present_frame(HWND window, const BYTE* bits, LONG pitch, const RECT* 
     ID3D11Texture2D* back = NULL;
     D3D11_MAPPED_SUBRESOURCE mapped;
     const video_subtitle_image_t* subtitle;
+    const uint32_t* loading = NULL;
     HRESULT hr;
     LARGE_INTEGER start, call;
     QueryPerformanceCounter(&start);
@@ -591,6 +595,20 @@ void d3d11_present_frame(HWND window, const BYTE* bits, LONG pitch, const RECT* 
         d3dr_present_dib(window, bits, pitch, source, format, gamma, vsync, generation);
         return;
     }
+#ifdef JPT_NATIVE32
+    {
+        int w, h;
+        if (loading_hd_present_held()) {
+            if (gamma_changed) s_p.table_ready = 0;
+            return;
+        }
+        loading = loading_hd_fullscreen_layer(&w, &h);
+        if (loading) {
+            width = (UINT)w;
+            height = (UINT)h;
+        }
+    }
+#endif
     if (!ensure_resources(target, width, height)) return;
     if (!s_p.staging[0] && !create_staging(width, height)) {
         release_staging();
@@ -606,11 +624,14 @@ void d3d11_present_frame(HWND window, const BYTE* bits, LONG pitch, const RECT* 
         return;
     }
     for (UINT y = 0; y < height; y++) {
-        const WORD* in = (const WORD*)(bits + (size_t)(source->top + (LONG)y) * pitch) + source->left;
         uint32_t* out = (uint32_t*)((BYTE*)mapped.pData + (size_t)y * mapped.RowPitch);
-        for (UINT x = 0; x < width; x++) out[x] = s_p.table[in[x]];
+        if (loading) memcpy(out, loading + (size_t)y * width, (size_t)width * 4);
+        else {
+            const WORD* in = (const WORD*)(bits + (size_t)(source->top + (LONG)y) * pitch) + source->left;
+            for (UINT x = 0; x < width; x++) out[x] = s_p.table[in[x]];
+        }
     }
-    subtitle = video_subtitles_for_screen((int)width, (int)height, (int)width, (int)height);
+    subtitle = loading ? NULL : video_subtitles_for_screen((int)width, (int)height, (int)width, (int)height);
     if (subtitle)
         jvs_blend((uint32_t*)mapped.pData, (long)(mapped.RowPitch / 4), (int)width, (int)height, subtitle->pixels,
                   subtitle->w, subtitle->h, subtitle->x, subtitle->y);

@@ -652,10 +652,11 @@ void marker(ImDrawList* dl, const cp_hud_t& h, const cp_layout_t& l) {
     outlined_text(dl, l.small_px, cx, l.text_y, kObjective, h.alpha, h.distance, l);
 }
 
-void diamond(ImDrawList* dl, ImVec2 c, float k, float alpha, float line) {
+void diamond(ImDrawList* dl, ImVec2 c, float k, float alpha, float line, bool hollow = false) {
     const ImVec2 p[4] = { ImVec2(c.x, c.y - k), ImVec2(c.x + k, c.y), ImVec2(c.x, c.y + k), ImVec2(c.x - k, c.y) };
-    dl->AddQuadFilled(p[0], p[1], p[2], p[3], colour(kObjective, alpha));
-    dl->AddQuad(p[0], p[1], p[2], p[3], colour(ImVec4(0.0f, 0.0f, 0.0f, 0.8f), alpha), line * 1.5f);
+    if (!hollow) dl->AddQuadFilled(p[0], p[1], p[2], p[3], colour(kObjective, alpha));
+    dl->AddQuad(p[0], p[1], p[2], p[3], colour(ImVec4(0.0f, 0.0f, 0.0f, 0.8f), alpha), line * (hollow ? 3.0f : 1.5f));
+    if (hollow) dl->AddQuad(p[0], p[1], p[2], p[3], colour(kObjective, alpha), line * 1.5f);
 }
 
 struct dmp_rect_t {
@@ -1028,6 +1029,10 @@ void level_map(const dmp_frame_t* f) {
     dl->AddRect(ImVec2(x - edge, y - edge), ImVec2(x + w + edge, y + ht + edge), colour(ImVec4(0.78f, 0.84f, 0.72f, 0.7f), a), 0.0f, 0, edge);
     const ImVec2 at(x + h.level_map_cursor[0] * w, y + h.level_map_cursor[1] * ht);
     const float k = fmaxf(ht * 0.025f, 4.0f);
+    if (h.level_map_has_goal) {
+        const ImVec2 goal(x + h.level_map_goal[0] * w, y + h.level_map_goal[1] * ht);
+        diamond(dl, goal, k, a, edge, h.level_map_goal_outside != 0);
+    }
     const ImU32 fill = colour(ImVec4(MM_COLOR_PLAYER, 1.0f), a), dark = colour(ImVec4(0.0f, 0.0f, 0.0f, 0.95f), a);
     if (h.level_map_outside) {
         dl->AddCircle(at, k, dark, 16, edge * 3.0f);

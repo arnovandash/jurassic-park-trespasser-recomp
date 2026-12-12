@@ -76,9 +76,17 @@ static int same_gauge(const ld_gauge_t* a, const ld_gauge_t* b) {
 int ld_scene_diff(const ld_scene_t* before, const ld_scene_t* now, const ld_layout_t* l, fe_rect_t* dirty) {
     *dirty = fe_rect(0, 0, 0, 0);
     if (!before || before->kind != now->kind || before->screen_w != now->screen_w || before->screen_h != now->screen_h ||
-        before->art_key != now->art_key || before->gauge_count != now->gauge_count ||
-        before->note_count != now->note_count || strcmp(before->message, now->message))
+        before->art_key != now->art_key || before->art_w != now->art_w || before->art_h != now->art_h ||
+        before->fullscreen != now->fullscreen || before->gauge_count != now->gauge_count ||
+        before->note_count != now->note_count || before->picture_count != now->picture_count ||
+        strcmp(before->message, now->message))
         return LD_DIFF_ALL;
+    for (int i = 0; i < now->picture_count; i++) {
+        const ld_picture_t *a = &before->pictures[i], *b = &now->pictures[i];
+        if (a->bits != b->bits || a->hash != b->hash || a->keyed != b->keyed || a->w != b->w || a->h != b->h ||
+            !fe_rect_equal(a->rect, b->rect))
+            return LD_DIFF_ALL;
+    }
     for (int i = 0; i < now->note_count; i++)
         if (before->note_colors[i] != now->note_colors[i] || strcmp(before->notes[i], now->notes[i]) ||
             !same_text(&before->note_text[i], &now->note_text[i]))

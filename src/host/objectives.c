@@ -11,6 +11,8 @@
 #include <string.h>
 
 #include "jpt_sync.h"
+#include "jpt_custom_level.h"
+#include "jpt_level_session.h"
 #include "jpt_tr.h"
 #include "l10n.h"
 #include "custom_level_guide.h"
@@ -30,6 +32,8 @@ static struct {
     char level[DM_LEVEL_ID_MAX];
     const ob_level_t* table;
     int current, hint, logs, quiet;
+    unsigned world_generation, package_serial;
+    int package_active, package_goals;
     uint32_t aimed;
     cp_goal_t goal;
     int text_hint;
@@ -87,6 +91,7 @@ static void resolve(const dm_world_t* w, uint32_t scratch) {
     const ob_objective_t* o = &O.table->items[O.current];
     memset(&O.goal, 0, sizeof O.goal);
     O.goal.set = 1;
+    O.goal.package = O.package_goals;
     snprintf(O.goal.title, sizeof O.goal.title, "%s", jpt_tr(o->title));
     aim(w, scratch);
     if (!O.goal.target) return;
@@ -141,11 +146,20 @@ const char* objectives_frame(dm_world_t* w, int list, uint32_t scratch) {
         if (w->place == DM_PLACE_MAIN_MENU) O.level[0] = 0;
         return NULL;
     }
-    if (strcmp(w->level, O.level)) {
+    const unsigned generation = jpt_session_world_generation();
+    const unsigned package_serial = jpt_custom_level_serial();
+    const int package_active = jpt_custom_level_active();
+    if (strcmp(w->level, O.level) || O.world_generation != generation || O.package_serial != package_serial ||
+        O.package_active != package_active) {
+        O.world_generation = generation;
+        O.package_serial = package_serial;
+        O.package_active = package_active;
         snprintf(O.level, sizeof O.level, "%s", w->level);
-        if (!level_guide_objectives(w->level, &O.table)) O.table = ob_level(w->level);
+        O.package_goals = level_guide_objectives(w->level, &O.table);
+        if (!O.package_goals) O.table = ob_level(w->level);
         forget();
-        O.current = O.hint = -1;
+        O.current = O.hint = O.text_hint = -1;
+        O.text[0] = 0;
         note("level %s: %d objectives (-1: none known)", w->level, O.table ? O.table->count : -1);
     }
     if (!O.table) {
@@ -154,14 +168,20 @@ const char* objectives_frame(dm_world_t* w, int list, uint32_t scratch) {
     }
     if (!guest_read32(CURRENT_HINT, &hint)) return NULL;
     current = ob_current(O.table, (int)hint, O.current);
+    if (current < 0) {
+        forget();
+        if (list) fill_list(w);
+        return NULL;
+    }
     moved = O.current >= 0 && current != O.current && !O.quiet;
-    if (current != O.current) note("current: %s (hint %d)", O.table->items[current].title, (int)hint);
+    if (current != O.current) note("current: %s (hint %d)", O.table->items[current].title,
+                                   O.package_goals ? O.table->items[current].hint : (int)hint);
     if (current != O.current || !O.goal.set) {
         O.current = current;
         resolve(w, scratch);
     } else if (O.table->items[current].target[0] && jpt_time_ms() - O.aimed >= TARGET_REFRESH_MS)
         aim(w, scratch);
-    O.hint = (int)hint;
+    O.hint = O.package_goals && ob_index_of(O.table, (int)hint) < 0 ? -1 : (int)hint;
     O.quiet = 0;
     if (list) fill_list(w);
     return moved ? jpt_tr("Objective updated") : NULL;

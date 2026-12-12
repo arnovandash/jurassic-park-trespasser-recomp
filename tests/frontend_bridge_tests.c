@@ -210,6 +210,8 @@ int guest_override_install(uint32_t va, recomp_func_t replacement, recomp_func_t
 }
 static int g_hardware = 1;
 int d3dr_hardware(void) { return g_hardware; }
+int window_host_loading_size(int* w, int* h) { *w = 1920; *h = 1080; return 1; }
+void window_host_loading_view(int enabled) { (void)enabled; }
 int guest_display_built(void) { return 1; }
 uint32_t guest_persist(uint32_t size) { return (uint32_t)(uintptr_t)calloc(1, size ? size : 1); }
 int guest_ui_probe(guest_ui_view_t* out) { return (void)out, 0; }

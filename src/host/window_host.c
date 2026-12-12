@@ -110,7 +110,8 @@ static struct {
     int ui_canvas;
     int title_w[2], title_h[2];
     int virtual_on;
-    RECT view;
+    RECT view, surface_view;
+    int loading_view;
     jpt_presentation_t pres;
     jpt_surface_t surf;
     jpt_presentation_t logged;
@@ -369,17 +370,33 @@ static void log_presentation(void) {
 }
 
 static void layout_surface(void) {
-    RECT client, view;
+    RECT client, view, surface;
     if (!s.game || !GetClientRect(s.game, &client) || client.right <= 0 || client.bottom <= 0) return;
     jpt_presentation_set_host(&s.pres, client.right, client.bottom);
     SetRect(&view, s.pres.view.left, s.pres.view.top, s.pres.view.right, s.pres.view.bottom);
-    if (EqualRect(&view, &s.view)) return;
+    surface = s.loading_view ? client : view;
+    if (EqualRect(&view, &s.view) && EqualRect(&surface, &s.surface_view)) return;
     s.view = view;
+    s.surface_view = surface;
     if (s.surface)
-        SetWindowPos(s.surface, NULL, view.left, view.top, view.right - view.left, view.bottom - view.top,
+        SetWindowPos(s.surface, NULL, surface.left, surface.top, surface.right - surface.left, surface.bottom - surface.top,
                      SWP_NOZORDER | SWP_NOACTIVATE);
     paint_background();
     paint_surface_black();
+}
+
+int window_host_loading_size(int* w, int* h) {
+    RECT client;
+    if (!s.surface || !ddraw_compat_active() || !GetClientRect(s.game, &client)) return 0;
+    *w = client.right;
+    *h = client.bottom;
+    return *w > 0 && *h > 0;
+}
+
+void window_host_loading_view(int enabled) {
+    if (s.loading_view == enabled) return;
+    s.loading_view = enabled;
+    layout_surface();
 }
 
 static int64_t qpc_now(void) {

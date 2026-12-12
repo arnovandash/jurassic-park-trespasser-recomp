@@ -857,6 +857,10 @@ static uint64_t k_CreateFileA(const uint32_t* a, void* u) {
                 lx_log("custom-level", "menu\\loader.ddf: supplied the missing progress controls");
                 return handle;
             }
+            if (l10n_package_ddf_text(name, host, &bytes, &size)) {
+                const uint32_t handle = open_memory(name, bytes, size);
+                if (handle != INVALID_HANDLE) return handle;
+            }
         }
         kind = stream_vfile_kind(name, access, a[5], overlaid);
         if (overlaid || kind >= 0) flags = O_RDONLY;

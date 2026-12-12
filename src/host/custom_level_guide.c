@@ -18,6 +18,7 @@ const char* l10n_text_utf8(unsigned id);
 
 static struct {
     char level[DM_LEVEL_ID_MAX];
+    unsigned serial;
     int scene;
     int decided_map, decided_goals;
     level_guide_t guide;
@@ -192,8 +193,10 @@ static int package_scene(const char* level_id) {
 static void choose(const char* level_id) {
     char world[DM_LEVEL_ID_MAX + 8], file[JPT_PATH_MAX];
     const int scene = package_scene(level_id);
-    if (G.scene == scene && G.level[0] && same_level(G.level, level_id)) return;
+    const unsigned serial = jpt_custom_level_serial();
+    if (G.scene == scene && G.serial == serial && G.level[0] && same_level(G.level, level_id)) return;
     forget();
+    G.serial = serial;
     snprintf(G.level, sizeof G.level, "%s", level_id);
     G.scene = scene;
     if (scene < 0) {

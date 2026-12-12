@@ -1,6 +1,7 @@
 #include "jpt_l10n.h"
 #include "jpt_compat.h"
 
+#include <ctype.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -601,6 +602,100 @@ int jpt_ddf_text_id(const char* english) {
     for (int i = 0; english && i < COUNT(k_ddf); i++)
         if (!strcmp(k_ddf[i].english, english)) return k_ddf[i].id;
     return 0;
+}
+
+static const char* ddf_default_text(unsigned id) {
+    for (int i = 0; i < COUNT(k_ddf); i++)
+        if ((unsigned)k_ddf[i].id == id) return k_ddf[i].english;
+    return NULL;
+}
+
+const char* jpt_ddf_token(const char** cursor, const char* end, size_t* len) {
+    const char* p = *cursor;
+    while (p < end) {
+        if (isspace((unsigned char)*p)) p++;
+        else if (*p == ';') {
+            while (p < end && *p != '\n' && *p != '\r') p++;
+        } else break;
+    }
+    const char* start = p;
+    if (p < end && *p == '"') {
+        p++;
+        while (p < end && *p != '"') p++;
+        if (p < end) p++;
+    } else {
+        while (p < end && *p != ';' && !isspace((unsigned char)*p)) p++;
+    }
+    *cursor = p;
+    *len = (size_t)(p - start);
+    return start;
+}
+
+static int ddf_number(const char* token, size_t len) {
+    size_t i = len && (*token == '-' || *token == '+');
+    if (i == len) return 0;
+    for (; i < len; i++)
+        if (!isdigit((unsigned char)token[i])) return 0;
+    return 1;
+}
+
+int jpt_ddf_resolve_ids(const char* in, size_t n, jpt_lookup_fn lookup, void* ctx, char** out, size_t* out_n) {
+    const char *p = in, *end = in + n, *copied = in;
+    size_t used = 0, cap = n + 1, len;
+    char* buf = NULL;
+    int replaced = 0;
+    *out = NULL;
+    *out_n = 0;
+    while (p < end) {
+        const char* token = jpt_ddf_token(&p, end, &len);
+        if (len != 6 || _strnicmp(token, "UICTRL", len)) continue;
+        const char* field = p;
+        token = jpt_ddf_token(&field, end, &len);
+        if (len != 9 || _strnicmp(token, "\"textbox\"", len)) continue;
+        /* Seven control fields and six text properties precede the initial label. */
+        int i;
+        for (i = 0; i < 13; i++) {
+            token = jpt_ddf_token(&field, end, &len);
+            if (!ddf_number(token, len)) break;
+        }
+        if (i != 13) continue;
+        token = jpt_ddf_token(&field, end, &len);
+        if (len > 5 || !ddf_number(token, len) || !isdigit((unsigned char)*token)) continue;
+        unsigned id = 0;
+        for (size_t k = 0; k < len; k++) id = id * 10 + (unsigned)(token[k] - '0');
+        if (id < 10000u) id += 10000u;
+        if (id >= JPT_L10N_ID_LIMIT) continue;
+        const char* label = lookup(ctx, id);
+        if (!label || strlen(label) >= 256 || strpbrk(label, "\"\\\r\n")) label = ddf_default_text(id);
+        if (!label) label = "";
+        const size_t length = strlen(label), prefix = (size_t)(token - copied);
+        const size_t need = used + prefix + length + 2 + (size_t)(end - field) + 1;
+        if (!buf || need > cap) {
+            if (need > cap) cap = need * 2;
+            char* next = (char*)realloc(buf, cap);
+            if (!next) {
+                free(buf);
+                return -1;
+            }
+            buf = next;
+        }
+        memcpy(buf + used, copied, prefix);
+        used += prefix;
+        buf[used++] = '"';
+        memcpy(buf + used, label, length);
+        used += length;
+        buf[used++] = '"';
+        copied = p = field;
+        replaced++;
+    }
+    if (buf) {
+        memcpy(buf + used, copied, (size_t)(end - copied));
+        used += (size_t)(end - copied);
+        buf[used] = 0;
+        *out = buf;
+        *out_n = used;
+    }
+    return replaced;
 }
 
 static const char* find_nocase(const char* s, size_t n, const char* what) {

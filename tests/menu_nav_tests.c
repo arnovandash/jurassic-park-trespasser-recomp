@@ -34,6 +34,7 @@
 #define VT_CONTROLS_WND GVA(0x00645F38)
 #define VT_SAVE_WND GVA(0x006462A8)
 #define VT_MAIN_WND GVA(0x006466B8)
+#define VT_OPTIONS_WND GVA(0x00646A58)
 #define KEYMAP_VA GVA(0x0066AE78)
 
 #define VK_TAB_ 0x09u
@@ -574,6 +575,21 @@ static void test_gamepad_beside_keyboard(void) {
     CHECK(s_pad_x == 150 && s_pad_y == 25, "and the gamepad follows the keyboard");
 }
 
+static void test_authored_dialog_navigation(void) {
+    pad_state_t pad = {0};
+    const uint32_t move = JPT_PAD_BIT(JPT_PAD_DPAD_DOWN);
+    begin_test();
+    const uint32_t buttons[] = {new_button(6042, 175, 190, 299, 222), new_button(6043, 175, 239, 299, 271)};
+    new_window(VT_OPTIONS_WND, buttons, 2);
+    CHECK(key_press(VK_TAB_) == 1 && s_pad_x == 237 && s_pad_y == 206, "keyboard focus uses the dialog's authored rectangle");
+    gamepad_menu_frame(&pad, 0, 0, 0, 1, 1000, 0.016f, 0.15f);
+    gamepad_menu_frame(&pad, move, move, 0, 1, 1016, 0.016f, 0.15f);
+    CHECK(s_pad_x == 237 && s_pad_y == 255, "gamepad focus follows the next authored control even with a different ID");
+    clear_mouse();
+    CHECK(key_press(VK_RETURN_) == 1 && s_mouse_count == 2 && s_mouse[0] == HOST_MOUSE_DOWN && s_mouse[1] == HOST_MOUSE_UP,
+          "activation clicks the focused control through the guest pointer");
+}
+
 int main(void) {
     test_profile_activate();
     test_repeated_and_changed_direction();
@@ -590,6 +606,7 @@ int main(void) {
     test_focus_loss_and_gameplay();
     test_focus_cleanup();
     test_gamepad_beside_keyboard();
+    test_authored_dialog_navigation();
     printf("menu_nav_tests: %d checks, %d failures\n", s_checks, s_failures);
     return s_failures ? 1 : 0;
 }

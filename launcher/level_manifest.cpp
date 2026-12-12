@@ -223,7 +223,7 @@ std::string RuntimeMap(const PackageAnalysis& a, const std::vector<LevelVerdict>
     for (const AudioPack& pack : a.audio)
         if (pack.state == "ready") line(pack.additive ? "tpa+" : "tpa=", {AudioKindName(pack.kind), pack.scene.empty() ? "*" : pack.scene, pack.path});
     for (size_t i = 0; i < a.images.size(); ++i)
-        if (a.images[i].state == "ready") line("loading", {a.images[i].scene, LoadingPictureFile(i)});
+        if (a.images[i].state == "ready") line("loading", {a.images[i].scene, LoadingPictureFile(i), a.images[i].path});
     for (const SessionOverride& o : a.overrides) line("set", {o.key, o.value});
     for (const SessionLimit& l : a.limits) line("limit", {l.key, std::to_string(l.value)});
     if (a.skip_win_movie) line("skip", {"win"});

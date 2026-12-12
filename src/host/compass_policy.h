@@ -108,6 +108,8 @@ typedef struct {
     float level_map_alpha;
     float level_map_cursor[2];          /* where Anne is on it, 0..1 across and down */
     int level_map_outside;              /* she is beyond its edge: the cursor stays on the edge */
+    float level_map_goal[2];
+    int level_map_has_goal, level_map_goal_outside;
     float player_pos[3];
     int waypoint;                    /* draw the active objective on the minimap */
     float waypoint_pos[3];
@@ -121,6 +123,7 @@ typedef struct {
     int set;
     char title[CP_LINE_MAX];
     int target;
+    int package;
     float pos[3];
     int route_count;
     float route[CP_ROUTE_MAX][3];

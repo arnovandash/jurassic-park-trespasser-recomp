@@ -2,6 +2,7 @@
 // Restart Level, which reads the current scene again. Packages are made here; their names decide nothing.
 #include <algorithm>
 #include <chrono>
+#include <cmath>
 #include <cstdlib>
 #include <cstdio>
 #include <cstring>
@@ -13,6 +14,7 @@
 #include <vector>
 
 #include "custom_levels.h"
+#include "compass_policy.h"
 #include "jpt_custom_level.h"
 #include "jpt_level_scripts.h"
 #include "jpt_groff.h"
@@ -813,6 +815,45 @@ static std::string GuideOf(const fs::path& user, const std::string& package, con
 
 static bool Has(const std::string& text, const std::string& part) { return text.find(part) != std::string::npos; }
 
+static void TestObjectiveProjection() {
+    const float player[3] = {-100.0f, -100.0f, 8.0f}, close_goal[3] = {-70.0f, -60.0f, 8.0f};
+    const float distant_goal[3] = {200.0f, 300.0f, 8.0f};
+    minimap_picture_t picture{};
+    picture.x0 = -600.0f;
+    picture.y0 = 340.0f;
+    picture.x1 = 300.0f;
+    picture.y1 = -260.0f;
+    float uv[2];
+    int outside;
+    CHECK(cp_map_cursor(&picture, distant_goal[0], distant_goal[1], uv, &outside) && !outside &&
+          std::fabs(uv[0] - 8.0f / 9.0f) < 0.0001f && std::fabs(uv[1] - 1.0f / 15.0f) < 0.0001f);
+    CHECK(cp_map_cursor(&picture, -780.0f, 420.0f, uv, &outside) && outside && uv[0] == 0.0f && uv[1] == 0.0f);
+    CHECK(cp_distance_m(player, close_goal) == 50.0f && cp_distance_m(player, distant_goal) == 500.0f);
+    for (int i = 0; i < 4; i++) {
+        const float yaw = -1.57079632679f * i;
+        const float heading = cp_heading(yaw);
+        const float relative = cp_relative(cp_bearing(player, distant_goal), heading);
+        minimap_frame_t frame;
+        minimap_marker_t edge, centre;
+        minimap_frame(&frame, 120.0f, 120.0f, 100.0f, player[0], player[1], 2.0f);
+        minimap_face(&frame, heading);
+        minimap_waypoint(&frame, close_goal[0], close_goal[1], &centre);
+        minimap_waypoint(&frame, distant_goal[0], distant_goal[1], &edge);
+        CHECK(!edge.inside && edge.icon == MM_ICON_ARROW && centre.inside && centre.icon == MM_ICON_DIAMOND);
+        CHECK(std::fabs(edge.dir_x - centre.dir_x) < 0.0001f && std::fabs(edge.dir_y - centre.dir_y) < 0.0001f);
+        CHECK(std::fabs(edge.dir_x - std::sin(relative * 0.01745329252f)) < 0.0001f &&
+              std::fabs(edge.dir_y + std::cos(relative * 0.01745329252f)) < 0.0001f);
+        cp_camera_t camera{};
+        std::memcpy(camera.pos, player, sizeof player);
+        camera.rot[0] = std::cos(yaw * 0.5f);
+        camera.rot[3] = std::sin(yaw * 0.5f);
+        camera.tan_half_h = 0.5f;
+        cp_screen_t projected;
+        CHECK(cp_project(&camera, 1920, 1080, 40, distant_goal, &projected) &&
+              ((projected.x > 960.0f) == (edge.dir_x > 0.0f)));
+    }
+}
+
 // Every custom level gets its own minimap and objectives from its world; the campaign's only where the world is the game's own.
 static void TestLevelGuides() {
     const fs::path user = Fresh("guides");
@@ -831,7 +872,16 @@ static void TestLevelGuides() {
     fs::remove(CustomLevelsDir(user) / glen.package / ".runtime" / "guide" / "glen.scn.txt");
     const PlayCheck again = CheckBeforePlay(user, g_game, glen.package, "glen.scn");
     CHECK(again.ok && GuideOf(user, glen.package, "glen.scn") == text);
-    CHECK(Has(text, "level-guide 2\n") && Has(text, "world package glen.grf\n") && Has(text, "\nmap ") && Has(text, "\nrun "));
+    CHECK(Has(text, "level-guide 2\n") && Has(text, "world package glen.grf\n") &&
+          Has(text, "\nobjective-source spatial\n") && Has(text, "\nmap ") && Has(text, "\nrun "));
+    std::string previous = text;
+    const std::string marker = "objective-source spatial\n";
+    const auto marker_pos = previous.find(marker);
+    if (marker_pos != std::string::npos) {
+        previous.erase(marker_pos, marker.size());
+        Write(CustomLevelsDir(user) / glen.package / ".runtime" / "guide" / "glen.scn.txt", previous);
+        CHECK(CheckBeforePlay(user, g_game, glen.package, "glen.scn").ok && GuideOf(user, glen.package, "glen.scn") == text);
+    }
     CHECK(Has(text, "objective 500 TrigNext-00\n") && Has(text, "objective 501 Leave-00\n"));
     level_guide_t parsed;
     CHECK(level_guide_parse(text.c_str(), &parsed) && parsed.has_map && parsed.map.count > 0 && parsed.objective_count == 2 && !parsed.in_game);
@@ -849,7 +899,17 @@ static void TestLevelGuides() {
     CHECK(!std::strcmp(goals->items[0].title, "Objective 1") && !std::strcmp(goals->items[1].title, "Objective 2") && !goals->items[0].route[0]);
     // The game's own level the package leads to: the campaign's minimap and objectives.
     CHECK(minimap_bounds("SUM") == minimap_retail_bounds("SUM") && !level_guide_objectives("SUM", &goals));
+    WorldShape collision;
+    collision.collision_exit = true;
+    const ImportResult other = Install(user, "Other Glen", Level("", "glen", 22, collision));
+    CHECK(other.ok() && CheckBeforePlay(user, g_game, other.package, "glen.scn").ok);
+    const auto other_guide = GuideOf(user, other.package, "glen.scn");
+    CHECK(Has(other_guide, "objective -1 Reader-00\n") && !Has(other_guide, "objective -1 Exit-00"));
+    CHECK(Activate(user, other.package, "glen.scn") && level_guide_objectives("GLEN", &goals) && goals &&
+          goals->count == 1 && goals->items[0].hint == -1 && goals->items[0].target[0] &&
+          !std::strcmp(goals->items[0].target[0], "Reader-00"));
     jpt_custom_level_deactivate();
+    TestObjectiveProjection();
 
     // A level named as one of the campaign's, with a world of its own: its guide, never the campaign's.
     const ImportResult own = Install(user, "Own Ascent", Level("", "as2", 22, Guided()));

@@ -239,6 +239,15 @@ void shim_CreateFileA(void) {
             GUEST_RETURN_STDCALL(7);
             return;
         }
+        if (l10n_package_ddf_text(path, level, &picture, &picture_size)) {
+            h = stream_audio_open_memory(picture, picture_size);
+            if (h != INVALID_HANDLE_VALUE) {
+                report("CreateFileA", level, 1, 0);
+                g_eax = (uint32_t)(uintptr_t)h;
+                GUEST_RETURN_STDCALL(7);
+                return;
+            }
+        }
         path = level;
         access &= ~(DWORD)GENERIC_WRITE;
     }

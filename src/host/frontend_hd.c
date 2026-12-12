@@ -19,6 +19,7 @@
 #include "gamepad.h"
 #include "jpt_custom_level.h"
 #include "jpt_display.h"
+#include "jpt_fs.h"
 #include "jpt_tr.h"
 #include "l10n.h"
 #include "save_preview.h"
@@ -146,6 +147,7 @@ static const window_class_t k_windows[] = {
     { GVA_ID(0x00645D34), FE_WND_MESSAGE }, { GVA_ID(0x00645E24), FE_WND_MESSAGE }, { GVA_ID(0x006461B8), FE_WND_MESSAGE },
     { GVA_ID(0x00646390), FE_WND_MESSAGE }, { GVA_ID(0x00646480), FE_WND_MESSAGE }, { GVA_ID(0x00646D10), FE_WND_MESSAGE },
     { GVA_ID(0x00646888), FE_WND_DIRECT_LOAD },
+    { GVA_ID(0x00645B4C), FE_WND_RENDER },
 };
 
 #define PREVIEW_ID 1003
@@ -262,6 +264,7 @@ typedef struct {
     int arrow_count;
     int cursor_x, cursor_y;
     int selected_item; /* the list's selected row, -1 for none */
+    int package;
     char selected_text[64];
 } reader_t;
 
@@ -344,12 +347,24 @@ static const title_label_t k_titles[] = {
     { FE_WND_AUDIO, { TITLE_SOUND_ZONE }, { TITLE_SOUND_ROOM }, "Title::SOUND" },
 };
 
-static int own_menu(uint8_t kind) {
+static int own_menu(uint32_t vt, uint8_t kind) {
     static const char* const k_ddf[] = { NULL, "mainscreen.ddf", "options.ddf", "ingameopt.ddf", "audio.ddf", "controls.ddf",
-                                         "loadgame.ddf", "savegame.ddf", "quit.ddf", NULL, "directload.ddf" };
-    if (kind == FE_WND_MESSAGE) return jpt_custom_level_menu_replaced("okdlg.ddf") || jpt_custom_level_menu_replaced("yesno.ddf");
-    if (kind == FE_WND_OPTIONS && jpt_custom_level_menu_replaced("options2.ddf")) return 1;
-    if (kind == FE_WND_QUIT && jpt_custom_level_ending_active()) return 1;
+                                         "loadgame.ddf", "savegame.ddf", "quit.ddf", NULL, "directload.ddf", "render.ddf" };
+    if (kind == FE_WND_OPTIONS) {
+        uint8_t in_game = 0;
+        /* COptionsWnd's DDF selector reads the byte just before the scene name. */
+        read8(GVA(0x0066E342) - 2u, &in_game);
+        return jpt_custom_level_menu_replaced(in_game ? "options2.ddf" : "options.ddf");
+    }
+    if (kind == FE_WND_MESSAGE) {
+        if (vt == GVA(0x00646D10)) return jpt_custom_level_menu_replaced("hint.ddf");
+        if (vt == GVA(0x00646390) || vt == GVA(0x00646480)) return jpt_custom_level_menu_replaced("okdlg.ddf");
+        return jpt_custom_level_menu_replaced("yesno.ddf");
+    }
+    if (kind == FE_WND_QUIT && jpt_custom_level_ending_active()) {
+        char path[JPT_PATH_MAX];
+        return jpt_custom_level_find("menu/quit.ddf", path, sizeof path);
+    }
     return kind < sizeof k_ddf / sizeof k_ddf[0] && k_ddf[kind] && jpt_custom_level_menu_replaced(k_ddf[kind]);
 }
 
@@ -525,13 +540,17 @@ static int add_button(reader_t* r, uint32_t c, uint32_t flags, int32_t id, fe_re
     uint32_t raster = peek32(c + BUTTON_IMAGES + 4 * slot);
     int down;
     fe_widget_t* w;
+    if (!raster && r->package) raster = peek32(c + BUTTON_IMAGES);
     if (!raster) return 1;
     w = fe_scene_widget(r->s, FE_W_BUTTON, id, rect);
     if (!w) return 0;
     if (!(flags & CTRL_ENABLED)) w->state = FE_ST_DISABLED;
     else w->state = (uint16_t)(((state & BUTTON_HOVER) ? FE_ST_HOVER : 0) | ((state & BUTTON_PRESSED) ? FE_ST_PRESSED : 0));
     w->style = is_arrow(r, c, &down) ? (down ? FE_BUTTON_ARROW_DOWN : FE_BUTTON_ARROW_UP) : FE_BUTTON_PLAQUE;
-    if (!set_picture(w, raster, state & 1)) w->image = NULL;
+    if (!set_picture(w, raster, state & 1)) {
+        if (r->package) return 0;
+        w->image = NULL;
+    }
     if (w->image && slot == 1 && w->style == FE_BUTTON_PLAQUE) {
         const uint16_t* bits;
         int iw, ih, pitch;
@@ -540,7 +559,7 @@ static int add_button(reader_t* r, uint32_t c, uint32_t flags, int32_t id, fe_re
             w->normal_pitch = pitch;
         }
     }
-    if (w->image && w->style == FE_BUTTON_PLAQUE) relabel_button(r, c, w, slot);
+    if (!r->package && w->image && w->style == FE_BUTTON_PLAQUE) relabel_button(r, c, w, slot);
     return 1;
 }
 
@@ -554,6 +573,7 @@ static int add_check(reader_t* r, uint32_t c, uint32_t flags, int32_t id, fe_rec
     if (!w) return 0;
     w->state = (uint16_t)(((state & CHECK_HOVER) ? FE_ST_HOVER : 0) | ((state & CHECK_CHECKED) ? FE_ST_CHECKED : 0));
     if (!set_picture(w, peek32(c + CHECK_IMAGES + 4 * index), 0)) w->image = NULL;
+    if (r->package && !w->image) return 0;
     if (!w->image && r->wc->kind == FE_WND_AUDIO && id == AUDIO_SUBTITLES_CHECK) {
         uint32_t donor = find_control(r->window, AUDIO_SUBTITLES_CHECK - 1, VT_CHECKBOX);
         if (!donor || !set_picture(w, peek32(donor + CHECK_IMAGES + 4 * index), 0)) w->image = NULL;
@@ -601,11 +621,12 @@ static int add_textbox(reader_t* r, uint32_t c, int32_t id, fe_rect_t rect) {
     uint32_t border = peek32(c + TEXT_BORDER);
     fe_widget_t* w;
     if (!guest_read_string(peek32(c + TEXT_STRING), text, sizeof text)) text[0] = 0;
-    {
+    if (!r->package) {
         const char* label = l10n_label(text);
         if (label) snprintf(text, sizeof text, "%s", label);
     }
-    if ((!text[0] || !strcmp(text, "Show Subtitles")) && is_subtitles_label(r, rect)) snprintf(text, sizeof text, "%s", jpt_tr_cp(k_subtitles_label));
+    if (!r->package && (!text[0] || !strcmp(text, "Show Subtitles")) && is_subtitles_label(r, rect))
+        snprintf(text, sizeof text, "%s", jpt_tr_cp(k_subtitles_label));
     read8(c + TEXT_POINTS, &points);
     read8(c + TEXT_TRANSPARENT, &transparent);
     w = fe_scene_widget(r->s, border ? FE_W_FIELD : FE_W_LABEL, id, rect);
@@ -699,12 +720,14 @@ static int add_static(reader_t* r, uint32_t c, int32_t id, fe_rect_t rect) {
     fe_widget_t* w;
     uint32_t raster = peek32(c + STATIC_IMAGE);
     if (!raster) return 1;
-    if ((r->wc->kind == FE_WND_LOAD || r->wc->kind == FE_WND_SAVE) && id == PREVIEW_ID) return add_photo(r, rect, raster);
+    if (!r->package && (r->wc->kind == FE_WND_LOAD || r->wc->kind == FE_WND_SAVE) && id == PREVIEW_ID) return add_photo(r, rect, raster);
     read8(c + STATIC_TRANSPARENT, &transparent);
     w = fe_scene_widget(r->s, FE_W_IMAGE, id, rect);
     if (!w) return 0;
-    if (!set_picture(w, raster, transparent)) w->image = NULL;
-    else if (id == -1) relabel_static(r, w);
+    if (!set_picture(w, raster, transparent)) {
+        if (r->package) return 0;
+        w->image = NULL;
+    } else if (!r->package && id == -1) relabel_static(r, w);
     return 1;
 }
 
@@ -722,6 +745,10 @@ static int add_control(reader_t* r, uint32_t c) {
     if (vt == VT_LISTBOX) return add_listbox(r, c, (int32_t)id, rect);
     if (vt == VT_STATIC) return add_static(r, c, (int32_t)id, rect);
     if (vt == VT_HOTSPOT) return 1;
+    if (r->package) {
+        refuse("its package controls cannot be composed");
+        return 0;
+    }
     if (vt == VT_PROGRESS) {
         refuse("a progress bar");
         return 0;
@@ -975,6 +1002,7 @@ static int read_window(reader_t* r, uint32_t window, int top) {
     if (!read_rect(window + WND_RECT, &rect)) return 0;
     w = fe_scene_window(r->s, (fe_window_kind_t)r->wc->kind, rect);
     if (!w) return 0;
+    w->package = (uint8_t)r->package;
     if (r->wc->kind == FE_WND_MAIN) {
         const uint16_t* bits;
         int bw, bh, pitch;
@@ -985,9 +1013,19 @@ static int read_window(reader_t* r, uint32_t window, int top) {
         r->s->backdrop = bits;
         r->s->backdrop_pitch = pitch;
         r->s->backdrop_hash = fe_hash_pixels(bits, bw, bh, pitch, 7);
-        relabel_backdrop(r->s);
+        if (!r->package) relabel_backdrop(r->s);
+    } else if (r->package) {
+        const uint32_t background = peek32(window + WND_BACKGROUND);
+        if (background) {
+            fe_widget_t* picture = fe_scene_widget(r->s, FE_W_IMAGE, -1, rect);
+            if (!picture || !set_picture(picture, background, 0) ||
+                picture->image_w != rect.right - rect.left || picture->image_h != rect.bottom - rect.top) {
+                refuse("its package background cannot be composed");
+                return 0;
+            }
+        }
     }
-    if (top && r->wc->kind != FE_WND_GAME) {
+    if ((top || r->package) && r->wc->kind != FE_WND_GAME) {
         if (!read_controls(window, controls, &count)) return 0;
         r->arrow_count = 0;
         r->selected_item = -1;
@@ -998,8 +1036,8 @@ static int read_window(reader_t* r, uint32_t window, int top) {
             }
         for (unsigned i = 0; i < count; i++)
             if (!add_control(r, controls[i])) return 0;
-        if (r->wc->kind == FE_WND_DIRECT_LOAD && !add_level_photo(r, w)) return 0;
-        if (r->wc->kind == FE_WND_CONTROLS && rect.right - rect.left > FE_CONTROLS_W)
+        if (!r->package && r->wc->kind == FE_WND_DIRECT_LOAD && !add_level_photo(r, w)) return 0;
+        if (!r->package && r->wc->kind == FE_WND_CONTROLS && rect.right - rect.left > FE_CONTROLS_W)
             fe_controls_polish(r->s, w, (double)(rect.right - rect.left) / FE_CONTROLS_W);
     }
     fe_scene_finish_window(r->s, w);
@@ -1019,7 +1057,7 @@ void frontend_hd_prompts(fe_scene_t* s) {
     memset(&pad, 0, sizeof pad);
     pad.kind = FE_PROMPT_PAD;
     pad.family = (uint8_t)g.family;
-    for (int i = top->first; top->kind == FE_WND_CONTROLS && i < top->first + top->count; i++) {
+    for (int i = top->first; !top->package && top->kind == FE_WND_CONTROLS && i < top->first + top->count; i++) {
         fe_widget_t* w = &s->widgets[i];
         int row = w->id - CONTROLS_FIRST_FIELD;
         jpt_prompt_t binding;
@@ -1076,16 +1114,15 @@ int frontend_hd_read_scene_for(fe_scene_t* s, int screen_w, int screen_h, int la
     s->cursor_x = r.cursor_x;
     s->cursor_y = r.cursor_y;
     for (unsigned i = 0; i < depth; i++) {
+        const uint32_t vt = peek32(stack[i]);
         r.window = stack[i];
-        r.wc = window_class(peek32(stack[i]));
+        r.wc = window_class(vt);
         if (!r.wc) {
             refuse(guest_ui_class_name(peek32(stack[i])));
             return 0;
         }
-        if (own_menu(r.wc->kind)) {
-            refuse("the package supplies this menu");
-            return 0;
-        }
+        r.package = own_menu(vt, r.wc->kind);
+        if (r.wc->kind == FE_WND_RENDER && !r.package) return 0;
         if (r.wc->kind == FE_WND_GAME && i + 1 == depth) {
             refuse("the gameplay view is in front");
             return 0;
@@ -1427,6 +1464,8 @@ void frontend_hd_window_centred(uint32_t window) {
     uint32_t vt;
     fe_rect_t wr;
     if (!window || !read32(window, &vt) || !read_rect(window + WND_RECT, &wr)) return;
+    const window_class_t* wc = window_class(vt);
+    if (wc && own_menu(vt, wc->kind)) return;
     if (vt == VT_OPTIONS) edit_options(window, wr);
     else if (vt == VT_AUDIO) edit_audio(window);
     else if (vt == VT_DIRECT_LOAD) edit_direct_load(window, wr);

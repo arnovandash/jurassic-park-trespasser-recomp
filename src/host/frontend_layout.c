@@ -209,7 +209,7 @@ static int same_structure(const fe_scene_t* a, const fe_scene_t* b) {
             return 0;
     for (int i = 0; i < a->window_count; i++) {
         const fe_window_t *x = &a->windows[i], *y = &b->windows[i];
-        if (x->kind != y->kind || !fe_rect_equal(x->rect, y->rect) || !fe_rect_equal(x->panel, y->panel) ||
+        if (x->kind != y->kind || x->package != y->package || !fe_rect_equal(x->rect, y->rect) || !fe_rect_equal(x->panel, y->panel) ||
             x->first != y->first || x->count != y->count ||
             strcmp(fe_scene_str(a, x->title), fe_scene_str(b, y->title)))
             return 0;
@@ -338,10 +338,8 @@ fe_rect_t fe_list_thumb(fe_rect_t column, int arrow_h, int top, int rows, int co
                    track_top + (int)((double)(top + rows) / count * track_h));
 }
 
-void fe_photo_fit(int image_w, int image_h, double frame_w, double frame_h, double src[4], double dst[4]) {
-    double ai = (double)image_w / image_h, af = frame_w / frame_h, shown = af, w, h;
-    if (ai > af && ai / FE_PHOTO_CROP > af) shown = ai / FE_PHOTO_CROP;
-    if (ai < af && ai * FE_PHOTO_CROP < af) shown = ai * FE_PHOTO_CROP;
+static void photo_crop(int image_w, int image_h, double shown, double src[4]) {
+    double ai = (double)image_w / image_h;
     if (ai > shown) {
         double cut = image_w - image_h * shown;
         src[0] = cut * 0.5;
@@ -355,6 +353,17 @@ void fe_photo_fit(int image_w, int image_h, double frame_w, double frame_h, doub
         src[2] = image_w;
         src[3] = image_h - cut * 0.5;
     }
+}
+
+void fe_photo_cover(int image_w, int image_h, int frame_w, int frame_h, double src[4]) {
+    photo_crop(image_w, image_h, (double)frame_w / frame_h, src);
+}
+
+void fe_photo_fit(int image_w, int image_h, double frame_w, double frame_h, double src[4], double dst[4]) {
+    double ai = (double)image_w / image_h, af = frame_w / frame_h, shown = af, w, h;
+    if (ai > af && ai / FE_PHOTO_CROP > af) shown = ai / FE_PHOTO_CROP;
+    if (ai < af && ai * FE_PHOTO_CROP < af) shown = ai * FE_PHOTO_CROP;
+    photo_crop(image_w, image_h, shown, src);
     w = frame_w;
     h = frame_w / shown;
     if (h > frame_h) {

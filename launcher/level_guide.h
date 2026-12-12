@@ -11,6 +11,7 @@
 namespace jpt {
 
 inline constexpr int kLevelGuideVersion = 2;
+inline constexpr char kLevelGuideObjectiveSource[] = "objective-source spatial";
 inline constexpr char kLevelGuideFolder[] = ".runtime/guide";
 
 struct GuideRun {

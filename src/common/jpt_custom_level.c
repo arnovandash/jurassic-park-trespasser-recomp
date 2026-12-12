@@ -10,6 +10,7 @@
 #include "jpt_content_exclusion.h"
 #include "jpt_fs.h"
 #include "jpt_level_compat.h"
+#include "jpt_l10n.h"
 #include "jpt_scene.h"
 #include "jpt_szdd.h"
 
@@ -62,6 +63,7 @@ typedef struct {
 typedef struct {
     const char* scene;
     const char* file;
+    const char* source;
 } loading_t;
 
 static struct {
@@ -489,9 +491,13 @@ static void map_line(const char* kind, char* rest) {
         C.map_caps |= bit(kind[3] == '=' ? JPT_LEVEL_CAP_SOUND_REPLACED : JPT_LEVEL_CAP_SOUND_ADDED);
         C.tpas[C.tpa_count].scene = strcmp(b, "*") ? b : NULL;
         C.tpas[C.tpa_count++].file = file;
-    } else if (!strcmp(kind, "loading") && a && b && (file = own_file(b)) != NULL) {
+    } else if (!strcmp(kind, "loading") && a && b) {
+        const char* source = c ? own_file(c) : NULL;
+        file = own_file(b);
+        if (!source && !file) return;
         if (C.loading_count == LOADING_MAX) return;
         C.loading[C.loading_count].scene = a;
+        C.loading[C.loading_count].source = source;
         C.loading[C.loading_count++].file = file;
         C.map_caps |= bit(JPT_LEVEL_CAP_LOADING_IMAGE);
     } else if (!strcmp(kind, "endgame") && a && !strchr(a, '/') && !strchr(a, '\\') && strlen(a) < sizeof s_endgame_name) {
@@ -877,7 +883,7 @@ static int loading_picture(const char* path, char* out, size_t cap) {
     size_t n = strlen(path);
     if (_strnicmp(path, "menu/li_", 8) || n < 14 || _stricmp(path + n - 6, "_0.tga")) return 0;
     for (int i = 0; jpt_custom_level_requires(JPT_LEVEL_CAP_LOADING_IMAGE) && i < C.loading_count; i++)
-        if (of_current(C.loading[i].scene)) return host_path(C.loading[i].file, out, cap);
+        if (C.loading[i].file && of_current(C.loading[i].scene)) return host_path(C.loading[i].file, out, cap);
     return 0;
 }
 
@@ -995,25 +1001,64 @@ int jpt_custom_level_menu_replaced(const char* ddf_name) {
     return ddf_name && snprintf(path, sizeof path, "menu/%s", ddf_name) < (int)sizeof path && jpt_custom_level_menu_file(path, file, sizeof file);
 }
 
-static const char* ddf_token(const char** cursor, const char* end, size_t* len) {
-    const char* p = *cursor;
+int jpt_custom_level_loading_source(char* out, size_t cap) {
+    for (int i = 0; C.active && jpt_custom_level_requires(JPT_LEVEL_CAP_LOADING_IMAGE) && i < C.loading_count; i++) {
+        const loading_t* image = &C.loading[i];
+        if (of_current(image->scene)) return host_path(image->source ? image->source : image->file, out, cap);
+    }
+    return 0;
+}
+
+int jpt_custom_level_game_strings(char* out, size_t cap) {
+    return C.active && (menu_file("menu/game_strings.txt", out, cap) ||
+                        beside(C.scenes[C.context].file, "menu/game_strings.txt", out, cap));
+}
+
+static int loader_background(const char* ddf, char* out, size_t cap) {
+    size_t size, len;
+    uint8_t* bytes = read_whole(ddf, 1 << 20, &size);
+    if (!bytes) return 0;
+    const char *p = (const char*)bytes, *end = p + size;
+    int found = 0;
     while (p < end) {
-        if (isspace((unsigned char)*p)) p++;
-        else if (*p == ';') {
-            while (p < end && *p != '\n' && *p != '\r') p++;
-        } else break;
+        const char* token = jpt_ddf_token(&p, end, &len);
+        if (len != 10 || _strnicmp(token, "BACKGROUND", len)) continue;
+        for (int i = 0; i < 4; ++i) jpt_ddf_token(&p, end, &len);
+        token = jpt_ddf_token(&p, end, &len);
+        if (len < 3 || token[0] != '"' || token[len - 1] != '"') break;
+        size_t n = 0;
+        for (size_t i = 1; i + 1 < len && n + 1 < cap; ++i) {
+            const char ch = token[i] == '\\' ? '/' : token[i];
+            if (ch != '/' || !n || out[n - 1] != '/') out[n++] = ch;
+            if (i + 2 == len) found = 1;
+        }
+        out[n] = 0;
+        found = found && strlen(out) == n && is_clean_path(out);
+        break;
     }
-    const char* start = p;
-    if (p < end && *p == '"') {
-        p++;
-        while (p < end && *p != '"') p++;
-        if (p < end) p++;
-    } else {
-        while (p < end && *p != ';' && !isspace((unsigned char)*p)) p++;
+    free(bytes);
+    return found;
+}
+
+static int loading_file(const char* path, char* out, size_t cap) {
+    if (menu_file(path, out, cap)) return 1;
+    return C.current >= 0 && beside(C.scenes[C.current].file, path, out, cap);
+}
+
+int jpt_custom_level_loading_background(char* out, size_t cap) {
+    char ddf[JPT_PATH_MAX], path[JPT_CUSTOM_LEVEL_PATH_MAX], relative[JPT_CUSTOM_LEVEL_PATH_MAX + 5];
+    if (!jpt_custom_level_menu_file("menu/loader.ddf", ddf, sizeof ddf) || !loader_background(ddf, path, sizeof path)) return 0;
+    if (!strchr(path, '/')) {
+        snprintf(relative, sizeof relative, "menu/%s", path);
+        if (loading_file(relative, out, cap)) return 1;
     }
-    *cursor = p;
-    *len = (size_t)(p - start);
-    return start;
+    return loading_file(path, out, cap);
+}
+
+int jpt_custom_level_loading_slot(const char* name, int game, char* out, size_t cap) {
+    char path[JPT_CUSTOM_LEVEL_PATH_MAX];
+    if (!C.active || !name || !clean(name, path, sizeof path)) return 0;
+    return game ? jpt_custom_level_game_file(path, out, cap) : loading_file(path, out, cap);
 }
 
 static unsigned loader_bars(const char* data, size_t size) {
@@ -1021,13 +1066,13 @@ static unsigned loader_bars(const char* data, size_t size) {
     unsigned seen = 0, bars = 0;
     while (p < end && seen != 3) {
         size_t len;
-        const char* token = ddf_token(&p, end, &len);
+        const char* token = jpt_ddf_token(&p, end, &len);
         if (len != 6 || _strnicmp(token, "UICTRL", len)) continue;
-        token = ddf_token(&p, end, &len);
+        token = jpt_ddf_token(&p, end, &len);
         const int progress = len == 10 && !_strnicmp(token, "\"progress\"", len);
-        ddf_token(&p, end, &len);
-        ddf_token(&p, end, &len);
-        token = ddf_token(&p, end, &len);
+        jpt_ddf_token(&p, end, &len);
+        jpt_ddf_token(&p, end, &len);
+        token = jpt_ddf_token(&p, end, &len);
         char digits[16], *last;
         if (!len || len >= sizeof digits) continue;
         memcpy(digits, token, len);

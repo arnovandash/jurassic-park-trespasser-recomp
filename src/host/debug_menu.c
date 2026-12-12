@@ -375,6 +375,9 @@ static void level_map(uint32_t now) {
         return;
     D.hud.level_map = map;
     D.hud.level_map_alpha = shown;
+    const cp_goal_t* goal = objectives_goal();
+    if (goal && goal->package && goal->target && cp_waypoints_enabled())
+        D.hud.level_map_has_goal = cp_map_cursor(map, goal->pos[0], goal->pos[1], D.hud.level_map_goal, &D.hud.level_map_goal_outside);
 }
 
 static void navigate(uint32_t scratch, uint32_t now) {

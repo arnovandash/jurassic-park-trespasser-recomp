@@ -736,6 +736,45 @@ static int write_bmp(const char* path, int w, int h) {
     return 1;
 }
 
+static void test_fullscreen_art(void) {
+    static const int k_sizes[][2] = {{ 64, 48 }, { 96, 54 }, { 96, 60 }, { 112, 48 }};
+    static const int k_images[][2] = {{ 3, 10 }, { 10, 3 }, { 7, 7 }};
+    fe_painter_t* painter = fe_painter_create();
+    CHECK(painter != NULL, "the fullscreen loading painter starts");
+    if (!painter) return;
+    for (int i = 0; i < (int)(sizeof k_images / sizeof k_images[0]); i++) {
+        uint32_t art[49];
+        for (int j = 0; j < (int)(sizeof art / sizeof art[0]); j++) art[j] = 0xFF426588u;
+        for (int k = 0; k < (int)(sizeof k_sizes / sizeof k_sizes[0]); k++) {
+            const int w = k_sizes[k][0], h = k_sizes[k][1];
+            double crop[4];
+            uint32_t* pixels = surface(w, h, 0);
+            ld_scene_t s = {0};
+            s.kind = LD_SCENE_LOADER;
+            s.fullscreen = 1;
+            s.screen_w = w;
+            s.screen_h = h;
+            s.art32 = art;
+            s.art_w = k_images[i][0];
+            s.art_h = k_images[i][1];
+            s.art_key = (uint32_t)(i + 1);
+            fe_photo_cover(s.art_w, s.art_h, w, h, crop);
+            CHECK(fabs((crop[2] - crop[0]) / (crop[3] - crop[1]) - (double)w / h) < 1e-9 &&
+                      fabs(crop[0] + crop[2] - s.art_w) < 1e-9 && fabs(crop[1] + crop[3] - s.art_h) < 1e-9 &&
+                      (crop[0] == 0 || crop[1] == 0), "cover preserves the ratio and crops only the excess at %dx%d", w, h);
+            CHECK(pixels && fe_paint_loading(painter, &s, pixels, w, fe_rect(0, 0, w, h), 1), "paint the custom art");
+            if (pixels) {
+                int filled = 0;
+                for (int j = 0; j < w * h; j++) filled += pixels[j] == art[0];
+                CHECK(filled == w * h, "the image covers all %d pixels at %dx%d", w * h, w, h);
+            }
+            free(pixels);
+        }
+        fe_painter_trim(painter);
+    }
+    fe_painter_destroy(painter);
+}
+
 static void test_hd_art(void) {
     char dir[MAX_PATH], good[MAX_PATH], bad[MAX_PATH], missing[MAX_PATH];
     sp_image_t art;
@@ -899,6 +938,7 @@ void loading_tests(int* checks, int* failures, const char* dump_dir) {
     test_transitions();
     test_painter();
     test_composition();
+    test_fullscreen_art();
     test_hd_art();
     if (dump_dir) dump_screens(dump_dir);
 }

@@ -337,12 +337,14 @@ mod. A file named twice, a destination that is not one of these or a file that d
 ### Minimap and objectives
 
 The launcher writes a guide of every level it can start, `.runtime/guide/<scene>.txt` (`launcher/level_guide.cpp`), after the
-package's analysis and, when one is missing, before Play. Its minimap is made from the level's world by the rules that made the
+package's analysis and before Play when a guide is missing or predates the current objective rules. Its minimap is made from the level's world by the rules that made the
 campaign's (`tools/minimap_bounds.py`, `tools/minimap_map.py`; the retail levels come out identical). Ocean floors, invisible
 swim limits and collision volumes never become landmarks; a hollow dock, pier, bridge or platform is drawn as its outline, not
 as every beam of its mesh. Its objectives follow the level's own triggers as the campaign's do: each hint the level sets leads
 to the triggers that set the next one, the last to its exits (`LoadLevel`, `EndGame`); a level that sets no hint has its exit
-as its one objective. A title is the first sentence of the hint's text in the game's language, else `Objective <n>`.
+as its one objective. Location triggers use their authored position. A collision trigger can use its single fixed participant,
+such as a keycard reader. An objective without an identifiable position still has a title. A title is the first sentence of
+the hint's text in the game's language, else `Objective <n>`.
 
 The campaign's minimap and objectives hold only for a level whose world is the installed game's own (a scene over the game's
 `as.grf`, or a level of the game the package leads to). A package's level named as one of the campaign's (`as2.scn`, `be.scn`)
@@ -353,7 +355,9 @@ guide.
 Once the level is ready, the minimap reads terrain colours from its GRF, PID and SWP or SPZ. Visible terrain layers are
 projected from their meshes and composited by their authored `Height` over the WTD base. The minimap uses a separate raster
 with the level's world aspect ratio and a maximum side of 2048 pixels. Water, walls and other landmarks come from the
-guide. Broad buildings and platforms use projected mesh footprints where available.
+guide. Broad buildings and platforms use projected mesh footprints where available. Objectives beyond the circular minimap's
+visible range appear as an arrow on its edge. A package map shown by Show Objective uses that same world position and draws
+a hollow marker on the border when it falls outside the picture's bounds.
 
 The raster shows terrain colour before 3D lighting. The geometric land colour covers any guide land without a decoded
 terrain layer or base image. Cache keys include the resolved world path, texture resources and guide mask. Raster and guide
@@ -404,8 +408,8 @@ cannot keep in a save (more than 16 characters, or other than letters, digits, `
 
 | Main menu | In a package's session |
 |---|---|
-| menu files | the package's `menu` folder answers the game's lookups for the whole session (`mainscreen.ddf`, its pictures, buttons and videos). The game draws package DDFs using their own layout, labels and controls. The HD frontend and translated DDF labels apply to the original menus |
-| **New Game** | follows Trespasser CE, which reads `fm.ini` at that moment: `StartLevel` is the scene it loads, and `BE.SCN` when there is none, found through the package first, so a mission without a `StartLevel` starts the game's Beach unless it has a `be.scn` of its own; a `StartLevel` may also name a scene of the original game. A package without an `fm.ini` (a loose level or a `data` folder) starts the level chosen in the launcher. The game's own loading screen and level start are used. `menu/newgame` is played unless `NewGameMovie=0` is set in the `fm.ini` or **Skip Intro** is on; a package's own `menu/newgame.smk` replaces the game's. Only the game's New Game is redirected: Load, Restart Level, a level a trigger loads and Level Select are not. Returning to the main menu and choosing **New Game** again starts it again |
+| menu files | the package's `menu` folder answers the game's lookups for the whole session (`mainscreen.ddf`, its pictures, buttons and videos). Each package dialog keeps its own layout and controls. The HD frontend scales supported dialogs proportionally and the game draws unsupported layouts. Numeric textbox labels look up the package's `menu/game_strings.txt` first, then the game's localized menu strings. Dialogs supplied by the game use the campaign's layout adaptations |
+| **New Game** | follows Trespasser CE, which reads `fm.ini` at that moment: `StartLevel` is the scene it loads, and `BE.SCN` when there is none, found through the package first, so a mission without a `StartLevel` starts the game's Beach unless it has a `be.scn` of its own; a `StartLevel` may also name a scene of the original game. A package without an `fm.ini` (a loose level or a `data` folder) starts the level chosen in the launcher. `menu/newgame` is played unless `NewGameMovie=0` is set in the `fm.ini` or **Skip Intro** is on; a package's own `menu/newgame.smk` replaces the game's. Only the game's New Game is redirected: Load, Restart Level, a level a trigger loads and Level Select are not. Returning to the main menu and choosing **New Game** again starts it again |
 | **Load** | lists and reads the package's saves only; the campaign's and those of other packages are never in the list |
 | Level Select (Ctrl+Shift+Q+W, or the package's own Level Select button) | the game's own Direct Load window. It lists every scene of the folders the game searches, as Trespasser CE does: the package's first, then the game's own that the package does not name, without repeats; a scene of another package is never listed. Scenes that the Content Author Requests exclude are not listed |
 | **Quit to Main Menu**, the end of the mission | back to the package's main menu, with its files, saves and settings; the session ends only when the game does |
@@ -413,9 +417,12 @@ cannot keep in a save (more than 16 characters, or other than letters, digits, `
 Levels that are `LIMITED COMPATIBILITY` or `INVALID / UNSAFE` are admitted at every load as before ([Before Play](#before-play)), so New Game
 and Level Select cannot start what Play would not.
 
-A package's `loader.ddf` takes precedence over the campaign's translated copy and keeps its own loading layout. The port supplies
-any missing progress controls in memory so the engine can report progress while it loads the world and prepares the swap file.
-For its own scenes, a package can also supply the generic `li_other_0.tga` picture beside the scene under `menu/`.
+A package's `loader.ddf` takes precedence over the campaign's translated copy. The loading screen uses the scene's
+`LoadingImage` or ATX artwork first, then the image named by the layout's `BACKGROUND`, then the package file for
+the game's selected loading image. If none can be read, it uses the campaign artwork for that slot. The background fills
+the game viewport in fullscreen and windowed modes, keeping its proportions as the viewport changes. Captions and
+progress bars scale within the layout independently of the background crop. The engine's missing progress controls are
+supplied invisibly in memory.
 
 A package that names its `StartLevel` is one row, which starts it; its other scenes stay installed for the mission's own
 transitions. Any other package has a row for each playable level. `Installed levels (N)` counts the rows.

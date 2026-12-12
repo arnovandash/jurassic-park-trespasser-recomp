@@ -1151,6 +1151,9 @@ static void TestActivePackage() {
     CHECK(Found("menu\\li_other_0.tga") != "-");
 
     CHECK(Activate(user, "Town", "MOD/data/MODCITY.scn"));
+    char loading_source[1024];
+    CHECK(jpt_custom_level_loading_source(loading_source, sizeof loading_source) &&
+          Read(loading_source) == Tga(640, 480, 24, false));
     CHECK(Added(JPT_LEVEL_TPA_STREAM, 0) == "All.tpa" && Added(JPT_LEVEL_TPA_STREAM, 1) == "-" && Added(JPT_LEVEL_TPA_AMBIENT, 0) == "City.tpa" && Added(JPT_LEVEL_TPA_EFFECTS, 0) == "-");
     CHECK(Found("EFFECTS.TPA") == Tpa({{1, "own"}}) && Found("Ambient.tpa") == "-" && Found("anim/bird.asa") == "bird" && Found("menu/li_other_0.tga") != "-");
     // The package's menu folder answers the game for the whole session, as in Trespasser CE; what it does not have is the game's.
@@ -1159,6 +1162,7 @@ static void TestActivePackage() {
     CHECK(!jpt_custom_level_play_video(nullptr) && Found("menu\\scene.smk") == "video" && !jpt_custom_level_play_video("menu\\other.smk") && !jpt_custom_level_play_video("..\\scene.smk"));
     CHECK(Setting("dual_stow") == "-" && !jpt_custom_level_skips_ending() && Found("SMStream.tpa") == "-");
     jpt_custom_level_scene_loading("data\\MODSIDE.scn");
+    CHECK(!jpt_custom_level_loading_source(loading_source, sizeof loading_source));
     CHECK(Added(JPT_LEVEL_TPA_STREAM, 1) == "Sfi.tpa" && Added(JPT_LEVEL_TPA_AMBIENT, 0) == "-" && Found("menu/li_other_0.tga") == "-");
     jpt_custom_level_scene_loading("be.scn");
     CHECK(Found("be.scn") == Scene("be.grf") && Found("be.wtd") == "terrain of be");

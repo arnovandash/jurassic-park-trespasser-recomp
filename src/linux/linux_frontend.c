@@ -112,6 +112,12 @@ int fe_host_loading_size(int guest_w, int guest_h, int* w, int* h) {
     return 1;
 }
 
+int fe_host_custom_loading_size(int* w, int* h) {
+    if (!S.enabled) return 0;
+    lx_screen_window_client(w, h);
+    return *w > 0 && *h > 0;
+}
+
 int fe_host_layer_available(void) { return S.enabled; }
 
 int fe_host_pointer_position(int* x, int* y) {
@@ -410,6 +416,17 @@ int lx_frontend_compose(const lx_frame_t* in, lx_frame_t* out, int window_w, int
     lx_view_t v, text;
     int text_w, text_h;
     const int canvas = S.canvas && S.canvas_guest_w > 0 && S.canvas_guest_h > 0;
+    int w, h;
+    const uint32_t* loading = loading_hd_fullscreen_layer(&w, &h);
+    if (loading) {
+        *out = *in;
+        out->pixels = loading;
+        out->width = w;
+        out->height = h;
+        out->pitch = w * 4;
+        out->format = LX_PF_XRGB8888;
+        return 1;
+    }
     if ((!S.layer && !canvas && !S.subtitled) || !in->pixels || in->width <= 0 || in->height <= 0 || window_w <= 0 || window_h <= 0)
         return 0;
     v = lx_present_view(window_w, window_h, in->width, in->height, stretch);

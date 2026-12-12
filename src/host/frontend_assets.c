@@ -1618,7 +1618,7 @@ static void add_widget(fe_painter_t* p, const fe_scene_t* s, const fe_window_t* 
     }
 }
 
-static int add_main_backdrop(fe_painter_t* p, const fe_scene_t* s) {
+static int add_main_backdrop(fe_painter_t* p, const fe_scene_t* s, int package) {
     fa_source_t src;
     fe_rect_t d = fe_view_rect(&p->view, fe_rect(0, 0, BACKDROP_W, BACKDROP_H));
     const fa_bitmap_t *art, *soft;
@@ -1630,6 +1630,7 @@ static int add_main_backdrop(fe_painter_t* p, const fe_scene_t* s) {
     src.pitch = s->backdrop_pitch;
     src.hash = s->backdrop_hash;
     art = fa_cache_get16(p->art, &src, NULL, d.right - d.left, d.bottom - d.top, FA_DEDITHER);
+    if (package) return add_bitmap(p, art, d) != NULL;
     soft = fa_cache_get16(p->art, &src, NULL, BLUR_W, BLUR_H, 0);
     if (!art || !soft) return 0;
     o = op(p, OP_WIDE, 0, 0, p->view.screen_w, p->view.screen_h, 0);
@@ -1650,11 +1651,11 @@ static int build(fe_painter_t* p, const fe_scene_t* s) {
         const fe_window_t* w = &s->windows[i];
         if (w->kind == FE_WND_MAIN && s->backdrop) {
             p->marking_base = 1;
-            if (!add_main_backdrop(p, s)) return 0;
+            if (!add_main_backdrop(p, s, w->package)) return 0;
             p->marking_base = 0;
         }
-        if (i != top || w->kind == FE_WND_GAME) continue;
-        if (w->kind == FE_WND_DIRECT_LOAD) add_fill(p, fe_rect_inflate(w->rect, 4, 4), rgb(0, 0, 0), 0.62f);
+        if ((i != top && !w->package) || w->kind == FE_WND_GAME) continue;
+        if (!w->package && w->kind == FE_WND_DIRECT_LOAD) add_fill(p, fe_rect_inflate(w->rect, 4, 4), rgb(0, 0, 0), 0.62f);
         for (int k = w->first; k < w->first + w->count; k++) add_widget(p, s, w, &s->widgets[k]);
     }
     add_legend(p, s);
@@ -1830,6 +1831,11 @@ static int add_loading_art(fe_painter_t* p, const ld_scene_t* s, const ld_layout
     double src[4], dst[4], w = l->art.right - l->art.left, h = l->art.bottom - l->art.top;
     fe_rect_t d;
     const fa_bitmap_t* bm;
+    if (s->fullscreen && s->art32 && s->art_w > 0 && s->art_h > 0) {
+        fe_photo_cover(s->art_w, s->art_h, s->screen_w, s->screen_h, src);
+        bm = fa_cache_get32(p->art, s->art_key, s->art32, s->art_w, s->art_h, s->art_w, src, s->screen_w, s->screen_h);
+        return add_bitmap(p, bm, fe_rect(0, 0, s->screen_w, s->screen_h)) != NULL;
+    }
     {
         op_t* o = op(p, OP_FILL, 0, 0, p->view.screen_w, p->view.screen_h, 0);
         if (!o) return 0;
@@ -1853,7 +1859,7 @@ static int add_loading_art(fe_painter_t* p, const ld_scene_t* s, const ld_layout
         if (d.right <= d.left || d.bottom <= d.top) return 0;
         bm = fa_cache_get16(p->art, &source, NULL, d.right - d.left, d.bottom - d.top, FA_DEDITHER);
     } else {
-        return 0;
+        return s->fullscreen;
     }
     return add_bitmap(p, bm, d) != NULL;
 }
@@ -1872,6 +1878,12 @@ static void add_loading_text(fe_painter_t* p, const ld_text_t* t, uint32_t color
     add_text(p, &st, text, box_rect(p, t->rect));
 }
 
+static void add_loading_picture(fe_painter_t* p, fe_rect_t at, const fa_source_t* source) {
+    fe_rect_t d = fe_view_rect(&p->view, fe_rect(at.left, at.top, at.left + source->w, at.top + source->h));
+    add_bitmap(p, fa_cache_get16(p->art, source, NULL, d.right - d.left, d.bottom - d.top,
+                                 FA_DEDITHER | (source->keyed ? FA_CRISP_EDGE : 0)), d);
+}
+
 static void add_loading_gauge(fe_painter_t* p, const ld_gauge_t* g, const ld_layout_t* l) {
     fe_rect_t bar = fe_view_rect(&p->view, g->bar);
     int right = ld_fill_right(l, g, g->fraction);
@@ -1879,7 +1891,6 @@ static void add_loading_gauge(fe_painter_t* p, const ld_gauge_t* g, const ld_lay
     add_loading_text(p, &g->text, g->text_color, g->caption);
     if (g->frame_bits && g->frame_w > 0 && g->frame_h > 0) {
         fa_source_t source;
-        fe_rect_t d = fe_view_rect(&p->view, fe_rect(g->frame.left, g->frame.top, g->frame.left + g->frame_w, g->frame.top + g->frame_h));
         memset(&source, 0, sizeof source);
         source.bits = g->frame_bits;
         source.w = g->frame_w;
@@ -1888,8 +1899,7 @@ static void add_loading_gauge(fe_painter_t* p, const ld_gauge_t* g, const ld_lay
         source.keyed = g->frame_keyed;
         source.key = g->frame_key;
         source.hash = g->frame_hash;
-        add_bitmap(p, fa_cache_get16(p->art, &source, NULL, d.right - d.left, d.bottom - d.top,
-                                     FA_DEDITHER | (g->frame_keyed ? FA_CRISP_EDGE : 0)), d);
+        add_loading_picture(p, g->frame, &source);
     }
     o = right > bar.left ? op(p, OP_FILL, bar.left, bar.top, right, bar.bottom, 0) : NULL;
     if (o) o->color = rgb_hex(g->color);
@@ -1940,6 +1950,18 @@ int fe_paint_loading(fe_painter_t* p, const ld_scene_t* s, uint32_t* pixels, lon
     fa_cache_begin(p->art);
     if (s->kind == LD_SCENE_LOADER) {
         if (!add_loading_art(p, s, &l)) return 0;
+        for (int i = 0; i < s->picture_count; i++) {
+            const ld_picture_t* art = &s->pictures[i];
+            fa_source_t source = {0};
+            source.bits = art->bits;
+            source.w = art->w;
+            source.h = art->h;
+            source.pitch = art->pitch;
+            source.hash = art->hash;
+            source.keyed = art->keyed;
+            source.key = art->bits[0];
+            add_loading_picture(p, art->rect, &source);
+        }
         for (int i = 0; i < s->gauge_count; i++) add_loading_gauge(p, &s->gauges[i], &l);
         for (int i = 0; i < s->note_count; i++) add_loading_text(p, &s->note_text[i], s->note_colors[i], s->notes[i]);
     } else if (s->message[0]) {

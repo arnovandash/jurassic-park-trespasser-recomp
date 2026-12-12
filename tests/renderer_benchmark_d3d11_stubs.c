@@ -58,6 +58,7 @@ void debug_menu_overlay(struct ID3D11Device* device, struct ID3D11DeviceContext*
 }
 void debug_menu_release(void) {}
 int loading_hd_present_held(void) { return 0; }
+const uint32_t* loading_hd_fullscreen_layer(int* w, int* h) { (void)w; (void)h; return NULL; }
 int ui_canvas_present_held(void) { return 0; }
 int ui_screen_blt_writes_only(void) { return 0; }
 int guest_ui_probe(guest_ui_view_t* out) {

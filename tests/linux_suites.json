@@ -1,7 +1,8 @@
 {
   "comment": "Classification of the project's suites for the Linux gate (tools/linux_gate.py, run by tools/test-linux.sh and, from Windows, by tools/test.ps1 through WSL). portable: the same source runs on Windows and Linux. linux_specific: only meaningful on Linux. python and tools: the same scripts the Windows gate runs, under the Linux Python. windows_specific: needs a Windows header, DLL or device and is covered only by the Windows half of tools/test.ps1; a pass there proves nothing about Linux. runtime_only: no headless suite can prove it; it is tested by running the program.",
   "filters": {
-    "JPT-QDXC43": ["linux_hle_tests", "linux_mouse_tests", "linux_frontend_tests", "linux_user32_tests"]
+    "JPT-QDXC43": ["linux_hle_tests", "linux_mouse_tests", "linux_frontend_tests", "linux_user32_tests"],
+    "CUSTOM-UI-GUIDE-D8F4A7": ["custom_level_session_tests", "linux_frontend_tests", "menu_nav_tests"]
   },
   "portable": [
     "x64_tests",

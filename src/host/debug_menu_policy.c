@@ -680,7 +680,7 @@ void dm_navigate(const dm_state_t* s, const dm_world_t* w, const cp_scene_t* sce
     if (!cp_waypoints_enabled() || !goal || !goal->set || !goal->target) return;
     hud->marker = 1;
     memcpy(hud->target, goal->pos, sizeof hud->target);
-    hud->relative = cp_relative(cp_bearing(w->eye_at.pos, goal->pos), heading);
+    hud->relative = cp_relative(cp_bearing(goal->package && w->player ? w->at.pos : w->eye_at.pos, goal->pos), heading);
     if (w->player) cp_format_distance(cp_distance_m(w->at.pos, goal->pos), hud->distance, sizeof hud->distance);
     if (!w->player) return;
     for (next = cp_route_next(goal->route, goal->route_count, w->at.pos);

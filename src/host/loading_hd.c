@@ -22,6 +22,7 @@
 #include "jpt_l10n.h"
 #include "jpt_level_gate.h"
 #include "jpt_level_scripts.h"
+#include "jpt_picture.h"
 #include "jpt_save.h"
 #include "jpt_tr.h"
 #include "l10n.h"
@@ -74,7 +75,6 @@
 #define RASTER_BITS 0x18u
 #define ART_W 640
 #define ART_H 480
-#define MAX_CONTROLS 32
 #define CAPTION_REACH 40
 #define SCENE_CAP 64
 #define LOG_LIMIT 24
@@ -88,8 +88,9 @@ static struct {
     uint32_t* layer;
     int layer_w, layer_h;
     sp_image_t art;
-    char art_slot[LD_SLOT_BYTES], art_path[MAX_PATH];
-    int art_tried;
+    char art_slot[LD_SLOT_BYTES], art_path[JPT_PATH_MAX];
+    int art_tried, art_custom, fullscreen_layer;
+    unsigned art_session, art_generation;
     char scene[SCENE_CAP], slot[LD_SLOT_BYTES], refusal[96];
     unsigned updates, held;
     int shown, painted_logged, loads_logged, held_logged, omitted;
@@ -106,7 +107,7 @@ static uint32_t peek32(uint32_t va) {
 static int read_rect(uint32_t va, fe_rect_t* r) {
     uint32_t v[4];
     for (int i = 0; i < 4; i++)
-        if (!read32(va + 4u * (uint32_t)i, &v[i])) return 0;
+        if (!read32(va + 4u * (uint32_t)i, &v[i]) || (int32_t)v[i] < -32768 || (int32_t)v[i] > 32768) return 0;
     *r = fe_rect((int32_t)v[0], (int32_t)v[1], (int32_t)v[2], (int32_t)v[3]);
     return 1;
 }
@@ -138,19 +139,23 @@ static int read_art(uint32_t loader, ld_scene_t* s, int* origin_x, int* origin_y
 }
 
 /* The picture's slot, by the game's own rule over its own table. */
-static void read_slot(char* slot, int cap, char* scene, int scene_cap) {
-    char names[LD_TABLE_ROWS][24], images[LD_TABLE_ROWS][24];
+static void read_slot(char* slot, int cap, char* image, size_t image_cap) {
+    char scene[SCENE_CAP], names[LD_TABLE_ROWS][24], images[LD_TABLE_ROWS][24];
     const char* scenes[LD_TABLE_ROWS];
     int row;
     slot[0] = 0;
-    if (!guest_read_string(SCENE_NAME, scene, scene_cap)) scene[0] = 0;
+    image[0] = 0;
+    if (!guest_read_string(SCENE_NAME, scene, sizeof scene)) scene[0] = 0;
     for (int i = 0; i < LD_TABLE_ROWS; i++) {
         uint32_t at = ART_TABLE + ART_ROW * (uint32_t)i;
         if (!guest_read_string(at, names[i], ART_IMAGE + 1) || !guest_read_string(at + ART_IMAGE, images[i], ART_IMAGE + 1)) return;
         scenes[i] = names[i];
     }
     row = ld_select(scene, scenes, LD_TABLE_ROWS);
-    if (row >= 0) ld_slot_name(images[row], slot, cap);
+    if (row >= 0 && images[row][0]) {
+        ld_slot_name(images[row], slot, cap);
+        snprintf(image, image_cap, "%s_0.tga", images[row]);
+    }
 }
 
 typedef struct {
@@ -169,9 +174,8 @@ typedef struct {
 } bar_t;
 
 typedef struct {
-    fe_rect_t rect;
-    const uint16_t* bits;
-    int w, h, pitch, keyed;
+    ld_picture_t art;
+    int used;
 } picture_t;
 
 static int refuse(const char* why) {
@@ -215,7 +219,7 @@ static void sort_by_top(void* items, int count, size_t size, size_t rect_at) {
 static int caption_of(caption_t* captions, int count, const bar_t* bar) {
     int best = -1;
     for (int i = 0; i < count; i++)
-        if (!captions[i].used && captions[i].id == bar->id + CAPTION_ID_OFFSET) return i;
+        if (!captions[i].used && captions[i].id == (int64_t)bar->id + CAPTION_ID_OFFSET) return i;
     for (int i = 0; i < count; i++) {
         fe_rect_t r = captions[i].rect;
         if (captions[i].used || r.bottom > bar->rect.top || bar->rect.top - r.bottom > CAPTION_REACH || r.right <= bar->rect.left ||
@@ -238,7 +242,7 @@ static void read_text_style(uint32_t c, fe_rect_t rect, ld_text_t* t) {
     t->shadow_color = t->shadow_offset ? rgb_of_colorref(peek32(c + TEXT_SHADOW_COLOR)) : 0;
 }
 
-static void read_caption(uint32_t c, int32_t id, fe_rect_t r, caption_t* captions, int* count) {
+static void read_caption(uint32_t c, int32_t id, fe_rect_t r, int translate, caption_t* captions, int* count) {
     caption_t* t = &captions[*count];
     t->rect = r;
     t->id = id;
@@ -247,7 +251,7 @@ static void read_caption(uint32_t c, int32_t id, fe_rect_t r, caption_t* caption
     read_text_style(c, r, &t->style);
     if (!guest_read_string(peek32(c + TEXT_STRING), t->text, sizeof t->text)) t->text[0] = 0;
     if (t->text[0]) {
-        const char* label = l10n_label(t->text);
+        const char* label = translate ? l10n_label(t->text) : NULL;
         if (label) snprintf(t->text, sizeof t->text, "%s", label);
         (*count)++;
     }
@@ -263,7 +267,7 @@ static void read_bar(uint32_t c, int32_t id, fe_rect_t r, bar_t* bars, int* coun
     b->color = guest_readable(c + BAR_COLOR, 2) ? rgb_of_565(*(const volatile uint16_t*)ADDR(c + BAR_COLOR)) : 0xFF4100;
 }
 
-static void read_picture(uint32_t c, fe_rect_t r, picture_t* out) {
+static void read_picture(uint32_t c, fe_rect_t r, ld_picture_t* out) {
     uint8_t keyed = 1;
     if (guest_readable(c + STATIC_TRANSPARENT, 1)) keyed = *(const volatile uint8_t*)ADDR(c + STATIC_TRANSPARENT);
     out->rect = r;
@@ -272,19 +276,19 @@ static void read_picture(uint32_t c, fe_rect_t r, picture_t* out) {
 }
 
 /* The static control whose picture holds the bar, as the game draws the bar over it. */
-static const picture_t* frame_of(const picture_t* pictures, int count, const bar_t* bar) {
+static picture_t* frame_of(picture_t* pictures, int count, const bar_t* bar) {
     for (int i = 0; i < count; i++) {
-        const picture_t* p = &pictures[i];
+        const ld_picture_t* p = &pictures[i].art;
         if (p->bits && bar->rect.left >= p->rect.left && bar->rect.top >= p->rect.top && bar->rect.right <= p->rect.left + p->w &&
             bar->rect.bottom <= p->rect.top + p->h)
-            return p;
+            return &pictures[i];
     }
     return NULL;
 }
 
 static fe_rect_t shifted(fe_rect_t r, int dx, int dy) { return fe_rect(r.left - dx, r.top - dy, r.right - dx, r.bottom - dy); }
 
-static void make_gauge(ld_gauge_t* g, const bar_t* bar, caption_t* caption, const picture_t* frame, int dx, int dy) {
+static void make_gauge(ld_gauge_t* g, const bar_t* bar, caption_t* caption, const ld_picture_t* frame, int dx, int dy) {
     double span = (double)bar->hi - bar->lo;
     g->fraction = span > 0 ? (float)(((double)bar->pos - bar->lo) / span) : 0.0f;
     if (!(g->fraction > 0.0f)) g->fraction = 0.0f;
@@ -311,13 +315,18 @@ static void make_gauge(ld_gauge_t* g, const bar_t* bar, caption_t* caption, cons
 }
 
 static int read_controls(uint32_t loader, ld_scene_t* s, int dx, int dy) {
-    caption_t captions[MAX_CONTROLS];
-    bar_t bars[MAX_CONTROLS];
-    picture_t pictures[MAX_CONTROLS];
+    caption_t captions[LD_MAX_CONTROLS];
+    bar_t bars[LD_MAX_CONTROLS];
+    picture_t pictures[LD_MAX_CONTROLS];
     int caption_count = 0, bar_count = 0, picture_count = 0;
     uint32_t begin = peek32(loader + WND_CONTROLS_BEGIN), end = peek32(loader + WND_CONTROLS_END);
-    if (end < begin || (end - begin) % 4 || (end - begin) / 4 > MAX_CONTROLS || !guest_readable(begin, end - begin))
-        return refuse("its controls cannot be read");
+    const int translate = !s->fullscreen || !jpt_custom_level_menu_replaced("loader.ddf");
+    if (begin == end && s->fullscreen) return 1;
+    if (end < begin || (end - begin) % 4 || (end - begin) / 4 > LD_MAX_CONTROLS || !guest_readable(begin, end - begin)) {
+        if (!s->fullscreen) return refuse("its controls cannot be read");
+        omit(OMIT_CONTROL, "the unreadable control list");
+        return 1;
+    }
     for (uint32_t at = begin; at < end; at += 4) {
         uint32_t c = peek32(at), vt, flags, id;
         fe_rect_t r;
@@ -326,25 +335,38 @@ static int read_controls(uint32_t loader, ld_scene_t* s, int dx, int dy) {
             continue;
         }
         if (!drawn_by_game(vt, flags)) continue;
-        if (vt == VT_STATIC) read_picture(c, r, &pictures[picture_count++]);
-        else if (vt == VT_TEXTBOX) read_caption(c, (int32_t)id, r, captions, &caption_count);
-        else if (vt == VT_PROGRESS) read_bar(c, (int32_t)id, r, bars, &bar_count);
-        else omit(OMIT_CONTROL, "a control it does not know");
+        if (vt == VT_STATIC) {
+            picture_t* picture = &pictures[picture_count++];
+            picture->used = 0;
+            read_picture(c, r, &picture->art);
+        } else if (vt == VT_TEXTBOX) read_caption(c, (int32_t)id, r, translate, captions, &caption_count);
+        else if (vt == VT_PROGRESS) {
+            if (!s->fullscreen || !fe_rect_empty(r)) read_bar(c, (int32_t)id, r, bars, &bar_count);
+        } else omit(OMIT_CONTROL, "a control it does not know");
     }
     sort_by_top(bars, bar_count, sizeof bars[0], offsetof(bar_t, rect));
     sort_by_top(captions, caption_count, sizeof captions[0], offsetof(caption_t, rect));
-    if (bar_count > LD_MAX_GAUGES) {
+    if (!s->fullscreen && bar_count > LD_MAX_GAUGES) {
         omit(OMIT_BAR, "a progress bar past the fourth");
         bar_count = LD_MAX_GAUGES;
     }
     for (int i = 0; i < bar_count; i++) {
         int k = caption_of(captions, caption_count, &bars[i]);
-        make_gauge(&s->gauges[i], &bars[i], k >= 0 ? &captions[k] : NULL, frame_of(pictures, picture_count, &bars[i]), dx, dy);
+        picture_t* frame = frame_of(pictures, picture_count, &bars[i]);
+        make_gauge(&s->gauges[i], &bars[i], k >= 0 ? &captions[k] : NULL, frame ? &frame->art : NULL, dx, dy);
+        if (frame) frame->used = 1;
     }
     s->gauge_count = bar_count;
+    for (int i = 0; s->fullscreen && i < picture_count; i++) {
+        ld_picture_t* p = &pictures[i].art;
+        if (pictures[i].used || !p->bits) continue;
+        p->rect = shifted(p->rect, dx, dy);
+        p->hash = fe_hash_pixels(p->bits, p->w, p->h, p->pitch, 1);
+        s->pictures[s->picture_count++] = *p;
+    }
     for (int i = 0; i < caption_count; i++) {
         if (captions[i].used) continue;
-        if (s->note_count == LD_MAX_NOTES) {
+        if (!s->fullscreen && s->note_count == LD_MAX_NOTES) {
             omit(OMIT_TEXT, "a line of text past the second free one");
             break;
         }
@@ -353,23 +375,6 @@ static int read_controls(uint32_t loader, ld_scene_t* s, int dx, int dy) {
         s->note_text[s->note_count].rect = shifted(captions[i].style.rect, dx, dy);
         s->note_colors[s->note_count++] = captions[i].color;
     }
-    return 1;
-}
-
-int loading_hd_read(uint32_t loader, int screen_w, int screen_h, ld_scene_t* s, char* slot, int slot_cap) {
-    char scene[SCENE_CAP];
-    int origin_x, origin_y;
-    memset(s, 0, sizeof *s);
-    slot[0] = 0;
-    if (peek32(loader) != LOADER_VTABLE) return refuse("the window in front is not the loading window");
-    if (jpt_custom_level_menu_replaced("loader.ddf")) return refuse("the package supplies the loading layout");
-    if (screen_w <= ART_W || screen_h <= ART_H) return refuse("the screen is no larger than the game's 640x480");
-    if (!read_art(loader, s, &origin_x, &origin_y)) return refuse("its picture cannot be read");
-    if (!read_controls(loader, s, origin_x, origin_y)) return 0;
-    read_slot(slot, slot_cap, scene, sizeof scene);
-    s->kind = LD_SCENE_LOADER;
-    s->screen_w = screen_w;
-    s->screen_h = screen_h;
     return 1;
 }
 
@@ -389,7 +394,7 @@ static void art_folder(char* out, size_t cap) {
 }
 
 static const char* base_name(const char* path) {
-    const char *a = strrchr(path, '\\'), *b = strrchr(path, '/'), *slash = a > b ? a : b;
+    const char *a = strrchr(path, '\\'), *b = strrchr(path, '/'), *slash = !a || (b && b > a) ? b : a;
     return slash ? slash + 1 : path;
 }
 
@@ -415,14 +420,85 @@ static void load_hd_art(int screen_w, int screen_h, const char* slot) {
     L.art_path[0] = 0;
 }
 
-static void use_hd_art(ld_scene_t* s, const char* slot) {
-    if (slot[0] && !L.art_tried && !jpt_custom_level_active()) load_hd_art(s->screen_w, s->screen_h, slot);
+static int load_custom_picture(const char* path) {
+    jpt_picture_t picture;
+    if (jpt_picture_load(path, &picture)) {
+        L.art.pixels = (uint32_t*)picture.bgra;
+        L.art.width = (int)picture.width;
+        L.art.height = (int)picture.height;
+        for (size_t i = 0; i < (size_t)picture.width * picture.height; i++) L.art.pixels[i] |= 0xFF000000u;
+    } else if (!sp_image_load(path, JPT_PICTURE_SIDE_MAX, JPT_PICTURE_SIDE_MAX, &L.art)) {
+        return 0;
+    }
+    snprintf(L.art_path, sizeof L.art_path, "%s", path);
+    return 1;
+}
+
+static void load_custom_art(const ld_scene_t* s, const char* slot, const char* image) {
+    char file[JPT_PATH_MAX];
+    snprintf(L.art_slot, sizeof L.art_slot, "%s", slot);
+    L.art_tried = 1;
+    if ((jpt_custom_level_loading_source(file, sizeof file) && load_custom_picture(file)) ||
+        (jpt_custom_level_loading_background(file, sizeof file) && load_custom_picture(file)) ||
+        (jpt_custom_level_loading_slot(image, 0, file, sizeof file) && load_custom_picture(file)))
+        return;
+    if (slot[0]) load_hd_art(s->screen_w, s->screen_h, slot);
+    if (!L.art.pixels && jpt_custom_level_loading_slot(image, 1, file, sizeof file)) load_custom_picture(file);
+}
+
+static void use_hd_art(ld_scene_t* s, const char* slot, const char* image) {
+    const unsigned session = jpt_custom_level_serial();
+    if (L.art_session != session || L.art_custom != s->fullscreen || strcmp(L.art_slot, slot)) {
+        int threads;
+        fe_painter_t* painter = L.art.pixels ? frontend_hd_painter(&threads) : NULL;
+        if (painter) fe_painter_trim(painter);
+        save_preview_free(&L.art);
+        L.art_tried = 0;
+        L.art_path[0] = 0;
+        L.art_session = session;
+        L.art_custom = s->fullscreen;
+        L.art_generation++;
+    }
+    if (!L.art_tried) {
+        if (s->fullscreen) load_custom_art(s, slot, image);
+        else if (slot[0]) load_hd_art(s->screen_w, s->screen_h, slot);
+    }
     if (!L.art.pixels || strcmp(L.art_slot, slot)) return;
     s->art32 = L.art.pixels;
     s->art565 = NULL;
     s->art_w = L.art.width;
     s->art_h = L.art.height;
-    s->art_key = fe_hash(fe_hash(0, slot, strlen(slot)), &L.art.pixels, sizeof L.art.pixels);
+    s->art_key = fe_hash(L.art_generation, &L.art.pixels, sizeof L.art.pixels);
+}
+
+int loading_hd_read(uint32_t loader, int screen_w, int screen_h, ld_scene_t* s, char* slot, int slot_cap) {
+    char image[LD_SLOT_BYTES + 16];
+    int origin_x, origin_y;
+    memset(s, 0, sizeof *s);
+    slot[0] = 0;
+    if (peek32(loader) != LOADER_VTABLE) return refuse("the window in front is not the loading window");
+    s->fullscreen = jpt_custom_level_active();
+    if (s->fullscreen) {
+        uint32_t raster = peek32(loader + WND_BACKGROUND);
+        uint32_t w = raster ? peek32(raster + RASTER_W) : 0, h = raster ? peek32(raster + RASTER_H) : 0;
+        if (!w || !h || w > 16384 || h > 16384) {
+            raster = peek32(SCREEN_RASTER);
+            w = raster ? peek32(raster + RASTER_DISPLAY_W) : 0;
+            h = raster ? peek32(raster + RASTER_DISPLAY_H) : 0;
+        }
+        origin_x = w && w <= 16384 ? (int)w / 2 - ART_W / 2 : 0;
+        origin_y = h && h <= 16384 ? (int)h / 2 - ART_H / 2 : 0;
+    } else {
+        if (screen_w <= ART_W || screen_h <= ART_H) return refuse("the screen is no larger than the game's 640x480");
+        if (!read_art(loader, s, &origin_x, &origin_y)) return refuse("its picture cannot be read");
+    }
+    if (!read_controls(loader, s, origin_x, origin_y)) return 0;
+    read_slot(slot, slot_cap, image, sizeof image);
+    s->kind = LD_SCENE_LOADER;
+    s->screen_w = screen_w;
+    s->screen_h = screen_h;
+    if (s->fullscreen) use_hd_art(s, slot, image);
+    return 1;
 }
 
 static int ensure_layer(int w, int h) {
@@ -440,6 +516,8 @@ static void log_first_paint(const ld_scene_t* s, double ms) {
     L.painted_logged = 1;
     if (s->kind == LD_SCENE_MESSAGE)
         host_log("loading", "\"%s\" shown on a plaque at %dx%d (painted in %.1f ms)", s->message, s->screen_w, s->screen_h, ms);
+    else if (s->fullscreen && !s->art32)
+        host_log("loading", "level \"%s\": no usable loading art at %dx%d", L.scene, s->screen_w, s->screen_h);
     else if (s->art32)
         host_log("loading", "level \"%s\": HD loading screen at %dx%d using %s (%dx%d, painted in %.1f ms)", L.scene, s->screen_w,
                  s->screen_h, base_name(L.art_path), s->art_w, s->art_h, ms);
@@ -478,6 +556,8 @@ static int show(const ld_scene_t* now) {
 int loading_hd_screen(int* w, int* h) {
     uint32_t raster;
     int guest_w, guest_h;
+    if (jpt_custom_level_active())
+        return fe_host_display_built() && fe_host_custom_loading_size(w, h) && *w <= 16384 && *h <= 16384;
     if (!fe_host_layer_available() || !fe_host_display_built() || !read32(SCREEN_RASTER, &raster) || !raster) return 0;
     guest_w = (int)peek32(raster + RASTER_DISPLAY_W);
     guest_h = (int)peek32(raster + RASTER_DISPLAY_H);
@@ -494,6 +574,7 @@ static void release(void) {
     free(L.layer);
     L.layer = NULL;
     L.layer_w = L.layer_h = 0;
+    L.fullscreen_layer = 0;
     L.have_previous = 0;
     L.art_tried = 0;
     L.painted_logged = 0;
@@ -512,16 +593,19 @@ static void loader_draw(void) {
     if (loading_hd_screen(&w, &h) && loading_hd_read(loader, w, h, &now, slot, sizeof slot)) {
         if (!L.scene[0] && !guest_read_string(SCENE_NAME, L.scene, sizeof L.scene)) L.scene[0] = 0;
         if (!L.slot[0]) snprintf(L.slot, sizeof L.slot, "%s", slot);
-        use_hd_art(&now, slot);
+        if (!now.fullscreen) use_hd_art(&now, slot, NULL);
         hd = show(&now);
     }
     if (hd) {
         L.updates++;
         L.shown = 1;
     }
+    L.fullscreen_layer = hd && now.fullscreen;
+    fe_host_custom_loading_view(L.fullscreen_layer);
     L.drawing = 1;
     L.draw_lifted();
     L.drawing = 0;
+    L.fullscreen_layer = 0;
     if (hd) fe_host_layer(NULL, 0, 0, NULL);
 }
 
@@ -532,7 +616,7 @@ static void screen_message(void) {
         L.message_lifted();
         return;
     }
-    if (MEM32(g_esp + 4) == LOADING_LEVEL_STRING && loading_hd_screen(&w, &h) && w > ART_W && h > ART_H) {
+    if (MEM32(g_esp + 4) == LOADING_LEVEL_STRING && fe_host_layer_available() && loading_hd_screen(&w, &h) && w > ART_W && h > ART_H) {
         const char* translated = jpt_l10n_text_or(LOADING_LEVEL_STRING, NULL);
         memset(&now, 0, sizeof now);
         now.kind = LD_SCENE_MESSAGE;
@@ -654,7 +738,7 @@ static void level_load(void) {
     if (!new_game_target() || refused()) return;
     if (jpt_custom_level_active()) tell_custom_level();
     begin_level();
-    if (fe_host_layer_available()) {
+    if (fe_host_layer_available() || jpt_custom_level_active()) {
         frontend_hd_release();
         load_hold_arm(&L.hold, fe_host_tick());
     }
@@ -671,7 +755,10 @@ static void level_load(void) {
     fe_host_level_load_done();
     log_load();
     release();
-    if (fe_host_layer_available()) load_hold_arm(&L.hold, fe_host_tick());
+    if (jpt_custom_level_active() && (int32_t)result < 0) {
+        fe_host_custom_loading_view(0);
+        load_hold_release(&L.hold);
+    } else if (fe_host_layer_available() || L.shown) load_hold_arm(&L.hold, fe_host_tick());
     else load_hold_release(&L.hold);
     jpt_session_level_end((int32_t)result >= 0, (int)(int32_t)result);
     jpt_level_scripts_ready((int32_t)result >= 0);
@@ -680,18 +767,29 @@ static void level_load(void) {
 
 int loading_hd_level_loading(void) { return L.loading; }
 
+const uint32_t* loading_hd_fullscreen_layer(int* w, int* h) {
+    if (!L.fullscreen_layer) return NULL;
+    *w = L.layer_w;
+    *h = L.layer_h;
+    return L.layer;
+}
+
 int loading_hd_present_held(void) {
     int held = load_hold_present(&L.hold, L.drawing || L.messaging, fe_host_tick());
     if (held) {
         L.held++;
         if (!L.held_logged++) host_log("loading", "a blank present around a level load was held: the loading picture stays up");
     }
+    if (!held && !L.drawing && !L.loading) fe_host_custom_loading_view(0);
     return held;
 }
 
 void loading_hd_ui_frame(void) {
     load_hold_release(&L.hold);
-    if (!L.loading && L.layer) release();
+    if (!L.loading && !L.drawing) {
+        fe_host_custom_loading_view(0);
+        if (L.layer || L.art_tried) release();
+    }
 }
 
 void loading_hd_install(void) {
@@ -705,5 +803,8 @@ void loading_hd_install(void) {
         { LOADER_DRAW_VA, loader_draw, &L.draw_lifted },
     };
     L.new_game_name = 0;
+    fe_host_custom_loading_view(0);
+    if (L.layer || L.art_tried) release();
+    load_hold_release(&L.hold);
     for (size_t i = 0; i < sizeof k / sizeof k[0]; i++) guest_override_install(k[i].va, k[i].replacement, k[i].lifted);
 }

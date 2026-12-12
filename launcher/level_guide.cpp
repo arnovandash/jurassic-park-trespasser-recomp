@@ -804,17 +804,41 @@ template <typename F> void EachAction(const Reader& r, const Object& o, F f) {
     }
 }
 
-// Each hint leads to the triggers that set the next one, the last to the level's exits: the campaign's objectives follow its
-// hints the same way (src/host/objective_policy.c).
+std::string ObjectiveTarget(const Reader& r, const Object& trigger, const std::vector<Object>& objects) {
+    if (trigger.type == "CLocationTrigger") return trigger.name;
+    if (trigger.type != "CCollisionTrigger") return {};
+    const auto fixed = [&](const char* key) -> std::string {
+        const std::string name = r.Text(trigger.values, key);
+        if (name.empty()) return {};
+        const auto found = std::find_if(objects.begin(), objects.end(), [&](const Object& o) { return o.name == name; });
+        if (found == objects.end() || (found->type != "" && found->type != "CInstance")) return {};
+        int moveable = 0;
+        if (r.Number(found->values, "Moveable", moveable) && moveable) return {};
+        return name;
+    };
+    std::string first = fixed("Element1"), second = fixed("Element2");
+    if (first.empty()) return second;
+    return second.empty() || first == second ? first : std::string();
+}
+
 void BuildObjectives(const Reader& r, const std::vector<Object>& objects, LevelGuide& guide) {
     std::map<int, std::set<std::string>> setters;
     std::set<std::string> exits;
+    bool has_exit = false;
     for (const Object& o : objects) {
         if (o.type.size() < 7 || o.type.compare(o.type.size() - 7, 7, "Trigger") || o.name.empty()) continue;
         EachAction(r, o, [&](int type, const void* group) {
+            if (type != kSetHint && type != kLoadLevel && type != kEndGame) return;
+            const std::string target = ObjectiveTarget(r, o, objects);
             int hint;
-            if (type == kSetHint && r.Number(group, "HintID", hint) && hint >= 0) setters[hint].insert(o.name);
-            if (type == kLoadLevel || type == kEndGame) exits.insert(o.name);
+            if (type == kSetHint && r.Number(group, "HintID", hint) && hint >= 0) {
+                auto& names = setters[hint];
+                if (!target.empty()) names.insert(target);
+            }
+            if (type == kLoadLevel || type == kEndGame) {
+                has_exit = true;
+                if (!target.empty()) exits.insert(target);
+            }
         });
     }
     const auto first = [](const std::set<std::string>& names) {
@@ -824,7 +848,7 @@ void BuildObjectives(const Reader& r, const std::vector<Object>& objects, LevelG
         return out;
     };
     if (setters.empty()) {
-        if (!exits.empty()) guide.objectives.push_back({-1, first(exits)});
+        if (has_exit) guide.objectives.push_back({-1, first(exits)});
         return;
     }
     for (auto it = setters.begin(); it != setters.end(); ++it) {
@@ -863,6 +887,8 @@ std::string LevelGuideText(const LevelGuide& guide, const std::string& world, bo
     std::string out = "level-guide " + std::to_string(kLevelGuideVersion) + "\n";
     char line[256];
     out += std::string("world ") + (in_game ? "game " : "package ") + world + "\n";
+    out += kLevelGuideObjectiveSource;
+    out += '\n';
     if (guide.map) {
         std::snprintf(line, sizeof line, "map %.0f %.0f %.0f %.0f %d %d\n", guide.min_x, guide.min_y, guide.max_x, guide.max_y, guide.cols, guide.rows);
         out += line;

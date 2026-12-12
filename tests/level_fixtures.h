@@ -80,6 +80,7 @@ struct WorldShape {
     std::vector<std::string> maps;   // the pictures of ATX map actions
     std::vector<PlacedObject> placed;
     std::vector<std::pair<std::string, int>> hints; // a trigger and the hint its Action00 sets
+    bool collision_exit = false;
     std::vector<std::pair<std::string, std::string>> scripted;         // an object and the class its Script names
     std::vector<std::pair<std::string, std::string>> scripted_actions; // a trigger and the class its Action00 (99) names
     std::vector<std::string> frames; // of an animating mesh
@@ -142,6 +143,12 @@ public:
             Object("Fan-00", FanObject(shape.meeting, shape.fan_face), values);
         }
         for (const std::string& level : shape.levels) Object("Leave-00", 0, {{"Class", Text("CLocationTrigger")}, {"ActionType", Whole(16)}, {"LevelName", Text(level)}});
+        if (shape.collision_exit) {
+            Object("Reader-00", 0, {{"Class", Text("CInstance")}}, -40.0f, -80.0f, 0.0f);
+            Object("Card-00", 0, {{"Class", Text("CInstance")}, {"Moveable", Flag(true)}}, -20.0f, -15.0f, 0.0f);
+            Object("Exit-00", 0, {{"Class", Text("CCollisionTrigger")}, {"ActionType", Whole(31)},
+                                  {"Element1", Text("Card-00")}, {"Element2", Text("Reader-00")}});
+        }
         for (const std::string& map : shape.maps) Object("Map-00", 0, {{"Class", Text("CLocationTrigger")}, {"ActionType", Whole(102)}, {"Sample", Text(map)}});
         for (const PlacedObject& o : shape.placed) Object(o.name, 0, {{"Class", Text(o.type)}}, o.x, o.y, o.z);
         for (const auto& [name, hint] : shape.hints)

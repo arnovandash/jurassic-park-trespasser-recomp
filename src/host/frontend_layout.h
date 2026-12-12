@@ -60,6 +60,7 @@ typedef enum {
     FE_WND_QUIT,
     FE_WND_MESSAGE,
     FE_WND_DIRECT_LOAD,
+    FE_WND_RENDER,
     FE_WND_KIND_COUNT
 } fe_window_kind_t;
 
@@ -151,7 +152,7 @@ typedef struct {
 } fe_widget_t;
 
 typedef struct {
-    uint8_t kind;
+    uint8_t kind, package;
     fe_rect_t rect;  /* the game's window rectangle */
     fe_rect_t panel; /* the plate the frontend draws (canvas) */
     int title;       /* offset in the scene's text, -1 for none */
@@ -237,6 +238,7 @@ int fe_slider_drag_x(fe_rect_t track, int thumb_w, int pointer_x);
  * cropped to the frame's shape by up to FE_PHOTO_CROP in one direction, the rest letterboxed. */
 #define FE_PHOTO_CROP 1.34
 void fe_photo_fit(int image_w, int image_h, double frame_w, double frame_h, double src[4], double dst[4]);
+void fe_photo_cover(int image_w, int image_h, int frame_w, int frame_h, double src[4]);
 
 /* Direct Load: how far its window and controls move (canvas, to the left) so that a picture of the selected level fits
  * on its right, and where that picture goes for the moved window. */
