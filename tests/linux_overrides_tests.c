@@ -8,6 +8,7 @@
 
 #include "active_profile.h"
 #include "ce_gameplay.h"
+#include "continuous_3d.h"
 #include "engine_mode.h"
 #include "fov_policy.h"
 #include "guest_abi.h"
@@ -39,6 +40,7 @@
 #include "linux_text.h"
 #include "override_registry.h"
 #include "planar_gradient.h"
+#include "polygon_submit.h"
 #include "recomp_types.h"
 #include "tutorial_prompts.h"
 
@@ -146,8 +148,8 @@ static void run_on_guest(body_fn fn) {
 
 static void test_tables(void) {
     CHECK(override_registry_valid(&lift116_registry), "the override list is sorted, unique and every stable entry points at its lifted body");
-    CHECK(lx_lift116_override_count() == 90, "90 overrides are listed (%u)", lx_lift116_override_count());
-    CHECK(lx_lift116_hook_count() == 31, "31 lift hooks are listed (%u)", lx_lift116_hook_count());
+    CHECK(lx_lift116_override_count() == 92, "92 overrides are listed (%u)", lx_lift116_override_count());
+    CHECK(lx_lift116_hook_count() == 46, "46 lift hooks are listed (%u)", lx_lift116_hook_count());
     CHECK(lift116_registry.count == lx_lift116_override_count(), "the registry holds the whole list");
 }
 
@@ -156,7 +158,7 @@ static void test_tables(void) {
 static const uint32_t k_shared[] = {
     0x0040DA00, 0x00410540, 0x00411EA0, 0x00413040, 0x004142C0, 0x00414480, 0x00415AD0, 0x004610D0, 0x00419330, 0x004195A0, 0x00419800, 0x004199D0, 0x00419C60, 0x00419CE0, 0x00419DB0, 0x00419E30,
     0x0041A200, 0x0041ADF0, 0x0041AE50, 0x0041AF00, 0x004213F0, 0x004218C0, 0x00418AE0, 0x00475F60, 0x0049E530, 0x004EDFA0, 0x004F0960, 0x004F3FB0,
-    0x00502970, 0x0051FD90, 0x0060FC10, 0x005F80B0, 0x005F8A20, 0x005F8B10, 0x00614F50, 0x004128A0,
+    0x00502970, 0x0051FD90, 0x0060FC10, 0x005F80B0, 0x005F8A20, 0x005F8B10, 0x005FA530, 0x005FA870, 0x00614F50, 0x004128A0,
     0x00477A40, 0x00477E00, 0x00478A30, 0x00492200, 0x005072D0, 0x00506270, 0x00506C00, 0x00506EB0, 0x00514FE0, 0x00543830,
     0x00547710, 0x005477E0,
     0x0048F760, 0x0060E3F0, 0x00630D90, 0x00559240, /* guest_kernels_install, with every renderer */
@@ -406,6 +408,72 @@ static void test_duplicates_and_rollback(void) {
     reset_calls();
     run_on_guest(body_disk_space);
     CHECK(called(0x0040DA00), "after the rollback the stable entry runs the lifted body again");
+}
+
+/* ---- the texture pool ----------------------------------------------------------------------------------------------- */
+
+#define POOL_OBJECT 0x00A80000u
+#define POOL_SIZE 0x100000u
+
+static uint32_t s_pool_arg;
+
+static void body_pool_split(void) {
+    uint32_t args[1] = { s_pool_arg };
+    g_ecx = POOL_OBJECT;
+    push_args(1, args);
+    lift116_sub_005FA530();
+}
+
+static void body_pool_grow(void) {
+    uint32_t args[1] = { s_pool_arg };
+    g_ecx = POOL_OBJECT;
+    g_eax = 0x12345601u;
+    push_args(1, args);
+    lift116_sub_005FA870();
+    s_result = g_eax;
+}
+
+static int pool_reaches_lifted(body_fn body, uint32_t va, uint32_t arg) {
+    reset_calls();
+    s_pool_arg = arg;
+    run_on_guest(body);
+    return called(va);
+}
+
+/* The guest window of the 64-bit hosts: the pool's commits stay in its own region with another right behind it. */
+static void test_texture_pool(void) {
+    jpt_config_t cfg;
+    uint32_t at, pool, behind, i;
+    int same = 1;
+    install_config(&cfg);
+    CHECK(lx_features_start(&cfg, "game", "en-116", NULL, NULL), "features start");
+    at = gm_reserve(0, POOL_SIZE + 0x10000u, "probe");
+    CHECK(at && gm_release(at), "room for the pool and its neighbour");
+    pool = gm_reserve(at, POOL_SIZE, "texture pool");
+    behind = gm_reserve(at + POOL_SIZE, 0x10000u, "neighbour");
+    CHECK(pool == at && behind == at + POOL_SIZE && gm_commit(behind, 0x10000u, GM_PROT_RW), "a reservation right behind the pool");
+    memset(gm_ptr(behind, 0x10000u), 0xA5, 0x10000u);
+    CHECK(guest_reservation_holds(pool, pool, POOL_SIZE) && !guest_reservation_holds(pool, pool, POOL_SIZE + 1u) &&
+              !guest_reservation_holds(pool, behind, 1u) && !guest_reservation_holds(pool + 0x10000u, pool + 0x10000u, 1u) &&
+              !guest_reservation_holds(pool, pool + 0x1000u, 0xFFFFFFFFu),
+          "only the reservation that starts at the base, up to its end");
+
+    write32(POOL_OBJECT, pool);
+    write32(POOL_OBJECT + 4, POOL_SIZE);
+    write32(POOL_OBJECT + 0x14, 0x10000u);
+    write32(POOL_OBJECT + 0x1C, pool + POOL_SIZE - 0x2000u);
+    write32(POOL_OBJECT + 0x20, 0);
+    write32(POOL_OBJECT + 0x17C, 0x1000u);
+    CHECK(pool_reaches_lifted(body_pool_grow, 0x005FA870, 0x1000u), "below the end: the engine commits");
+    CHECK(pool_reaches_lifted(body_pool_grow, 0x005FA870, 0x2000u), "up to the end: the engine commits");
+    CHECK(!pool_reaches_lifted(body_pool_grow, 0x005FA870, 0x2001u) && s_result == 0x12345600u && !read32(POOL_OBJECT + 0x20),
+          "past the end: al 0 and nothing changes (eax %08X)", s_result);
+    CHECK(!pool_reaches_lifted(body_pool_grow, 0x005FA870, 0xFFFFFFFFu), "a sum that wraps is refused");
+    CHECK(pool_reaches_lifted(body_pool_split, 0x005FA530, POOL_SIZE), "blocks up to the pool's end split it");
+    for (i = 0; i < 0x10000u; i++) same &= ((const uint8_t*)gm_ptr(behind, 0x10000u))[i] == 0xA5;
+    CHECK(same, "the reservation behind the pool is untouched");
+    CHECK(gm_release(behind) && gm_release(pool), "released");
+    lx_features_stop();
 }
 
 /* ---- call forms ---------------------------------------------------------------------------------------------------- */
@@ -968,6 +1036,7 @@ enum { DEV_SET_RENDER_STATE = 22, DEV_DRAW_PRIMITIVE = 28, DEV_SET_STAGE_STATE =
 static struct {
     unsigned render_states, stage_states, draws, others;
     uint32_t fog, shade, address, draw[6];
+    uint32_t vertices[3 * 8];
 } s_dev;
 
 static uint64_t dev_other(const uint32_t* a, void* u) {
@@ -995,6 +1064,7 @@ static uint64_t dev_draw(const uint32_t* a, void* u) {
     (void)u;
     s_dev.draws++;
     memcpy(s_dev.draw, a, sizeof s_dev.draw);
+    if (a[4] == 3u) GP_COPY_IN(s_dev.vertices, a[3]);
     return 0;
 }
 
@@ -1056,12 +1126,42 @@ static void build_polygon(uint32_t region) {
         writef(v + 0x10, 20.0f);
         writef(v + 0x14, 0.5f);
         writef(v + 0x18, 0.5f);
+        writef(v + 0x1C, i == 1u ? 1.0f : 0.0f);
+        writef(v + 0x20, i == 2u ? 1.0f : 0.0f);
     }
     writef(fog, 1.0f);
     writef(fog + 4, 0.0f);
     write32(POLY_FOG_ENTRIES, 2);
     write32(POLY_FOG_TABLE, fog);
     write32(POLY_SENT, 0), write32(POLY_SENT + 4, 0), write32(POLY_SENT + 8, 0);
+}
+
+static void body_continuous_submit(void) {
+    const uint32_t p = s_poly_self + 0x800, mesh = p + 0x100, renderer = p + 0x200;
+    g_ebp = p + 0x400;
+    write32(g_ebp - 40u, renderer);
+    write32(GVA(0x006D2224), renderer);
+    write32(renderer, renderer + 0x40);
+    write32(p, VTABLE_INSTANCE);
+    write32(p + 16u, PARTITION_USES_MESH | PARTITION_HARDWARE_ABLE);
+    write32(p + 40u, p + 0x80);
+    write32(mesh, 0x0064C540u);
+    write32(g_ebp + 16u, mesh);
+    g_ebx = p;
+    GHOOK(0x0051A343)();
+    uint32_t args[] = { p, 0, 0x461C4000u, 0, 1 };
+    uint32_t stack = g_esp;
+    push_args(5, args);
+    lift116_sub_00543830();
+    CHECK(!called(0x00543830) && g_esp == stack - 20u && !g_eax, "cache refusal preserves cdecl arguments");
+    g_esp = stack;
+    g_ecx = 1;
+    g_edi = mesh;
+    GHOOK(0x0051A516)();
+    CHECK(!g_ecx && g_edi == mesh, "original mesh selected");
+    GHOOK(0x0051A5E3)();
+    body_polygon_submit();
+    write32(GVA(0x006D2224), 0);
 }
 
 static void test_kernel_lift_calls(void) {
@@ -1103,6 +1203,18 @@ static void test_kernel_lift_calls(void) {
         CHECK(s_after[4] == s_esp0 && s_after[0] == s_saved[0] && s_after[1] == s_saved[1] && s_after[2] == s_saved[2] &&
                   s_after[3] == s_saved[3] && (s_result & 0xFFu) == 1,
               "ret 4 with ebx, esi, edi and ebp restored and al = 1 (esp %08X of %08X)", s_after[4], s_esp0);
+        uint32_t original[POLY_VERTICES * 8];
+        memcpy(original, s_dev.vertices, sizeof original);
+        memset(&s_dev, 0, sizeof s_dev);
+        build_polygon(region);
+        reset_calls();
+        continuous_configure(1, "1", 1);
+        run_on_guest(body_continuous_submit);
+        continuous_configure(0, NULL, 0);
+        CHECK(s_dev.draws == 1 && !s_dev.others && s_dev.draw[1] == 6 && s_dev.draw[2] == 0x1C4 &&
+              s_dev.draw[4] == POLY_VERTICES, "submitted fan topology");
+        CHECK(s_dev.fog == 1 && s_dev.shade == 2 && original[1] &&
+              !memcmp(original, s_dev.vertices, sizeof original), "same TL vertices, lighting, fog and UV through DrawPrimitive");
         write32(POLY_DEVICE, 0);
         write32(POLY_FOG_ENTRIES, 0), write32(POLY_FOG_TABLE, 0);
         write32(POLY_SENT, 0), write32(POLY_SENT + 4, 0), write32(POLY_SENT + 8, 0);
@@ -1206,6 +1318,7 @@ int main(void) {
     test_fingerprints();
     test_duplicates_and_rollback();
     test_replace_abi();
+    test_texture_pool();
     test_ecx_reaches_the_lifted_body();
     test_field_of_view();
     test_terrain_shadows();

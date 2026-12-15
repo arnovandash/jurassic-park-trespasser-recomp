@@ -338,6 +338,24 @@
     },
     {
       "file": "src/host/geometry_guest.c",
+      "literal": "0x0064C818",
+      "category": "PER_LIFT_TABLE",
+      "reason": "CMeshPlanted vtable from this lift's RTTI, indexed by jpt_active_lift()"
+    },
+    {
+      "file": "src/host/geometry_guest.c",
+      "literal": "0x0064DA84",
+      "category": "PER_LIFT_TABLE",
+      "reason": "CMeshPlanted vtable from this lift's RTTI, indexed by jpt_active_lift()"
+    },
+    {
+      "file": "src/host/geometry_guest.c",
+      "literal": "0x0064FA84",
+      "category": "PER_LIFT_TABLE",
+      "reason": "CMeshPlanted vtable from this lift's RTTI, indexed by jpt_active_lift()"
+    },
+    {
+      "file": "src/host/geometry_guest.c",
       "literal": "0x0064C540",
       "category": "PER_LIFT_TABLE",
       "reason": "column of a per-lift table indexed by jpt_active_lift(): each build's own address, never converted by GVA()"

@@ -237,6 +237,9 @@ path on the GPU. The registry shim answers `Use D3D` (1 or 0) and `D3D GUID`
     only 4 of the 256 px pages Direct3D 11 uses, while at high resolutions nodes ask for full 256 px regions. The
     host reallocates it right after that call with 32 pages (`engine_limits.c`), finding the pool and its
     `AllocPages` in the function's code, so every version gets it.
+  - Texture pool (`engine_heaps.c`): its own commits (`sub_005FA870`, and the split of `sub_005FA530` that bounds its
+    paged blocks) stay inside the reservation that starts at the pool's base, whose size is larger than the pool's own
+    size field in a custom level that asks for it. Every heap has an uncommitted 64 KB guard behind it.
   - Scene heaps (`engine_heaps.c`): `pvCommitMem` (`0x005F8B10`) ignores `VirtualAlloc`'s result, and
     `CDArray::bCommit` commits before it checks its capacity, so a shape asking past a heap's reservation left pages
     marked committed that were not (the 0x0051B90D fault of log 031). Commits are kept inside the reservation, and

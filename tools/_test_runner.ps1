@@ -274,3 +274,15 @@ function Wait-SchedulerIdle($S) {
     $S.Queue.Clear()
     while ($S.Running.Count) { & $S.Pause 200; Step-Scheduler $S -ReapOnly }
 }
+
+$script:GpuSkipLine = '^\w+: \d+ checks, 0 failures \(GPU fixtures skipped: (.*)\)\s*$'
+$script:NoVulkanDriver = '^(vkCreateInstance failed: VK_ERROR_INCOMPATIBLE_DRIVER \(-9\)|Vulkan loader library not found \(.*\)|no Vulkan physical devices found|no Vulkan device meets minimum requirements)$'
+
+# '' when the program skipped no GPU fixtures, SKIPPED when the machine has no Vulkan driver for them, else FAIL.
+function Get-GpuSkipState([int]$Code, [object[]]$Lines) {
+    $reason = $null
+    foreach ($line in $Lines) { if ("$line" -cmatch $script:GpuSkipLine) { $reason = $Matches[1] } }
+    if ($null -eq $reason) { return '' }
+    if ($Code -in 0, 1 -and $reason -cmatch $script:NoVulkanDriver -and -not @($Lines | Where-Object { "$_" -cmatch '^FAIL\b' }).Count) { return 'SKIPPED' }
+    return 'FAIL'
+}

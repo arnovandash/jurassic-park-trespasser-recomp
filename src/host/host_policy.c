@@ -546,13 +546,14 @@ float planar_gradient_limit(long raster_lines) {
 
 /* Standard keeps the values the earlier releases used; High and Maximum were chosen from the engine's own measures at
  * 1440 lines (about 1251 px per metre): High keeps a 4 m tree 3D to about 78 m (Standard 39 m), Maximum to about
- * 208 m, where the 256 px impostor would be drawn under a fifth of its size. Their LOD factor of 4 keeps each mesh's
- * finer level twice as far (the LOD metric is a projected area). */
+ * 208 m, where the 256 px impostor would be drawn under a fifth of its size. Both keep every mesh at its most detailed
+ * model: a lower level of detail is a different model (IJ vegetation cards are 2-4x darker than their full mesh), so
+ * the swap is seen wherever it happens. */
 static const world_detail_t k_world_detail[] = {
     { ENGINE_OBJECT_DISTANCE_SCALE, ENGINE_IMPOSTOR_SWITCH_PX, ENGINE_IMPOSTOR_RETURN_PX, ENGINE_FULL_3D_MIN,
       ENGINE_FULL_3D_MAX, 0, 1.0f, 0, TERRAIN_PIXEL_TOL_480, TERRAIN_PIXEL_TOL_FAR_480, ENGINE_FAR_CLIP_MAX, 1.0f,
       ENGINE_PIPELINE_HEAP_SCALE, TERRAIN_HEAP_SCALE },
-    { 2.0f, 128.0f, 144.0f, 50.0f, 300.0f, 1, 4.0f, 0, 3.0f, 9.0f, 1000.0f, 1.1f, 6u, 6u },
+    { 2.0f, 128.0f, 144.0f, 50.0f, 300.0f, 1, 4.0f, 1, 3.0f, 9.0f, 1000.0f, 1.1f, 6u, 6u },
     { 3.0f, 48.0f, 54.0f, 25.0f * 256.0f / 48.0f, 800.0f, 1, 4.0f, 1, 2.0f, 6.0f, 1000.0f, 1.1f, 8u, 8u },
 };
 #define WORLD_DETAIL_LEVELS (int)(sizeof k_world_detail / sizeof k_world_detail[0])

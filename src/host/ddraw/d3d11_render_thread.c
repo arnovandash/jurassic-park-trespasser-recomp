@@ -232,6 +232,7 @@ static UINT format_bytes(DXGI_FORMAT format) {
     case DXGI_FORMAT_R8_UNORM:
     case DXGI_FORMAT_R8_UINT:
     case DXGI_FORMAT_A8_UNORM: return 1;
+    case DXGI_FORMAT_R8G8_UNORM:
     case DXGI_FORMAT_R16_UINT:
     case DXGI_FORMAT_R16_UNORM:
     case DXGI_FORMAT_R16_FLOAT:

@@ -34,6 +34,7 @@ GUEST_OVERRIDE(0045E470, REQUIRED) /* CPartition::bFlagCacheable (engine_limits.
 GUEST_OVERRIDE(0046E720, OPTIONAL) /* mesh points to camera space (geometry_kernels.c) */
 GUEST_OVERRIDE(00470EA0, REQUIRED) /* CTextureNode::SetTextureMemSize (engine_limits.c) */
 GUEST_OVERRIDE(0047D760, REQUIRED) /* CQuadRootTIN::Update (terrain_quality.c) */
+GUEST_OVERRIDE(0047EED0, OPTIONAL) /* terrain triangle texture and its node (stable_terrain.c) */
 GUEST_OVERRIDE(004DB0B0, REQUIRED) /* Pelvic_IDOF (physics_fixes.c) */
 GUEST_OVERRIDE(004DE2C0, OPTIONAL) /* the player's jump vocal, OnJump of CE scripts (script_engine.c) */
 GUEST_OVERRIDE(004E9C60, REQUIRED) /* mode table (widescreen.c) */
@@ -69,6 +70,8 @@ GUEST_OVERRIDE(00565B00, REQUIRED) /* bump primitive, perspective (cpu_polygons.
 GUEST_OVERRIDE(005E00E0, OPTIONAL) /* CInput::tinReadDefaultControls (gamepad.c) */
 GUEST_OVERRIDE(005E0E60, REQUIRED) /* pHeapAlloc (engine_heaps.c) */
 GUEST_OVERRIDE(005E0F50, REQUIRED) /* pvCommitMem (engine_heaps.c) */
+GUEST_OVERRIDE(005E2560, REQUIRED) /* texture pool split, kept inside its reservation (engine_heaps.c) */
+GUEST_OVERRIDE(005E28A0, REQUIRED) /* texture pool commit, kept inside its reservation (engine_heaps.c) */
 GUEST_OVERRIDE(005EECA0, OPTIONAL) /* CWorld::bLoadScene (level_actions.c) */
 GUEST_OVERRIDE(005F0520, OPTIONAL) /* CWorld::DeferredLoad, CE level transitions (script_engine.c) */
 GUEST_OVERRIDE(005F6F70, OPTIONAL) /* water texture rows (water_kernels.c) */

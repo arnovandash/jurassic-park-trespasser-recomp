@@ -202,6 +202,25 @@ static void test_key_fringe(void) {
     }
 }
 
+/* A graded-alpha leaf cluster over a key colour: its mip chain must not bleed the transparent colour either. */
+static void test_blended_fringe(void) {
+    static const uint32_t keys[] = { 0x0000FFu, 0x428484u, 0xFFFF00u };
+    for (unsigned k = 0; k < 3; k++) {
+        const unsigned levels = d3dt_mip_count(64, 64);
+        fringe_t f;
+        leaf_texture(g_leaf, keys[k]);
+        for (unsigned i = 0; i < 64 * 64; i++)
+            if (g_leaf[i] >> 24 == 0xFFu) g_leaf[i] = 0xFF617D18u;
+        g_leaf[30 * 64 + 24] = 0x80617D18u;
+        CHECK(d3dt_alpha_kind(g_leaf, 64 * 64) == D3DT_ALPHA_BLENDED);
+        d3dt_build_mips(g_leaf, 64, 64, levels, D3DT_ALPHA_BLENDED);
+        f = measure_chain(g_leaf, 64, 64, levels);
+        printf("texture_simd_tests: graded leaf cluster over key %06X: %lu visible samples, %lu contaminated\n",
+               (unsigned)keys[k], f.visible, f.contaminated);
+        CHECK(f.visible > 800 && f.contaminated == 0);
+    }
+}
+
 static uint32_t reference_fill(const uint32_t* t, unsigned stride, unsigned w, unsigned h, int wrap, unsigned x, unsigned y) {
     unsigned sum[3] = { 0, 0, 0 }, n = 0;
     for (int dy = -1; dy <= 1; dy++)
@@ -333,6 +352,7 @@ int main(void) {
     test_binary_edges();
     test_split_mips();
     test_key_fringe();
+    test_blended_fringe();
     test_fill_transparent();
     test_blue_material();
     test_real_foliage();

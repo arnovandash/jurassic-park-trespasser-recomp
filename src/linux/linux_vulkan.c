@@ -918,6 +918,12 @@ static void gpu_shade_fog(const float* tables, const float* params, uint32_t cou
     if (g_vk.renderer) jpt_vk_renderer_shade_fog(g_vk.renderer, tables, params, count);
 }
 
+static int gpu_terrain_mesh(const jpt_terrain_mesh_t* mesh) { return g_vk.renderer && jpt_vk_renderer_terrain_mesh(g_vk.renderer, mesh); }
+
+static int gpu_terrain_draw(const jpt_render_state_t* state, const jpt_terrain_draw_t* draw) {
+    return jpt_vk_renderer_terrain_draw(g_vk.renderer, state, draw) == JPT_VK_DRAW_SUBMITTED;
+}
+
 _Static_assert(LX_GPU_WAVE_SLOTS == JPT_VK_WAVE_SLOTS, "one wave field per renderer slot");
 
 static const lx_gpu_ops_t k_gpu_ops = {
@@ -927,8 +933,9 @@ static const lx_gpu_ops_t k_gpu_ops = {
     gpu_overlay,       gpu_generation,    gpu_texture_polygon_prepare, gpu_texture_polygon, gpu_memory,
     NULL,              gpu_draw_tl,
     gpu_shade_ready,   gpu_shade_materials,
-    gpu_shade_fog,
+    gpu_shade_fog,     gpu_terrain_mesh,  gpu_terrain_draw,
 };
+
 
 const lx_gpu_ops_t* lx_vk_offscreen_gpu(uint32_t width, uint32_t height) {
     jpt_vk_renderer_desc_t desc;

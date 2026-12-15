@@ -251,7 +251,7 @@ Add-Exes $s @(
     , @('original_cheats_tests', 'the game''s own console (Ctrl+F11) and level selection (Ctrl+Shift+Q+W): retail code of the four profiles, key routing of both hosts, the cheat table without a second parser and the scene listing without excluded content', 150)
     , @('input_context_tests', 'the input context read from the game window stack (video, menu, loader, level, pause), input state, relative mouse and pointer decisions', 40)
     , @('host_tests', 'input and capture state machine, deferred activation through the game''s frame loop and a level load that begins while the game is inactive (the loader does not advance until it is told it is active), hotkeys, shutdown, Safe Mode, filesystem mapping, readbacks, D3D6 to D3D11 translation, shaders, hand and physics', 400000)
-    , @('engine_heaps_tests', 'the lifted arrays and heaps full, past full and out of memory: the load ends before anything is written, the guard is never reached', 160)
+    , @('engine_heaps_tests', 'CONTINUOUS-3D-R6E9C4, CONTINUOUS-3D-B8F4D7, the lifted arrays and heaps full, past full and out of memory: the load ends before anything is written, the guard is never reached; the texture pool and the heaps beside another reservation', 160)
     , @('x87_tests', 'the patched runtime: x87 ring, inline rounding, per-site call cache', 50)
     , @('x64_tests', 'Windows AMD64: guest address space, pointer marshalling, leak detection, COM handles', 300, @{ Arch = 'x64' })
 )
@@ -265,7 +265,7 @@ foreach ($row in @(
         , @('linux_memory_tests', 'memory telemetry: the host cache budget by RAM size, the low-memory hysteresis, this process, the guest heap and a stand-in renderer video memory, once-a-second sampling', 29)
         , @('linux_guest_ptr_tests', 'guest pointers and strings at the window''s edges', 15)
         , @('linux_cs_tests', 'guest critical sections', 2)
-        , @('linux_user32_tests', 'user32 HLE: windows, messages, dialogs and mouse events', 80)
+        , @('linux_user32_tests', 'CONTINUOUS-3D-R6E9C4, user32 HLE: windows, messages, dialogs and mouse events', 80)
         , @('linux_gdi_tests', 'gdi32 HLE', 70)
         , @('linux_prompts_tests', 'the controls card, its hint and inline key glyphs drawn through the game''s text overlay, at every size and translated', 40)
         , @('linux_ddraw_tests', 'DirectDraw HLE over guest memory, gamma ramps with the presenters'' rounded channel widening', 70)
@@ -278,10 +278,11 @@ foreach ($row in @(
         , @('linux_d3d_tests', 'Direct3D HLE to the renderer interface, guest-vertex and in-place D3DTLVERTEX draws, batched draws (recorded and replayed together: same triangles, state order, texture lifetime, limits), parked textures, banded capture fills on the resource workers, batching in the game''s boot order (renderer chosen after the request, lost, replaced) with its refusal and flush counters, scenes joined across EndScene/BeginScene, growing batch buffers, Lock/Unlock/Load/_msize replaying the draws only for a surface they use, large scenes replayed at EndScene, a second device, texhw packages', 680)
         , @('linux_present_tests', 'where the guest''s frame and the host''s view-sized overlay land in the window, the HUD and menus handed to the GPU renderer as Dear ImGui draw lists, where the GPU draws them (the view, for 4:3/16:9, 2D and gameplay, stretch and letterbox, windowed and fullscreen, 100/150/225% scale, resize), the window size request and its fit on 1080p, 1440p and 4K, guest mode changes that leave the window, the loading hold, and the HD video kept over the game''s own presents and laid out again when the window changes', 84)
         , @('d3d11_seam_tests', 'Direct3D 11 behind the 64-bit host''s GPU operations on WARP with an offscreen target (no window): draws, overlays, presentation, sky, water, ASSAO, MSAA, filtering, textures, device loss, restarts, render thread, video pixels on the swap chain, the cost of a draw after other code used the caches', 350)
-        , @('texture_simd_tests', 'vectorised mip downsample (opaque and binary alpha) and coverage count against the per-texel reference; mip chains in row bands on the resource workers against one thread, with upload preparation timings', 60)
+        , @('texture_simd_tests', 'vectorised mip downsample (opaque, binary and graded alpha), transparent-key fringe fill and coverage count against the per-texel reference; mip chains in row bands on the resource workers against one thread, with upload preparation timings', 60)
         , @('win64_timing_tests', 'Windows AMD64 sleep of the machine lock hand-over: a high-resolution wait, not the scheduler tick', 1)
-        , @('linux_overrides_tests', 'the shared overrides and kernels over stub lifts: install sets, call forms, threads; polygon submission through the override with the lift''s GSUB callees bound and a thunk Direct3D device', 130)
-        , @('linux_gamepad_tests', 'SDL3 gamepad layer over a fake backend: mapping, gameplay, menus, video skip through PeekMessageA (A, B, Start; held, unfocused, held into the next menu), hotplug, rumble', 70)
+        , @('geometry_bridge_tests', 'CONTINUOUS-3D-R6E9C4, CONTINUOUS-3D-B8F4D7, STABLE-WORLD-E7B4C9, STABLE-TERRAIN-TEXTURES-F9C2B7, TERRAIN-VISUAL-FIX-A8D3C6, TERRAIN-FIXED-ATLAS-E8C4B2, TERRAIN-ATLAS-QUALITY-C7F2A9, TERRAIN-NATIVE-MATERIALS-D8F3A6, static geometry selection, cache lifetime, LOD and submission across retail profiles', 120)
+        , @('linux_overrides_tests', 'CONTINUOUS-3D-R6E9C4, CONTINUOUS-3D-B8F4D7, the shared overrides and kernels over stub lifts: install sets, call forms, threads; polygon submission through the override with the lift''s GSUB callees bound and a thunk Direct3D device', 130)
+        , @('linux_gamepad_tests', 'CONTINUOUS-3D-R6E9C4, SDL3 gamepad layer over a fake backend: mapping, gameplay, menus, video skip through PeekMessageA (A, B, Start; held, unfocused, held into the next menu), hotplug, rumble', 70)
         , @('linux_hotkey_tests', 'host hotkeys and settings', 37)
         , @('linux_sdl_window_tests', 'SDL3 window backend on the dummy video driver: created hidden, fitted to the usable area, then shown; fullscreen and F11 restore the windowed rectangle', 37)
         , @('linux_startup_tests', 'the command line build.ps1 passes, a stray argument refused with its cause, the requested log file opened before the arguments are parsed', 25)
@@ -289,7 +290,7 @@ foreach ($row in @(
         , @('linux_frontend_tests', 'HD front end with virtual windows, package menu precedence', 40)
         , @('custom_level_session_tests', 'custom level resource lookup, restart, guide objectives and map projection', 250)
         , @('menu_nav_tests', 'keyboard and gamepad navigation over the game''s own controls', 60)
-        , @('linux_mouse_tests', 'mouse polling, capture, focus and menu hit testing with virtual windows', 40)
+        , @('linux_mouse_tests', 'CONTINUOUS-3D-R6E9C4, mouse polling, capture, focus and menu hit testing with virtual windows', 40)
         , @('linux_save_files_tests', 'saves and their pictures, x86 .jpg pictures included', 39)
         , @('update_tests', 'auto update of the AMD64 build: the 32-bit release upgrades to it, an x86 package is never installed over it', 250)
         , @('vulkan_policy_tests', 'renderer selection: the setting asked for and the renderer that draws, both in the session log', 400))) {
@@ -300,7 +301,7 @@ Add-Suite $s 'exe' 'win64:water_tests' 'the x64 host kernels the game runs (Self
 $s = 'Input and controls'
 Add-Exes $s @(
     , @('input_tests', 'mouse and gamepad through the lifted CInput read, frame by frame; invert; relative deltas', 300)
-    , @('gamepad_tests', 'controller families, glyphs, bindings, deadzones, hotplug, disconnect and reconnect, menu focus, prompts', 20000)
+    , @('gamepad_tests', 'CONTINUOUS-3D-R6E9C4, controller families, glyphs, bindings, deadzones, hotplug, disconnect and reconnect, menu focus, prompts', 20000)
     , @('menu_nav_tests', 'keyboard menu navigation over the game''s own controls: repeated and held directions, custom movement bindings, Enter and Space, Tab and Shift+Tab, sliders, list scrolling, save-name editing, Controls rebinding, modal changes and the gamepad beside it', 60)
     , @('fov_mouse_tests', 'field of view 60-110 and Hor+, mouse sensitivity 0.25-4.00 step 0.05, F7/F8/F5 hotkeys, Alt+Tab, Safe Mode', 700)
 )
@@ -326,13 +327,13 @@ Add-Exes $s @(
 $s = 'Graphics'
 Add-Exes $s @(
     , @('ao_tests', 'ambient occlusion levels, configuration, the overlay policy (which blended draws stay out of the occlusion pass) and the ASSAO pass on a WARP device', 150)
-    , @('ao_fog_tests', 'ambient occlusion and fog through the real Direct3D 11 renderer on a WARP device: levels, vegetation, sky, translucency (a fully transparent blended crease leaves no occlusion over what is behind it at alpha 0 to 255, 1x to 8x and threaded), synthetic sea, foam and screen fade frames (the sea and its foam without a dark rim, the inward-facing fade cube over sky, sea, terrain and foliage without occlusion of its own at every fade frame, the fade texture''s green texel against its override, every fade frame read from the first, 1x/4x/8x, immediate and threaded, the level target reopened, each against the same frames with the policy off), gamma, MSAA, resize, device recreation, level transitions (BE to IT and back, same-level reload, 8x, focus loss, threading) and threaded rendering against the guest thread pixel for pixel', 300)
+    , @('ao_fog_tests', 'ambient occlusion and fog through the real Direct3D 11 renderer on a WARP device: STABLE-WORLD-E7B4C9, STABLE-TERRAIN-TEXTURES-F9C2B7, TERRAIN-VISUAL-FIX-A8D3C6, TERRAIN-FIXED-ATLAS-E8C4B2, TERRAIN-NATIVE-MATERIALS-D8F3A6 terrain mesh from persistent buffers against the guest''s terrain polygons (pixels, fog, depth, far plane, level change, refused ranges), levels, vegetation, sky, translucency (a fully transparent blended crease leaves no occlusion over what is behind it at alpha 0 to 255, 1x to 8x and threaded), synthetic sea, foam and screen fade frames (the sea and its foam without a dark rim, the inward-facing fade cube over sky, sea, terrain and foliage without occlusion of its own at every fade frame, the fade texture''s green texel against its override, every fade frame read from the first, 1x/4x/8x, immediate and threaded, the level target reopened, each against the same frames with the policy off), gamma, MSAA, resize, device recreation, level transitions (BE to IT and back, same-level reload, 8x, focus loss, threading) and threaded rendering against the guest thread pixel for pixel', 300)
     , @('ce_gpu_tests', 'water refraction, deferred composition pixels and enhanced sky on a WARP device', 50)
     , @('video_tests', 'HD video presentation and GPU passes on a WARP device', 300)
     , @('video_focus_tests', 'video focus and pause policy', 20)
     , @('water_tests', 'host water, occlusion, polygon, bump and SelfMod span kernels, the render bounds, occlusion pass and polygon sort against the lifted functions, byte for byte', 0, @{ QuickArguments = @('--quick') })
     , @('frontend_tests', 'HD front end, original-art menus, loading screens, save pictures, DDF text, retail level previews', 21000)
-    , @('frame_metrics_tests', 'frame pacing and renderer work: percentiles, 1% and 0.1% lows, CPU, present wait and late GPU samples, windows, gameplay warm-up and stalls, the last frame''s gameplay state for slow-frame accounting, Vulkan swap-chain waits kept out of CPU time, counters, log and overlay text, F6 modes, gameplay pacing (limits, sustained windows, slowest frames)', 40)
+    , @('frame_metrics_tests', 'CONTINUOUS-3D-R6E9C4, CONTINUOUS-3D-B8F4D7, frame pacing and renderer work: percentiles, 1% and 0.1% lows, CPU, present wait and late GPU samples, windows, gameplay warm-up and stalls, the last frame''s gameplay state for slow-frame accounting, Vulkan swap-chain waits kept out of CPU time, counters, log and overlay text, F6 modes, gameplay pacing (limits, sustained windows, slowest frames)', 40)
     , @('render_queue_tests', 'render thread queue: order, immutable packets, frame limit and backpressure, wraparound, stress, shutdown, worker failure, synchronous fallback, barriers by reason; frame rate limit, frame pacing and render thread metrics', 60)
     , @('resource_tests', 'resource workers: pool lifetime, deduplication, bounds, cancellation, inline runs, start and stop; shader and pipeline cache file validation; resources line (no texture jobs, recorded data unavailable without command lists); threaded metrics and queue high water', 35)
 )
@@ -354,6 +355,7 @@ Add-Python $s @(
     , @('test_objectives_retail.py', 'objective policy against the retail levels', $true)
     , @('test_minimap_bounds.py', 'minimap bounds against the retail levels', $true)
     , @('test_minimap_map.py', 'minimap geometry against the retail levels', $true)
+    , @('test_terrain_retail.py', 'STABLE-TERRAIN-TEXTURES-F9C2B7, TERRAIN-VISUAL-FIX-A8D3C6, TERRAIN-FIXED-ATLAS-E8C4B2, TERRAIN-NATIVE-MATERIALS-D8F3A6, REMOVE-TERRAIN-POPIN-E8C4B9 retail terrain scheduling, allocation, shadows and polygon cursor under Unicorn')
 )
 
 $s = 'Localization and audio'
@@ -443,10 +445,10 @@ Add-Suite $s 'script' 'tests\worker_script_tests.ps1' 'tools\worker.ps1 on synth
 Add-Suite $s 'check' 'bug report worker' 'server\trespasser-bug-reports: its own node test suite (API, limits, reports, admin, dashboard); DATA UNAVAILABLE without Node.js' @{ Run = 'Test-BugReportWorker' }
 
 $s = 'Vulkan renderer'
-Add-Exes $s @(, @('geometry_bridge_tests', 'native geometry bridge: retail profile layouts, checked guest reads, world and projection transforms, and diagnostic packet lifetime', 20))
+Add-Exes $s @(, @('geometry_bridge_tests', 'CONTINUOUS-3D-R6E9C4, CONTINUOUS-3D-B8F4D7, STABLE-WORLD-E7B4C9, STABLE-TERRAIN-TEXTURES-F9C2B7, TERRAIN-VISUAL-FIX-A8D3C6, TERRAIN-FIXED-ATLAS-E8C4B2, native geometry bridge: retail profile layouts, checked guest reads, world and projection transforms, diagnostic packet lifetime and the conforming full-detail Industrial Jungle terrain mesh with its native ground materials, TERRAIN-NATIVE-MATERIALS-D8F3A6', 120))
 Add-Exes $s @(
     , @('vulkan_policy_tests', 'Vulkan 1.2 policy: renderer/auto backend, GPU selection & stable IDs, capability fallbacks, present mode, swapchain stress, pipeline key canonicalization, barriers, geometry, SPIR-V bundle', 40)
-    , @('vulkan_render_tests', 'Vulkan 1.2 headless offscreen parity fixtures: textures, guest-pixel vertices scaled as they are copied, alpha test, alpha blend, fog, Z-overlap, deferred water coverage and one composition after interfering draws at 1x/4x/8x, 60 water batches, launcher setting on and off, target recreation, enhanced sky, AO valid from its first frame, synthetic sea, foam and screen fade cube (every frame read from the first, no occlusion from the foam or the cube, 1x/4x/8x, immediate and threaded, renderer recreated, no validation errors where a validation layer is installed), readback, the last presented frame kept for the pause, GPU time of frames that submitted early, 0-leak resource lifetime', 20)
+    , @('vulkan_render_tests', 'Vulkan 1.2 headless offscreen parity fixtures: STABLE-WORLD-E7B4C9, STABLE-TERRAIN-TEXTURES-F9C2B7, TERRAIN-VISUAL-FIX-A8D3C6, TERRAIN-FIXED-ATLAS-E8C4B2, TERRAIN-NATIVE-MATERIALS-D8F3A6 terrain mesh from persistent buffers against the guest''s terrain polygons at 1x/4x (pixels, fog, depth, far plane, level change, refused ranges), textures, guest-pixel vertices scaled as they are copied, alpha test, alpha blend, fog, Z-overlap, deferred water coverage and one composition after interfering draws at 1x/4x/8x, 60 water batches, launcher setting on and off, target recreation, enhanced sky, AO valid from its first frame, synthetic sea, foam and screen fade cube (every frame read from the first, no occlusion from the foam or the cube, 1x/4x/8x, immediate and threaded, renderer recreated, no validation errors where a validation layer is installed), readback, the last presented frame kept for the pause, GPU time of frames that submitted early, 0-leak resource lifetime', 20)
     , @('vulkan_dispatch_tests', 'Windows runtime Vulkan backend factory dispatch: requested/chosen/active semantics, explicit Vulkan no-silent-fallback, D3D11 guard, Vulkan/D3D11/Software/Auto vtable wiring', 10)
     , @('vulkan_runtime_tests', 'Windows Vulkan backend driven with the game''s Direct3D 6 sequence into an offscreen target: textures, texture-blend parity with the Direct3D reference, viewport, cull, depth, fog, dirty tracking, software polygons composited and read back, the pause background kept from the last presented frame, GPU perspective and bump polygons pixel for pixel, generated mipmap chains, the CPU time accounting and the backend overhead per draw; draws without textures, pipelines or draw calls fail', 40)
     , @('video_vulkan_tests', 'Vulkan video passes against the Direct3D 11 passes on shared synthetic frames (the images video_tests wrote): conversion and palette, smoothing, deblocking, newgame line reconstruction, stray row, side glow and the final Catmull-Rom filter, each within two levels and each failing without its stage; no validation errors', 40)
@@ -487,6 +489,12 @@ foreach ($suite in $suites) {
 
 $excludedTargets = @{ 'jpt_linux_tests' = 'aggregate target of the AMD64 and Linux builds: it builds every test target, none of them is its own suite' }
 $helperTestFiles = @{
+    'tests\ij_route.h' = 'Industrial Jungle retail geometry and offscreen readback shared by ao_fog_tests and vulkan_render_tests'
+    'tests\terrain_fixture.h' = 'terrain patch drawn from the mesh buffers and as the guest''s polygons: ao_fog_tests, vulkan_render_tests and linux_d3d_tests'
+    'tests\terrain_material_fixture.h' = 'Industrial Jungle materials shared by geometry_bridge_tests, ao_fog_tests and vulkan_render_tests'
+    'tests\stable_terrain_cases.h' = 'stable terrain hooks on emulated Industrial Jungle frames: geometry_bridge_tests'
+    'tests\terrain_guest_fixture.h' = 'guest terrain frames shared by geometry_bridge_tests and the offscreen renderers'
+    'tests\terrain_activation.c' = 'retail world load and fan readback in ao_fog_tests, d3d11_seam_tests and vulkan_render_tests'
     'tests\renderer_workload.h' = 'command stream shared by renderer_benchmark_d3d11_tests and renderer_benchmark_vulkan_tests'
     'tests\video_fixtures.h' = 'synthetic video frames shared by video_tests and video_vulkan_tests'
     'tests\test_profile.h' ='shared header: activates en-116 for the host-code tests'
@@ -598,7 +606,7 @@ $toolRole = @{
     'tools\linux_suite_scan.py' = 'maintainer: which suites compile on Linux'
     'tools\lift_module.py' = 'maintainer: lifts the guest DLLs of config/guest_modules.json; run by tools/run_lift.py, checked by tests\test_guest_module_lift.py'
     'tools\lift_selfmod.py' = 'maintainer: lifts the SelfMod section; run by tools/run_lift.py, checked by tests\test_selfmod_lift.py'
-    'tools\kernel_unicorn.py' = 'development only, never run by the gate or packaged: Unicorn differential check of the host kernels against the original code of the game image, fed by water_tests --export; needs unicorn, pefile and an installed version'
+    'tools\kernel_unicorn.py' = 'development only: Unicorn machine for test_terrain_retail.py and differential checks fed by water_tests --export; needs unicorn and an installed version'
 }
 
 function Group-InOrder([object[]]$Items) {
@@ -612,6 +620,31 @@ function Group-InOrder([object[]]$Items) {
 }
 
 $allSuites = $suites.ToArray()
+if ($Filter -in 'POPIN-ISOLATION-C7E4B9', 'POPIN-RENDER-C6A94E', 'STABLE-TERRAIN-TEXTURES-F9C2B7', 'TERRAIN-VISUAL-FIX-A8D3C6', 'TERRAIN-FIXED-ATLAS-E8C4B2', 'TERRAIN-NATIVE-MATERIALS-D8F3A6', 'TERRAIN-ATLAS-QUALITY-C7F2A9', 'REMOVE-TERRAIN-POPIN-E8C4B9') {
+    foreach ($suite in $allSuites) {
+        if ($Filter -in 'TERRAIN-NATIVE-MATERIALS-D8F3A6', 'REMOVE-TERRAIN-POPIN-E8C4B9' -and $suite.Name -eq 'win64:d3d11_seam_tests') {
+            $suite.Description = "$Filter retail terrain through the Windows AMD64 Direct3D 11 renderer"
+            $suite.Options['MinChecks'] = 4
+            $suite.Options['RouteOnly'] = $true
+            # Every IJ terrain readback is a 2560x1440 8x MSAA frame on WARP.
+            $suite.Options['RouteSeconds'] = 120
+        }
+        if ($suite.Name -in 'ao_fog_tests', 'vulkan_render_tests') {
+            $suite.Description = if ($Filter -eq 'TERRAIN-NATIVE-MATERIALS-D8F3A6') {
+                "$Filter native terrain fans and materials, offscreen geometry and depth"
+            } elseif ($Filter -eq 'REMOVE-TERRAIN-POPIN-E8C4B9') {
+                "$Filter overlap redraws and the ground in front of software polygons drawn from the persistent IJ terrain mesh: clipped to the fan or the polygon, the same ground across topologies and camera poses"
+            } else {
+                "$Filter Beach and Industrial Jungle terrain textures, offscreen geometry, cutout coverage and blended depth"
+            }
+            $suite.Options['MinChecks'] = 45
+            $suite.Options['RouteOnly'] = $true
+        }
+        if ($Filter -eq 'REMOVE-TERRAIN-POPIN-E8C4B9' -and $suite.Name -eq 'win64:linux_d3d_tests') {
+            $suite.Description = "$Filter ground drawn again over a software polygon inside its run: its spans first, the whole mesh's states, the same pixels batched and replayed"
+        }
+    }
+}
 $linuxMatchingSuites = @(Get-LinuxSuiteNames $Filter)
 if ($Filter) {
     $suites = New-Object System.Collections.Generic.List[object] (, @($allSuites | Where-Object {
@@ -1199,6 +1232,10 @@ function Start-Suite($Suite) {
             }
             $arguments = @()
             if ($Suite.Options.ContainsKey('QuickArguments') -and -not $Full) { $arguments = $Suite.Options['QuickArguments'] }
+            if ($Suite.Options['RouteOnly']) {
+                $seconds = if ($Suite.Options['RouteSeconds']) { $Suite.Options['RouteSeconds'] } else { 30 }
+                return Start-Proc $exe @('--ij') $root $seconds $Suite.Name
+            }
             return Start-Proc $exe $arguments $root 900 $Suite.Name
         }
         'python' {
@@ -1511,6 +1548,9 @@ try {
         $status = if ($run.Code -eq 0) { 'PASS' } else { 'FAIL' }
         $problem = $null
         $checks = Get-Counts $lines
+        $gpu = if ($suite.Kind -eq 'exe') { Get-GpuSkipState $run.Code $lines } else { '' }
+        if ($gpu -eq 'SKIPPED') { $status = 'SKIPPED' }
+        elseif ($gpu -eq 'FAIL' -and $status -eq 'PASS') { $status = 'FAIL'; $problem = 'the GPU fixtures did not run and the reason is not a missing Vulkan driver' }
         if ($status -eq 'PASS' -and @($lines | Where-Object { $_ -match '^\s*(FAIL|FAILED)\b' }).Count) { $status = 'FAIL'; $problem = 'exit code 0, but the output reports FAIL' }
         if ($status -eq 'PASS' -and $suite.Options['MinChecks'] -gt 0 -and $checks -lt $suite.Options['MinChecks']) {
             $status = 'FAIL'
@@ -1533,6 +1573,7 @@ try {
         if ($suite.Kind -eq 'python' -and $checks) { $summary = "$checks tests, $($summary)" }
         if ($summary.Length -gt 96) { $summary = $summary.Substring(0, 93) + '...' }
         $skipNotes = @(Get-SkipNotes $label $lines)
+        if ($status -eq 'SKIPPED') { $skipNotes += "${label}: SKIPPED - $summary" }
         foreach ($note in $skipNotes) { $notes.Add($note) }
 
         $unavailable = ($status -eq 'PASS' -and $checks -le 2 -and @($lines | Where-Object { $_ -match 'DATA UNAVAILABLE' }).Count -gt 0)
@@ -1548,6 +1589,8 @@ try {
             if ($unavailable) { $tail = "DATA UNAVAILABLE: $tail" }
             Write-Line ('{0} PASS  {1,-46} {2,6:N1} s  {3}' -f (Get-RowPrefix), $label, $seconds, $tail) $(if ($unavailable) { 'Yellow' } else { 'Green' })
             if ($Detail) { $lines | ForEach-Object { Write-Host "        $_" } }
+        } elseif ($status -eq 'SKIPPED') {
+            Write-Line ('{0} SKIPPED  {1,-46} {2,6:N1} s  {3}' -f (Get-RowPrefix), $label, $seconds, $summary) 'Yellow'
         } else {
             Write-Line ('{0} FAIL  {1,-46} {2,6:N1} s  exit code {3}' -f (Get-RowPrefix), $label, $seconds, $run.Code) 'Red'
             if ($problem) { Write-Host "        $problem" -ForegroundColor Red }
@@ -1612,6 +1655,8 @@ try {
                     if ($blocked) { $tail = "DATA UNAVAILABLE: $tail" }
                     Write-Line ('{0} PASS  {1,-46} {2,6:N1} s  {3}' -f (Get-RowPrefix), $row.Name, $row.Seconds, $tail) $(if ($blocked) { 'Yellow' } else { 'Green' })
                     if ($Detail) { $row.Lines | ForEach-Object { Write-Host "        $_" } }
+                } elseif ($row.Status -eq 'SKIPPED') {
+                    Write-Line ('{0} SKIPPED  {1,-46} {2,6:N1} s  {3}' -f (Get-RowPrefix), $row.Name, $row.Seconds, $row.Summary) 'Yellow'
                 } else {
                     Write-Line ('{0} FAIL  {1,-46} {2,6:N1} s  {3}' -f (Get-RowPrefix), $row.Name, $row.Seconds, $row.Summary) 'Red'
                     Write-Host "  ----- output of $($row.Name) (Linux) -----" -ForegroundColor Red
@@ -1671,8 +1716,9 @@ Write-Host '==> Summary' -ForegroundColor Cyan
 foreach ($group in (Group-InOrder $results)) {
     $bad = @($group.Group | Where-Object { $_.Status -eq 'FAIL' }).Count
     $skipped = @($group.Group | Where-Object { $_.Status -eq 'NOT RUN' }).Count
-    $text = if ($bad) { "$bad FAILED" } elseif ($skipped) { "$skipped NOT RUN" } else { 'all passed' }
-    Write-Host ('  {0,-30} {1,3} suites  {2}' -f $group.Name, $group.Count, $text) -ForegroundColor $(if ($bad) { 'Red' } elseif ($skipped) { 'Yellow' } else { 'Gray' })
+    $noGpu = @($group.Group | Where-Object { $_.Status -eq 'SKIPPED' }).Count
+    $text = if ($bad) { "$bad FAILED" } elseif ($skipped) { "$skipped NOT RUN" } elseif ($noGpu) { "$noGpu SKIPPED" } else { 'all passed' }
+    Write-Host ('  {0,-30} {1,3} suites  {2}' -f $group.Name, $group.Count, $text) -ForegroundColor $(if ($bad) { 'Red' } elseif ($skipped -or $noGpu) { 'Yellow' } else { 'Gray' })
 }
 
 $parity = Read-Report 'build_parity'
@@ -1851,12 +1897,13 @@ $passed = @($results | Where-Object { $_.Status -eq 'PASS' })
 $notRun = @($results | Where-Object { $_.Status -eq 'NOT RUN' })
 $checkTotal = if ($results.Count) { ($results | Measure-Object -Property Checks -Sum).Sum } else { 0 }
 
+$skippedSuites = @($results | Where-Object { $_.Status -eq 'SKIPPED' })
 $partlySkipped = @($results | Where-Object { $_.PSObject.Properties['Skipped'] -and $_.Skipped -gt 0 })
 $windowsSeconds = Measure-Sum @($results | Where-Object { (Get-Prop $_ 'Platform') -eq 'windows' }) 'Seconds'
 $linuxSeconds = Measure-Sum @($results | Where-Object { (Get-Prop $_ 'Platform') -eq 'linux' }) 'Seconds'
 $windowsChecks = Measure-Sum @($results | Where-Object { (Get-Prop $_ 'Platform') -eq 'windows' }) 'Checks'
 $linuxChecks = Measure-Sum @($results | Where-Object { (Get-Prop $_ 'Platform') -eq 'linux' }) 'Checks'
-Write-Host ('  PASS: {0}   FAIL: {1}   SKIPPED parts in {2} suites   NOT RUN: {3}   checks counted: {4:N0}   time: {5:N0} s' -f $passed.Count, $failed.Count, $partlySkipped.Count, $notRun.Count, $checkTotal, $clock.Elapsed.TotalSeconds)
+Write-Host ('  PASS: {0}   FAIL: {1}   SKIPPED: {2}   SKIPPED parts in {3} suites   NOT RUN: {4}   checks counted: {5:N0}   time: {6:N0} s' -f $passed.Count, $failed.Count, $skippedSuites.Count, $partlySkipped.Count, $notRun.Count, $checkTotal, $clock.Elapsed.TotalSeconds)
 Write-Host ('  Test timing: Windows {0}  ({1} suites, {2:N0} checks)   Linux {3}  ({4} rows, {5:N0} checks)   total {6}' -f (Format-Elapsed $windowsSeconds), @($results | Where-Object { (Get-Prop $_ 'Platform') -eq 'windows' }).Count, $windowsChecks, (Format-Elapsed $linuxSeconds), @($results | Where-Object { (Get-Prop $_ 'Platform') -eq 'linux' }).Count, $linuxChecks, (Format-Elapsed $clock.Elapsed.TotalSeconds)) -ForegroundColor DarkGray
 $runKey = '{0}|{1}{2}' -f $historyMode, $(if ($runWindows -and $runLinux) { 'windows+linux' } elseif ($runWindows) { 'windows' } else { 'linux' }), $(if ($NoBuild) { '|no-build' } else { '' })
 $previousRun = if ($partial) { $null } else { Get-PreviousRun $script:History $runKey }
@@ -1887,6 +1934,7 @@ if ($failed.Count) {
 if ($parityFailed) { Write-Host 'FAILED: the Windows/Linux feature parity (global features that differ or are BLOCKED are listed above).' -ForegroundColor Red; exit 1 }
 if ($linux.Requested -and -not $linux.Ran) { Write-Host 'FAILED: Linux was not validated.' -ForegroundColor Red; exit 1 }
 if ($passed.Count -eq 0) { Write-Host 'FAILED: no suite ran.' -ForegroundColor Red; exit 1 }
-if ($partial) { Write-Host 'PASSED (partial run).' -ForegroundColor Green; exit 0 }
-Write-Host 'ALL TESTS PASSED' -ForegroundColor Green
+$unproven = if ($skippedSuites.Count) { " $($skippedSuites.Count) suite(s) SKIPPED: not proven here." } else { '' }
+if ($partial) { Write-Host "PASSED (partial run).$unproven" -ForegroundColor Green; exit 0 }
+Write-Host $(if ($unproven) { "PASSED.$unproven" } else { 'ALL TESTS PASSED' }) -ForegroundColor Green
 exit 0

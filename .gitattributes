@@ -11,6 +11,7 @@ packaging/licenses/*.txt text eol=lf
 patches/appimage-runtime/*.env text eol=lf
 # Stored with CRLF in the repository: a CR at a line end is that convention, not trailing whitespace.
 config/*.json whitespace=cr-at-eol
+config/guest_decisions/*.json whitespace=cr-at-eol
 assets/translations/*.interface.txt whitespace=cr-at-eol
 docs/GAME_VERSIONS.md whitespace=cr-at-eol
 src/host/compass_policy.[ch] whitespace=cr-at-eol
@@ -36,3 +37,6 @@ tests/presentation_tests.c whitespace=cr-at-eol
 src/linux/linux_spine.c whitespace=cr-at-eol
 src/linux/linux_user32.c whitespace=cr-at-eol
 tests/linux_user32_tests.c whitespace=cr-at-eol
+tests/gamepad_tests.c whitespace=cr-at-eol
+tests/minimap_tests.c whitespace=cr-at-eol
+tests/test_renderer_fixed.py whitespace=cr-at-eol

@@ -9,6 +9,7 @@
 #include "gpu_polygons.h"
 #include "perf_sections.h"
 #include "planar_gradient.h"
+#include "stable_terrain.h"
 #include "texhw_guest.h"
 #include "ddraw/perf_stat.h"
 
@@ -42,6 +43,7 @@ static const unsigned k_store_only[] = {
 
 static recomp_func_t s_draw_lifted, s_lock_lifted, s_store_only_lifted[STORE_ONLY_COUNT];
 static int s_installed, s_drawing, s_store_only;
+static uint32_t s_polygon_surface; /* the surface the polygon being drawn locked, 0 before its Lock */
 
 /* DrawPolygon's whole cost by the function that locked the screen (0: the polygon went to Direct3D). */
 #define COST_SLOTS 24u
@@ -241,8 +243,14 @@ static void draw_polygon(void) {
     s_draw_pixels = 0;
     s_draw_key = MEM32(MEM32(g_esp + 4) + 8);
     s_drawing++;
-    texhw_lit_begin(MEM32(g_esp + 4));
+    const uint32_t polygon = MEM32(g_esp + 4), outer_surface = s_polygon_surface;
+    texhw_lit_begin(polygon);
+    const uint32_t previous = stable_terrain_set_polygon(polygon);
+    s_polygon_surface = 0;
     s_draw_lifted();
+    stable_terrain_polygon_drawn(polygon, s_polygon_surface);
+    s_polygon_surface = outer_surface;
+    stable_terrain_set_polygon(previous);
     texhw_lit_end();
     s_drawing--;
     end = perf_section_begin();
@@ -258,6 +266,7 @@ static void raster_lock(void) {
         s_lock_lifted();
         return;
     }
+    s_polygon_surface = MEM32(raster + RASTER_SURFACE);
     if (gpu_polygons_lock(raster)) {
         g_esp += 4;
         return;

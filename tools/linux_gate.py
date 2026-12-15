@@ -33,6 +33,8 @@ import linux_artifact  # noqa: E402
 REPO = Path(__file__).resolve().parent.parent
 CHECKS = re.compile(r"(\d+) checks")
 PASSED_ZERO = re.compile(r"tests passed: 0 failure|\d+ passed, 0 failed", re.I)
+GPU_SKIP = re.compile(r"^\w+: \d+ checks, 0 failures \(GPU fixtures skipped: (.*)\)\s*$", re.M)
+NO_VULKAN_DRIVER = r"^(vkCreateInstance failed: VK_ERROR_INCOMPATIBLE_DRIVER \(-9\)|Vulkan loader library not found \(.*\)|no Vulkan physical devices found|no Vulkan device meets minimum requirements)$"
 
 
 class Row:
@@ -61,19 +63,28 @@ def notes_of(text):
     return [line.strip() for line in text.splitlines() if re.search(r"DATA UNAVAILABLE|\bSKIP\b|skipped", line)][:4]
 
 
-def exe_row(build_dir, name, env):
+def exe_status(code, text, summary):
+    skipped = GPU_SKIP.findall(text)
+    if not skipped:
+        return "PASS" if code == 0 and summary else "FAIL"
+    # A probe that found no driver exits 1 in the modes that only draw; any other probe failure stays one.
+    no_driver = code in (0, 1) and re.match(NO_VULKAN_DRIVER, skipped[-1]) and not re.search(r"^FAIL\b", text, re.M)
+    return "SKIPPED" if no_driver else "FAIL"
+
+
+def exe_row(build_dir, name, env, route_only=False):
     exe = build_dir / name
     if not exe.is_file():
         return Row(name, "FAIL", summary="not built", output=["%s is not in %s" % (name, build_dir)])
-    code, text, seconds = run([str(exe), "game"], REPO, env, 900)
+    code, text, seconds = run([str(exe), "--ij" if route_only else "game"], REPO, env, 30 if route_only else 900)
     counts = [int(m.group(1)) for m in CHECKS.finditer(text)]
     passed = [int(m.group(1)) for m in re.finditer(r"(\d+) passed, 0 failed", text)]
     checks = counts[-1] if counts else (passed[-1] if passed else (1 if PASSED_ZERO.search(text) else 0))
     summary = next((line.strip() for line in reversed(text.splitlines()) if CHECKS.search(line) or PASSED_ZERO.search(line)), "")
     notes = notes_of(text)
     unavailable = "DATA UNAVAILABLE" in text and checks <= 2
-    status = "PASS" if code == 0 and summary else "FAIL"
-    output = [] if status == "PASS" else text.splitlines()[-25:]
+    status = exe_status(code, text, summary)
+    output = [] if status != "FAIL" else text.splitlines()[-25:]
     return Row(name, status, checks, seconds, summary[:110], unavailable, notes, output)
 
 
@@ -239,7 +250,10 @@ def main():
     highest = None
     for kind, name in rows:
         if kind == "exe":
-            reporter.row(exe_row(build_dir, name, env))
+            route_only = name == "vulkan_render_tests" and (args.filter or "").upper() in (
+                "POPIN-ISOLATION-C7E4B9", "POPIN-RENDER-C6A94E", "STABLE-TERRAIN-TEXTURES-F9C2B7",
+                "TERRAIN-VISUAL-FIX-A8D3C6", "TERRAIN-NATIVE-MATERIALS-D8F3A6")
+            reporter.row(exe_row(build_dir, name, env, route_only))
     for kind, name in rows:
         if kind in ("python", "tool"):
             reporter.row(futures[(kind, name)].result() if pool else (python_row if kind == "python" else tool_row)(name, env))

@@ -60,6 +60,10 @@ typedef struct {
     void (*shade_materials)(const uint32_t (*materials)[4], uint32_t count);
     /* vertex_shade.h fog tables: 1024 entries and 4 constants each; tables below count never change. */
     void (*shade_fog)(const float* tables, const float* params, uint32_t count);
+    /* Optional pair: the terrain mesh kept in GPU buffers until another serial replaces it, and one range of it drawn
+     * with the state's texture and the fog tables given to shade_fog. */
+    int (*terrain_mesh)(const jpt_terrain_mesh_t* mesh);
+    int (*terrain_draw)(const jpt_render_state_t* state, const jpt_terrain_draw_t* draw);
 } lx_gpu_ops_t;
 
 void lx_d3d_set_gpu(const lx_gpu_ops_t* ops);
@@ -99,6 +103,12 @@ const char* lx_batch_flush_name(lx_batch_flush_t why);
 /* For the boot log: whether recording is on and why. */
 const char* lx_d3d_draw_batching_state(void);
 const lx_gpu_ops_t* lx_d3d_gpu(void);
+/* Optional: asked before each DrawPrimitive; a draw it answers nonzero for was already made another way. */
+void lx_d3d_set_draw_skip(int (*skip)(uint32_t type, uint32_t fvf, uint32_t vertices_va, uint32_t count));
+/* A range of the terrain mesh drawn through the guest device IDirect3DDevice3 `device`; 0 when it was not drawn. */
+int lx_d3d_draw_terrain(uint32_t device, const jpt_terrain_mesh_t* mesh, jpt_terrain_draw_t* draw);
+/* Whether the DirectDraw surface `surface` is the render target of the guest device `device` inside a scene. */
+int lx_d3d_scene_surface(uint32_t device, uint32_t surface);
 /* Direct3D is offered to the guest. */
 int lx_d3d_hardware(void);
 void lx_d3d_reset(void);

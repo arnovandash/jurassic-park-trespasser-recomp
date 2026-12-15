@@ -175,10 +175,10 @@ Matrix Rotation(double rx, double ry, double rz) {
             for (int j = 0; j < 3; j++) out.m[i][j] = a.m[i][0] * b.m[0][j] + a.m[i][1] * b.m[1][j] + a.m[i][2] * b.m[2][j];
         return out;
     };
-    const Matrix x{{{1, 0, 0}, {0, std::cos(rx), std::sin(rx)}, {0, -std::sin(rx), std::cos(rx)}}};
-    const Matrix y{{{std::cos(ry), 0, -std::sin(ry)}, {0, 1, 0}, {std::sin(ry), 0, std::cos(ry)}}};
-    const Matrix z{{{std::cos(rz), std::sin(rz), 0}, {-std::sin(rz), std::cos(rz), 0}, {0, 0, 1}}};
-    return mul(mul(x, y), z);
+    const Matrix x{{{1, 0, 0}, {0, std::cos(rx), -std::sin(rx)}, {0, std::sin(rx), std::cos(rx)}}};
+    const Matrix y{{{std::cos(ry), 0, std::sin(ry)}, {0, 1, 0}, {-std::sin(ry), 0, std::cos(ry)}}};
+    const Matrix z{{{std::cos(rz), -std::sin(rz), 0}, {std::sin(rz), std::cos(rz), 0}, {0, 0, 1}}};
+    return mul(mul(z, y), x);
 }
 
 struct Vec3 {

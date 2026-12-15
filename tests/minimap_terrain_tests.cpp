@@ -450,8 +450,8 @@ void TestNarrowFeatureAndTransform() {
     strip.depth = 0.9f;
     strip.rz = 1.5707963f;
     strip.scale = 1.25f;
-    strip.x = 6.25f;
-    strip.y = 17.5f;
+    strip.x = 7.375f;
+    strip.y = 2.5f;
     shape.meshes.push_back(strip);
     f.world = fixtures::MakeWorld(shape);
     minimap_terrain_t t{};
@@ -493,11 +493,42 @@ void TestPaletteAnd16Bit() {
     minimap_terrain_free(&t);
 
     put(overlay + 4, (uint32_t)f.swp.size());
-    put(overlay + 32, 0);
+    put(overlay + 32, 1);
+    for (int y = 0; y < 2; ++y) f.swp += fixtures::U32(0x50045004) + fixtures::U32(0xFFFFFFFF);
+    CHECK(Build(f, &t) && t.missing == 0);
+    CHECK(At(t, 2, 2) == 0xFFFF0000 && Coverage(t, "overlay.bmp") > 20);
+    minimap_terrain_free(&t);
+
+    put(overlay + 4, (uint32_t)f.swp.size());
+    put(overlay + 32, 16);
+    for (int y = 0; y < 2; ++y) f.swp += fixtures::U32(0x53FF5004) + fixtures::U32(0xFFFFFFFF);
+    CHECK(Build(f, &t) && t.missing == 0);
+    CHECK(At(t, 2, 2) == 0xFFFF0000 && Coverage(t, "overlay.bmp") > 20);
+    minimap_terrain_free(&t);
+
+    put(overlay + 4, (uint32_t)f.swp.size());
+    for (int y = 0; y < 2; ++y)
+        for (int x = 0; x < 2; ++x)
+            f.swp += fixtures::U32(y == 0 && x == 0 ? 0x00000000u : 0x50045004u) + fixtures::U32(0xFFFFFFFF);
+    CHECK(Build(f, &t) && t.missing == 0);
+    CHECK(At(t, 1, 1) != 0xFFFF0000 && At(t, 3, 3) == 0xFFFF0000 && Coverage(t, "overlay.bmp") > 5);
+    minimap_terrain_free(&t);
+
+    put(overlay + 4, (uint32_t)f.swp.size());
+    put(overlay + 40, 0xFFFFFFFFu);
     for (int y = 0; y < 2; ++y) f.swp += fixtures::U32(0x800F800F) + fixtures::U32(0xFFFFFFFF);
     CHECK(Build(f, &t));
     CHECK(Near(At(t, 2, 2), 0xFF7474FC, 3));
     CHECK(Coverage(t, "overlay.bmp") > 10 && Coverage(t, "snow.bmp") > 40);
+    minimap_terrain_free(&t);
+
+    put(overlay + 4, (uint32_t)f.swp.size());
+    put(overlay + 32, 16);
+    put(overlay + 40, 0);
+    put(32 + 4, 20);
+    for (int y = 0; y < 2; ++y) f.swp += fixtures::U32(0x50045004) + fixtures::U32(0xFFFFFFFF);
+    CHECK(Build(f, &t) && t.missing == 1);
+    CHECK(Coverage(t, "overlay.bmp") == 0);
     minimap_terrain_free(&t);
 }
 
@@ -541,8 +572,70 @@ void TestProjectedFootprint() {
         const auto& l = *found;
         float x[4], y[4];
         for (int i = 0; i < 4; ++i) x[i] = (float)l.x[i], y[i] = (float)l.y[i];
-        CHECK(InsideQuad(110, 16, x, y) && !InsideQuad(145, 50, x, y));
+        CHECK(InsideQuad(90, 90, x, y) && !InsideQuad(110, 16, x, y) && !InsideQuad(145, 50, x, y));
     }
+    jpt_groff_close(world);
+}
+
+void TestGuideRotationAndWalls() {
+    Fixture f;
+    WorldShape shape;
+    MeshShape floor;
+    floor.name = "SDeckMixed-00";
+    floor.quad = true;
+    floor.triangle_only = true;
+    floor.size = 10;
+    floor.scale = 2;
+    floor.x = 100;
+    floor.y = 60;
+    floor.rx = 0.31f;
+    floor.ry = -0.73f;
+    floor.rz = 1.17f;
+    shape.meshes.push_back(floor);
+    MeshShape wall_a;
+    wall_a.name = "FTownWall03-00";
+    wall_a.quad = true;
+    wall_a.size = 8;
+    wall_a.depth = 2;
+    wall_a.x = 0;
+    wall_a.y = 0;
+    shape.meshes.push_back(wall_a);
+    MeshShape wall_b = wall_a;
+    wall_b.name = "FTownWall03-01";
+    wall_b.x = 8;
+    shape.meshes.push_back(wall_b);
+    f.world = fixtures::MakeWorld(shape);
+    jpt_groff_t* world = Open(f);
+    CHECK(world != nullptr);
+    if (!world) return;
+    const auto guide = jpt::BuildLevelGuide(world);
+    const auto footprint = std::find_if(guide.landmarks.begin(), guide.landmarks.end(), [](const auto& landmark) {
+        return landmark.kind == 4;
+    });
+    CHECK(footprint != guide.landmarks.end());
+    if (footprint != guide.landmarks.end()) {
+        const double rx = 0.31, ry = -0.73, rz = 1.17;
+        const double cx = std::cos(rx), sx = std::sin(rx), cy = std::cos(ry), sy = std::sin(ry), cz = std::cos(rz), sz = std::sin(rz);
+        const double m[3][3] = {
+            { cz * cy, cz * sy * sx - sz * cx, cz * sy * cx + sz * sx },
+            { sz * cy, sz * sy * sx + cz * cx, sz * sy * cx - cz * sx },
+            { -sy, cy * sx, cy * cx }
+        };
+        const double local[3][3] = { { 0, 0, 1 }, { 20, 0, 1 }, { 20, 20, 1 } };
+        for (int k = 0; k < 3; ++k) {
+            const double ex = 100.0 + m[0][0] * local[k][0] + m[0][1] * local[k][1] + m[0][2] * local[k][2];
+            const double ey = 60.0 + m[1][0] * local[k][0] + m[1][1] * local[k][1] + m[1][2] * local[k][2];
+            int matched = 0;
+            for (int j = 0; j < 3; ++j)
+                if (std::fabs(footprint->x[j] - ex) <= 0.06 && std::fabs(footprint->y[j] - ey) <= 0.06) matched = 1;
+            CHECK(matched);
+        }
+    }
+    const auto wall = std::find_if(guide.landmarks.begin(), guide.landmarks.end(), [](const auto& landmark) {
+        return landmark.kind == 1 && std::fabs(landmark.x[0] - 0.0) < 0.05 && std::fabs(landmark.x[1] - 16.0) < 0.05;
+    });
+    CHECK(wall != guide.landmarks.end());
+    CHECK(std::count_if(guide.landmarks.begin(), guide.landmarks.end(), [](const auto& landmark) { return landmark.kind == 1; }) == 1);
     jpt_groff_close(world);
 }
 
@@ -1304,6 +1397,7 @@ int main() {
     TestNarrowFeatureAndTransform();
     TestPaletteAnd16Bit();
     TestProjectedFootprint();
+    TestGuideRotationAndWalls();
     TestTerrainDrawBounds();
     TestTransparentHole();
     TestMissingMedium();

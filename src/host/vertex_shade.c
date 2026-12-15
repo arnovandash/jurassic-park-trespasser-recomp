@@ -129,6 +129,27 @@ static uint32_t add_colours(uint32_t x, uint32_t y) {
     return out;
 }
 
+uint8_t vertex_shade_fog_alpha(float depth, uint32_t slot) {
+    const float* t;
+    const vertex_shade_fog_params_t* p;
+    float at, fog, factor;
+    uint32_t i, bits;
+    if (slot >= vertex_shade_fog.count || !isfinite(depth)) return 255u;
+    t = vertex_shade_fog.tables[slot];
+    p = &vertex_shade_fog.params[slot];
+    at = depth * 1024.0f;
+    if (at < 0.0f) at = 0.0f;
+    i = (uint32_t)at;
+    fog = t[VERTEX_SHADE_FOG_ENTRIES - 1u];
+    if (i < VERTEX_SHADE_FOG_ENTRIES - 1u)
+        fog = (t[i + 1u] - t[i]) * (at - (float)i) + t[i];
+    factor = p->base - fog * p->scale;
+    memcpy(&bits, &factor, sizeof bits);
+    if (bits & 0x80000000u) return 0;
+    if (bits >= p->saturated) return 255u;
+    return (uint8_t)(factor * p->to_byte);
+}
+
 /* The original's fog alpha at the quantised table position. */
 static uint32_t fog_alpha(uint32_t word, uint32_t slot) {
     const uint32_t q = (word >> 24) << 13 | ((word >> 10) & 0x1FFFu), i = q / VERTEX_SHADE_FOG_ONE;

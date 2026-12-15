@@ -36,7 +36,7 @@ GUEST_LO, GUEST_HI = 0x401000, 0x750000
 MAPS = ANALYSIS_DIR / "maps"
 
 
-def read_pe(path):
+def read_pe(path, *, initialized_only=False):
     b = Path(path).read_bytes()
     o = struct.unpack_from("<I", b, 0x3C)[0]
     count, opt_size = struct.unpack_from("<H", b, o + 6)[0], struct.unpack_from("<H", b, o + 20)[0]
@@ -47,7 +47,8 @@ def read_pe(path):
         s = opt + opt_size + 40 * i
         name = b[s:s + 8].rstrip(b"\0").decode()
         vsize, va, rsize, raw = struct.unpack_from("<IIII", b, s + 8)
-        sections.append((name, base + va, max(vsize, rsize), raw))
+        length = min(vsize, rsize) if initialized_only else max(vsize, rsize)
+        sections.append((name, base + va, length, raw))
     return b, base, size, sections
 
 

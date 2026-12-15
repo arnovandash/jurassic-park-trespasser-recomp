@@ -70,6 +70,10 @@ typedef struct {
 typedef struct {
     terrain_cached_texture_t items[TERRAIN_TEXTURES_MAX];
     int count, materials, missing;
+    int native_size;
+    size_t decoded_bytes;
+    uint32_t palette[256];
+    unsigned colours;
 } terrain_textures_t;
 
 typedef struct {
@@ -301,13 +305,14 @@ static int downsample(const uint8_t* rgba, int width, int height, int alpha, ter
 }
 
 static int decode_texture(const jpt_texture_set_t* set, const jpt_texture_entry_t* entry, const uint8_t* swp, size_t swp_size,
-                          int opaque, terrain_texture_t* out) {
+                          int opaque, int native_size, terrain_texture_t* out) {
     uint32_t palette[256];
     unsigned palette_count = 0, width, height, pitch;
     uint8_t* rgba;
-    const int indexed = entry->depth == 8 || (entry->depth == 16 && entry->format == 16);
+    const int indexed = entry->depth == 8 ||
+                        (entry->depth == 16 && entry->bump != 0 && entry->palette != 0xFFFFFFFFu);
     const unsigned bpp = entry->depth == 16 ? 2 : 1;
-    if ((!indexed && (entry->depth != 16 || entry->format != 0)) || !swp ||
+    if ((!indexed && entry->depth != 16) || !swp ||
         entry->width < 1 || entry->height < 1 || entry->width > 2048 || entry->height > 2048) return 0;
     width = entry->width;
     height = entry->height;
@@ -341,6 +346,12 @@ static int decode_texture(const jpt_texture_set_t* set, const jpt_texture_entry_
             }
         }
     }
+    if (native_size) {
+        out->rgba = rgba;
+        out->width = (int)width;
+        out->height = (int)height;
+        return 1;
+    }
     if (!downsample(rgba, (int)width, (int)height, opaque ? 0 : entry->transparent != 0, out)) {
         free(rgba);
         return 0;
@@ -372,7 +383,10 @@ static terrain_texture_t* texture_get(terrain_textures_t* textures, const jpt_te
     terrain_cached_texture_t* item;
     terrain_texture_t* found = texture_at(textures, key);
     if (found) return found->rgba ? found : NULL;
-    if (textures->count == TERRAIN_TEXTURES_MAX) return NULL;
+    if (textures->count == TERRAIN_TEXTURES_MAX) {
+        if (textures->native_size) ++textures->missing;
+        return NULL;
+    }
     item = &textures->items[textures->count++];
     item->key = key;
     memset(&item->texture, 0, sizeof item->texture);
@@ -380,7 +394,11 @@ static terrain_texture_t* texture_get(terrain_textures_t* textures, const jpt_te
     {
         jpt_texture_entry_t entry;
         if (set && jpt_texture_set_entry(set, material->surface.hash, &entry) &&
-            decode_texture(set, &entry, swp, swp_size, opaque, &item->texture)) {
+            (!textures->native_size || (uint64_t)entry.width * entry.height * 4u <= TERRAIN_SWAP_MAX - textures->decoded_bytes) &&
+            decode_texture(set, &entry, swp, swp_size, opaque, textures->native_size, &item->texture)) {
+            if (textures->native_size) textures->decoded_bytes += (size_t)entry.width * entry.height * 4u;
+            if (textures->native_size && entry.depth == 8 && textures->colours != 256)
+                jpt_texture_set_palette(set, entry.palette, textures->palette, 256, &textures->colours);
             textures->materials++;
             return &item->texture;
         }
@@ -559,10 +577,15 @@ static int triangle_uv(float px, float py, const jpt_groff_terrain_triangle_t* t
     return isfinite(*u) && isfinite(*v);
 }
 
-static int draw_bounds(terrain_draw_t* draw, const minimap_terrain_t* out, float cw, float ch) {
-    const jpt_groff_terrain_triangle_t* t = &draw->triangle;
+static int finite_triangle(const jpt_groff_terrain_triangle_t* t) {
     for (int i = 0; i < 3; i++)
         if (!isfinite(t->x[i]) || !isfinite(t->y[i]) || !isfinite(t->u[i]) || !isfinite(t->v[i])) return 0;
+    return 1;
+}
+
+static int draw_bounds(terrain_draw_t* draw, const minimap_terrain_t* out, float cw, float ch) {
+    const jpt_groff_terrain_triangle_t* t = &draw->triangle;
+    if (!finite_triangle(t)) return 0;
     const float min_x = fminf(fminf(t->x[0], t->x[1]), t->x[2]), max_x = fmaxf(fmaxf(t->x[0], t->x[1]), t->x[2]);
     const float min_y = fminf(fminf(t->y[0], t->y[1]), t->y[2]), max_y = fmaxf(fmaxf(t->y[0], t->y[1]), t->y[2]);
     if (min_x >= out->max_x || max_x <= out->min_x || min_y >= out->max_y || max_y <= out->min_y) return 0;
@@ -847,6 +870,7 @@ static terrain_draw_t* collect_draws(const jpt_groff_t* world, const terrain_mod
                                     const uint8_t* swp, size_t swp_size, terrain_textures_t* textures, minimap_terrain_t* out,
                                     float cw, float ch) {
     terrain_draw_t* draws = NULL;
+    const int catalog = textures->native_size && !jpt_custom_level_active();
     unsigned used = 0, capacity = 0;
     for (int i = model->layer_count; i > 0; i--) {
         const terrain_layer_t* layer = &model->layers[i - 1];
@@ -856,11 +880,24 @@ static terrain_draw_t* collect_draws(const jpt_groff_t* world, const terrain_mod
         for (unsigned k = 0; k < count; k++) {
             terrain_draw_t draw;
             draw.triangle = triangles[k];
-            if (draw.triangle.surface >= layer->material_count || !draw_bounds(&draw, out, cw, ch)) continue;
+            if (draw.triangle.surface >= layer->material_count) continue;
+            const int visible = draw_bounds(&draw, out, cw, ch);
+            if (!visible) {
+                /* Custom packages may omit resources outside the playable square. */
+                if (!catalog || !finite_triangle(&draw.triangle) || textures->count == TERRAIN_TEXTURES_MAX) continue;
+                draw.c0 = draw.c1 = draw.r0 = draw.r1 = 0;
+            }
             const terrain_material_t* material = &layer->materials[draw.triangle.surface];
             if (!material->surface.name[0]) continue;
+            const int previous = textures->count;
             draw.texture = texture_get(textures, set, swp, swp_size, material, 0);
-            if (!draw.texture) continue;
+            if (!draw.texture) {
+                if (!visible && textures->count > previous) {
+                    textures->count = previous;
+                    --textures->missing;
+                }
+                continue;
+            }
             name_contributor(out, draw.texture, material, 0);
             if (used == capacity) {
                 capacity = capacity ? capacity * 2 : 256;
@@ -880,6 +917,172 @@ static terrain_draw_t* collect_draws(const jpt_groff_t* world, const terrain_mod
     }
     out->triangles = (int)used;
     return draws;
+}
+
+struct terrain_materials {
+    terrain_textures_t textures;
+    const terrain_texture_t* base;
+    terrain_draw_t* draws;
+    minimap_terrain_t root;
+};
+
+const uint32_t* terrain_materials_palette(const terrain_materials_t* m) {
+    return m && m->textures.colours == 256 ? m->textures.palette : NULL;
+}
+
+void terrain_materials_close(terrain_materials_t* m) {
+    if (!m) return;
+    for (int i = 0; i < m->textures.count; ++i) texture_free(&m->textures.items[i].texture);
+    free(m->draws);
+    free(m);
+}
+
+static uint8_t* read_swap(const char* path, size_t* size) {
+    const char* ext = strrchr(file_name(path), '.');
+    uint8_t* bytes = read_file(path, TERRAIN_SWAP_MAX, size);
+    if (bytes && (same_name(ext, ".spz") || same_name(ext, ".spp"))) {
+        uint8_t* expanded = expand_spz(bytes, *size, size);
+        free(bytes);
+        return expanded;
+    }
+    return bytes;
+}
+
+terrain_materials_t* terrain_materials_open(const char* path, const jpt_groff_t* world, float x, float y, float w, float h) {
+    char name[JPT_CUSTOM_LEVEL_PATH_MAX], pid_path[JPT_PATH_MAX], swap_path[JPT_PATH_MAX];
+    size_t pid_size = 0, swp_size = 0;
+    terrain_model_t model;
+    terrain_materials_t* m = NULL;
+    uint8_t *pid, *swp;
+    jpt_texture_set_t* set;
+    if (!path || !world || !(w > 0 && h > 0) || !isfinite(x + w) || !isfinite(y + h) ||
+        !jpt_level_world_set_name(path, name, sizeof name) || !resolve_data(name, pid_path, sizeof pid_path, NULL) ||
+        !resolve_swap(name, swap_path, sizeof swap_path) || !model_collect(world, &model)) return NULL;
+    pid = read_file(pid_path, TERRAIN_PID_MAX, &pid_size);
+    set = pid ? jpt_texture_set_open(pid, pid_size) : NULL;
+    swp = set ? read_swap(swap_path, &swp_size) : NULL;
+    if (swp && (m = (terrain_materials_t*)calloc(1, sizeof *m)) != NULL) {
+        m->textures.native_size = 1;
+        m->root.min_x = x;
+        m->root.min_y = y;
+        m->root.max_x = x + w;
+        m->root.max_y = y + h;
+        m->root.cols = m->root.rows = 128;
+        if (model.has_base) m->base = texture_get(&m->textures, set, swp, swp_size, &model.base, 1);
+        m->draws = collect_draws(world, &model, set, swp, swp_size, &m->textures, &m->root, w / m->root.cols, h / m->root.rows);
+        if (m->textures.missing || m->root.triangles < 0 || !terrain_materials_palette(m) || (!m->base && !m->draws)) {
+            terrain_materials_close(m);
+            m = NULL;
+        }
+    }
+    model_free(&model);
+    if (set) jpt_texture_set_close(set);
+    free(pid);
+    free(swp);
+    return m;
+}
+
+static uint32_t material_index(const terrain_materials_t* m, const terrain_texture_t* texture) {
+    if (!texture || !texture->contributor || texture->contributor > (unsigned)m->textures.count) return UINT32_MAX;
+    const uint32_t index = texture->contributor - 1u;
+    return &m->textures.items[index].texture == texture ? index : UINT32_MAX;
+}
+
+int terrain_materials_native(const terrain_materials_t* m, terrain_native_source_t* out, const char** problem) {
+    terrain_native_texture_t* textures = NULL;
+    terrain_native_triangle_t* triangles = NULL;
+    int ok = 0;
+    if (!m || !out || !problem) return 0;
+    memset(out, 0, sizeof *out);
+    *problem = "the level's ground materials have no triangles";
+    if (m->root.triangles <= 0 || !m->draws) return 0;
+    *problem = "the ground textures are incomplete";
+    if (!m->textures.count || m->textures.materials != m->textures.count) return 0;
+    *problem = "cannot allocate the ground material tables";
+    textures = (terrain_native_texture_t*)calloc((size_t)m->textures.count, sizeof *textures);
+    triangles = (terrain_native_triangle_t*)calloc((size_t)m->root.triangles, sizeof *triangles);
+    if (!textures || !triangles) goto done;
+    *problem = "a ground texture has no pixels";
+    for (int i = 0; i < m->textures.count; ++i) {
+        const terrain_texture_t* t = &m->textures.items[i].texture;
+        if (!t->rgba || t->width <= 0 || t->height <= 0) goto done;
+        textures[i].pixels = t->rgba;
+        textures[i].width = (unsigned)t->width;
+        textures[i].height = (unsigned)t->height;
+        for (size_t p = 0, count = (size_t)t->width * (size_t)t->height; !textures[i].transparent && p < count; ++p)
+            textures[i].transparent = t->rgba[4u * p + 3u] != 255u;
+    }
+    *problem = "a ground material references an invalid texture";
+    const uint32_t base = material_index(m, m->base);
+    if (m->base && base == UINT32_MAX) goto done;
+    for (int i = 0; i < m->root.triangles; ++i) {
+        const terrain_draw_t* draw = &m->draws[i];
+        const uint32_t index = material_index(m, draw->texture);
+        if (index == UINT32_MAX) goto done;
+        for (int k = 0; k < 3; ++k) {
+            triangles[i].x[k] = draw->triangle.x[k];
+            triangles[i].y[k] = draw->triangle.y[k];
+            triangles[i].u[k] = draw->triangle.u[k];
+            triangles[i].v[k] = draw->triangle.v[k];
+        }
+        triangles[i].texture = (uint32_t)index;
+    }
+    out->textures = textures;
+    out->texture_count = m->textures.count;
+    out->triangles = triangles;
+    out->triangle_count = (unsigned)m->root.triangles;
+    out->base = base;
+    *problem = NULL;
+    ok = 1;
+done:
+    if (!ok) {
+        free(textures);
+        free(triangles);
+    }
+    return ok;
+}
+
+int terrain_materials_render(const terrain_materials_t* m, float x, float y, float w, float h, unsigned side, uint32_t* pixels) {
+    minimap_terrain_t tile = {0};
+    if (!m || !pixels || !side || side > 512 || !(w > 0 && h > 0) || !isfinite(x + w) || !isfinite(y + h)) return 0;
+    const float dx = w / side, dy = h / side;
+    tile.min_x = x;
+    tile.min_y = y;
+    tile.max_x = x + w;
+    tile.max_y = y + h;
+    tile.cols = tile.rows = (int)side;
+    const float sx = m->root.cols / (m->root.max_x - m->root.min_x);
+    const float sy = m->root.rows / (m->root.max_y - m->root.min_y);
+    const float left = (x - m->root.min_x) * sx, right = (x + w - m->root.min_x) * sx;
+    const float top = (m->root.max_y - y - h) * sy, bottom = (m->root.max_y - y) * sy;
+    memset(pixels, 0, side * side * sizeof *pixels);
+    for (int i = 0; i < m->root.triangles; ++i) {
+        const terrain_draw_t* bounds = &m->draws[i];
+        if (bounds->c0 >= right || bounds->c1 <= left || bounds->r0 >= bottom || bounds->r1 <= top) continue;
+        terrain_draw_t draw = m->draws[i];
+        const jpt_groff_terrain_triangle_t* t = &draw.triangle;
+        if (!draw_bounds(&draw, &tile, dx, dy)) continue;
+        const float d = (t->y[1] - t->y[2]) * (t->x[0] - t->x[2]) + (t->x[2] - t->x[1]) * (t->y[0] - t->y[2]);
+        if (!isfinite(d) || fabsf(d) < TERRAIN_EPSILON) continue;
+        for (int r = draw.r0; r < draw.r1; ++r) {
+            for (int c = draw.c0; c < draw.c1; ++c) {
+                uint32_t* p = &pixels[(unsigned)r * side + (unsigned)c];
+                float u, v;
+                if (*p >> 24 != 255 && triangle_uv(x + (c + 0.5f) * dx, y + h - (r + 0.5f) * dy, t, 1.0f / d, &u, &v))
+                    composite_under(p, sample_texture(draw.texture, u, v, 1));
+            }
+        }
+    }
+    for (unsigned r = 0; r < side; ++r)
+        for (unsigned c = 0; c < side; ++c) {
+            uint32_t* p = &pixels[r * side + c];
+            if (*p >> 24 == 255) continue;
+            if (!m->base) return 0;
+            const float u = (x + (c + 0.5f) * dx - m->root.min_x) / (m->root.max_x - m->root.min_x);
+            const float v = (y + h - (r + 0.5f) * dy - m->root.min_y) / (m->root.max_y - m->root.min_y);
+            composite_under(p, sample_texture(m->base, clamp01(u), clamp01(v), 0));
+        }
+    return m->textures.materials;
 }
 
 static uint16_t sample_contributor(const uint32_t* marks) {
@@ -1179,8 +1382,8 @@ void minimap_terrain_level(const char* level_key, const char* world_key, const c
     minimap_terrain_source_t root = {0};
     char set_name[JPT_CUSTOM_LEVEL_PATH_MAX], pid_path[JPT_PATH_MAX], swap_path[JPT_PATH_MAX], wtd_path[JPT_PATH_MAX], terrain_file[64];
     char cache[JPT_PATH_MAX];
-    uint8_t *pid = NULL, *swap = NULL, *swp = NULL;
-    size_t pid_size = 0, swap_size = 0, swp_size = 0;
+    uint8_t *pid = NULL, *swp = NULL;
+    size_t pid_size = 0, swp_size = 0;
     uint64_t fingerprint;
     int in_package = 0, from_cache = 0, built = 0;
     const int64_t started = now_ms();
@@ -1215,19 +1418,7 @@ void minimap_terrain_level(const char* level_key, const char* world_key, const c
         from_cache = 1;
         snprintf(T.terrain.source, sizeof T.terrain.source, "%s", in_package ? "package" : pid_path[0] ? "game" : "the level");
     } else {
-        if (swap_path[0]) swap = read_file(swap_path, TERRAIN_SWAP_MAX, &swap_size);
-        if (swap) {
-            const char* extension = strrchr(file_name(swap_path), '.');
-            if (same_name(extension, ".spz") || same_name(extension, ".spp")) {
-                swp = expand_spz(swap, swap_size, &swp_size);
-                free(swap);
-                swap = NULL;
-            } else if (same_name(extension, ".swp")) {
-                swp = swap;
-                swp_size = swap_size;
-                swap = NULL;
-            }
-        }
+        if (swap_path[0]) swp = read_swap(swap_path, &swp_size);
         built = minimap_terrain_build(world, pid, pid_size, swp, swp_size, bounds, map, &root, NULL, NULL, &T.terrain);
         if (built) {
             snprintf(T.terrain.source, sizeof T.terrain.source, "%s", in_package ? "package" : pid_path[0] ? "game" : "the level");
@@ -1241,7 +1432,6 @@ void minimap_terrain_level(const char* level_key, const char* world_key, const c
             host_log("minimap", "%s: %s; the geometric map is used", level_key,
                      T.terrain.note[0] ? T.terrain.note : "its terrain appearance cannot be made");
         }
-        if (swp != swap) free(swap);
         free(swp);
     }
     free(pid);

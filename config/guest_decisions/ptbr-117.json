@@ -157,6 +157,12 @@
    "evidence": "hook site of the 116-to-1.1 port: this build contains the official 1.1 code natively (CPlayer::Process, Foot_IDOF and the box-box functions are identical to the official executable), so no hook applies"
   },
   {
+   "va": "00492730",
+   "to": "004713D0",
+   "category": "PROVED_CHANGED_EQUIVALENT",
+   "evidence": "EvaluateTexture calls ScheduleUpdate with ECX = texture node, [esp+8,+12] = requested spans. Same shadow flag and dimensions at node+4/+8/+12 at DoTextureUpdate, checked on both images."
+  },
+  {
    "va": "004DDEFD",
    "category": "NO_EQUIVALENT",
    "evidence": "hook site of the 116-to-1.1 port: this build contains the official 1.1 code natively (CPlayer::Process, Foot_IDOF and the box-box functions are identical to the official executable), so no hook applies"

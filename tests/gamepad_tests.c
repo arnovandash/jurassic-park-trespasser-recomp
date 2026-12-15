@@ -563,6 +563,38 @@ static pad_frame_t pad_frame(pad_mouse_t* m, const jpt_gamepad_settings_t* cfg, 
     return f;
 }
 
+static void look_one_second(int fps, float rx, float ry, long* sum_x, long* sum_y) {
+    jpt_gamepad_settings_t cfg;
+    pad_play_t play;
+    pad_state_t s = idle();
+    int dx, dy;
+    jpt_gamepad_defaults(&cfg);
+    memset(&play, 0, sizeof play);
+    pad_play_before(&play, PAD_READ_RESTART, &s, 0, &cfg, 0.0f, 0, &dx, &dy);
+    s.rx = rx;
+    s.ry = ry;
+    *sum_x = *sum_y = 0;
+    for (int i = 0; i < fps; i++) {
+        pad_play_before(&play, PAD_READ_NEXT, &s, 0, &cfg, 1.0f / (float)fps, 0, &dx, &dy);
+        *sum_x += dx;
+        *sum_y += dy;
+    }
+}
+
+static void test_look_frame_rates(void) {
+    static const int rates[] = { 60, 120, 240, 360 };
+    static const float pushes[][2] = { { 1.0f, 0.0f }, { 0.0f, -1.0f }, { 0.3f, 0.0f }, { 0.7f, -0.7f } };
+    for (size_t p = 0; p < sizeof pushes / sizeof pushes[0]; p++) {
+        long base_x, base_y, x, y;
+        look_one_second(rates[0], pushes[p][0], pushes[p][1], &base_x, &base_y);
+        CHECK((pushes[p][0] > 0.0f) == (base_x > 0) && (pushes[p][1] < 0.0f) == (base_y < 0));
+        for (size_t r = 1; r < sizeof rates / sizeof rates[0]; r++) {
+            look_one_second(rates[r], pushes[p][0], pushes[p][1], &x, &y);
+            CHECK(labs(x - base_x) <= 1 && labs(y - base_y) <= 1);
+        }
+    }
+}
+
 /* The mouse's reference: hand up (Move Hand held), right, stop, left, stop, up, stop. The pad gives the game the same
  * kind of input at every step: the Move Hand bit, then counts in the mouse's directions, nothing once the stick stops. */
 static void test_stick_as_mouse(void) {
@@ -1755,6 +1787,7 @@ int main(void) {
     test_gameplay();
     test_crouch();
     test_stick_as_mouse();
+    test_look_frame_rates();
     test_grab_and_crouch_buttons();
     test_overlay_neutral();
     test_edges();

@@ -49,6 +49,11 @@ class RendererFixed(unittest.TestCase):
         branch = branch[:branch.index("return 1;")]
         self.assertIn("d3dr_hardware() ? 1 : 0", branch)
 
+    def test_stable_terrain_switch_is_not_compiled_out(self):
+        text = (HOST / "stable_terrain.c").read_text(encoding="utf-8")
+        code = "\n".join(line for line in text.splitlines() if not line.lstrip().startswith("#"))
+        self.assertEqual(code.count("JPT_STABLE_TERRAIN_DEFAULT"), 1)
+
 
 if __name__ == "__main__":
     unittest.main()

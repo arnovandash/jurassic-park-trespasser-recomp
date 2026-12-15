@@ -272,22 +272,23 @@ def geometry_extents(groff, object_section_handle):
 
 
 def rotation_matrix(rx, ry, rz):
+    """World rotation of CRotate3(d3XAxis, rx) * CRotate3(d3YAxis, ry) * CRotate3(d3ZAxis, rz): Rz * Ry * Rx."""
     def rx_m(a):
         c, s = math.cos(a), math.sin(a)
-        return [[1, 0, 0], [0, c, s], [0, -s, c]]
+        return [[1, 0, 0], [0, c, -s], [0, s, c]]
 
     def ry_m(a):
         c, s = math.cos(a), math.sin(a)
-        return [[c, 0, -s], [0, 1, 0], [s, 0, c]]
+        return [[c, 0, s], [0, 1, 0], [-s, 0, c]]
 
     def rz_m(a):
         c, s = math.cos(a), math.sin(a)
-        return [[c, s, 0], [-s, c, 0], [0, 0, 1]]
+        return [[c, -s, 0], [s, c, 0], [0, 0, 1]]
 
     def mul(a, b):
         return [[sum(a[i][k] * b[k][j] for k in range(3)) for j in range(3)] for i in range(3)]
 
-    return mul(mul(rx_m(rx), ry_m(ry)), rz_m(rz))
+    return mul(mul(rz_m(rz), ry_m(ry)), rx_m(rx))
 
 
 def trigger_area(obj):
@@ -303,7 +304,7 @@ def trigger_area(obj):
     if bound == 1 and geom:
         half = [h * scale for h in geom["local_half_extents"]]
         m = rotation_matrix(*obj["rotation"])
-        aabb_half = [sum(abs(m[i][j]) * half[i] for i in range(3)) for j in range(3)]
+        aabb_half = [sum(abs(m[i][j]) * half[j] for j in range(3)) for i in range(3)]
         return {"shape": "box", "bound_vol": 1, "center": obj["position"],
                 "half_extents_local_axes": [round(v, 3) for v in half],
                 "size_local_axes": [round(2 * v, 3) for v in half],

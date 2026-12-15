@@ -21,6 +21,9 @@ void lift_regions_set_enabled(int on) { s_enabled = on != 0; }
 void lift_regions_stats(lift_region_stats_t* out) { *out = s_stats; }
 void lift_regions_reset_stats(void) { memset(&s_stats, 0, sizeof s_stats); }
 
+void (*lift_region_terrain_transform_hook)(void);
+void (*lift_region_terrain_vertices_hook)(void);
+
 int lift_regions_enabled(void) {
     if (s_enabled < 0) {
         const char* flag = getenv("JPT_LIFT_REGIONS");
@@ -371,6 +374,7 @@ int lift_region_0055CAC4(void) {
 
 /* sub_0055D8B0: the first polygon in edi, the next ones in [ebp-0xC]. */
 int lift_region_0055DB7A(void) {
+    if (lift_region_terrain_vertices_hook) lift_region_terrain_vertices_hook();
     static const tl_loop_t loop = { -0x1C, -0x18, 8, -0x14, -8, 8, -0xC, 0, 0, 0, 0, 0x20, 1, 0, TL_EXIT_PLAIN_RELOAD };
     const fog_addresses_t a = TL_ADDRESSES(GVA(0x0064E734), GVA(0x0064E730), GVA(0x0064E72C));
     return tl_fog_vertices(&loop, &a, GVA(0x00738340));

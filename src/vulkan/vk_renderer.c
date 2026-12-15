@@ -12,6 +12,7 @@
 #include "jpt_render_queue.h"
 #include "jpt_blob_cache.h"
 #include "jpt_worker_pool.h"
+#include "vertex_shade.h"
 
 #define JPT_VK_MAX_POOLS 128
 #define JPT_VK_WORLD_SAMPLERS (JPT_VK_SAMPLER_CLASSES * 4)
@@ -60,6 +61,16 @@ typedef struct {
     float fx_extra[4];
     float fx_water3[4];
 } vk_world_push_t;
+
+/* terrain.vert's instance attributes: camera rows, projection, depth, texture mapping, then layer, fog slot, scale,
+ * then the clip planes and the depth scale. */
+typedef struct {
+    float rows[6][4];
+    uint32_t misc[4];
+    float edges[JPT_TERRAIN_CLIP_PLANES][4];
+    float extra[4];
+} vk_terrain_instance_t;
+#define VK_TERRAIN_ATTRIBUTES (8u + JPT_TERRAIN_CLIP_PLANES + 1u)
 
 typedef struct {
     float pass_rect[4];
@@ -117,6 +128,7 @@ typedef struct {
     VkImageView view;
     VkImageLayout layout;
     uint32_t bindless_index; /* standalone textures only; 0: none yet */
+    uint32_t next_terrain;
 } vk_tex_slot_t;
 
 typedef struct {
@@ -255,6 +267,30 @@ struct jpt_vk_renderer_s {
     VkBuffer shade_buf; /* material colours of tl_shaded.vert: entries are only ever appended */
     jpt_vk_allocation_t shade_alloc;
     uint32_t shade_count, shade_fog_count;
+    /* The level's terrain mesh (stable_terrain.c); the one it replaced is kept until the next replacement, past the
+     * frames that may still draw it. */
+    VkBuffer terrain_vb, terrain_ib, terrain_old_vb, terrain_old_ib;
+    jpt_vk_allocation_t terrain_vb_alloc, terrain_ib_alloc, terrain_old_vb_alloc, terrain_old_ib_alloc;
+    uint32_t terrain_serial, terrain_index_count;
+    uint64_t terrain_pages[JPT_TERRAIN_PAGE_SLOTS];
+    uint32_t terrain_retired[JPT_VK_FRAMES_IN_FLIGHT];
+    uint32_t terrain_world[JPT_TERRAIN_PAGE_SLOTS], terrain_regions[JPT_TERRAIN_PAGE_SLOTS], terrain_revisions[JPT_TERRAIN_PAGE_SLOTS];
+    /* The level's original ground materials (terrain_native.c). */
+    struct {
+        VkImage image;
+        jpt_vk_allocation_t alloc;
+        VkImageView view;
+        uint32_t w, h;
+    } terrain_mat[6];
+    VkDescriptorSetLayout terrain_mat_dsl;
+    VkPipelineLayout terrain_mat_pl;
+    VkBuffer terrain_mat_ubo;
+    uint64_t terrain_mat_use_frame;
+    jpt_vk_allocation_t terrain_mat_ubo_alloc;
+    VkDescriptorSet terrain_mat_ds;
+    uint64_t terrain_mat_frame;
+    uint32_t terrain_mat_serial, terrain_mat_revision, terrain_mat_side;
+    int terrain_mat_ready;
     VkPipelineLayout world_pl;
     /* Bindless world textures: set 1 of bindless_pl holds every texture view at a stable index (0 is the fallback);
      * an index is reused only after the frames that drew with it have finished. */
@@ -1059,7 +1095,7 @@ static void world_ds_invalidate(jpt_vk_renderer_t* r) {
 
 static int create_layouts_and_descriptors(jpt_vk_renderer_t* r) {
     const jpt_vk_loader_t* vk = &r->ctx.vk;
-    VkDescriptorSetLayoutBinding wb[6];
+    VkDescriptorSetLayoutBinding wb[6], material_bindings[8];
     VkDescriptorSetLayoutCreateInfo wci;
     VkPushConstantRange pcr;
     VkPipelineLayoutCreateInfo plci;
@@ -1090,10 +1126,9 @@ static int create_layouts_and_descriptors(jpt_vk_renderer_t* r) {
     wb[5].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
     wb[5].descriptorCount = 1;
     wb[5].stageFlags = VK_SHADER_STAGE_VERTEX_BIT;
-
     memset(&wci, 0, sizeof wci);
     wci.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO;
-    wci.bindingCount = 6;
+    wci.bindingCount = (uint32_t)(sizeof wb / sizeof *wb);
     wci.pBindings = wb;
     if (vk->vkCreateDescriptorSetLayout(r->ctx.device, &wci, NULL, &r->world_dsl) != VK_SUCCESS) return 0;
 
@@ -1108,6 +1143,22 @@ static int create_layouts_and_descriptors(jpt_vk_renderer_t* r) {
     plci.pushConstantRangeCount = 1;
     plci.pPushConstantRanges = &pcr;
     if (vk->vkCreatePipelineLayout(r->ctx.device, &plci, NULL, &r->world_pl) != VK_SUCCESS) return 0;
+    r->ctx.lifetime.pipeline_layouts++;
+
+    memset(material_bindings, 0, sizeof material_bindings);
+    for (uint32_t i = 0; i < 8u; ++i) {
+        material_bindings[i].binding = i;
+        material_bindings[i].descriptorType = i == 6u ? VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER
+                                                      : VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+        material_bindings[i].descriptorCount = 1;
+        material_bindings[i].stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT;
+    }
+    material_bindings[5] = wb[5];
+    wci.bindingCount = (uint32_t)(sizeof material_bindings / sizeof *material_bindings);
+    wci.pBindings = material_bindings;
+    if (vk->vkCreateDescriptorSetLayout(r->ctx.device, &wci, NULL, &r->terrain_mat_dsl) != VK_SUCCESS) return 0;
+    plci.pSetLayouts = &r->terrain_mat_dsl;
+    if (vk->vkCreatePipelineLayout(r->ctx.device, &plci, NULL, &r->terrain_mat_pl) != VK_SUCCESS) return 0;
     r->ctx.lifetime.pipeline_layouts++;
 
     VkDescriptorSetLayoutBinding qb[3];
@@ -1834,14 +1885,20 @@ static jpt_vk_shader_id_t bindless_frag(jpt_vk_shader_id_t frag) {
  * the pipeline cache is created without the externally-synchronised flag, so threads may share it. */
 static VkResult build_world_pipeline(const jpt_vk_renderer_t* r, const jpt_vk_pipeline_key_t* key, VkPipeline* out) {
     const int bindless = key->reserved[0] != 0;
-    jpt_vk_shader_id_t frag = (key->shader_kind == JPT_VK_SHADER_WATER) ? JPT_VK_SH_WATER_FRAG
+    const int material = key->shader_kind == JPT_VK_SHADER_TERRAIN_MATERIAL;
+    jpt_vk_shader_id_t frag = material                     ? JPT_VK_SH_TERRAIN_MATERIAL_FRAG
+                            : (key->shader_kind == JPT_VK_SHADER_WATER) ? JPT_VK_SH_WATER_FRAG
                             : (key->shader_kind == JPT_VK_SHADER_SKY)   ? JPT_VK_SH_SKY_FRAG
                             : (key->shader_kind == JPT_VK_SHADER_LIT)   ? JPT_VK_SH_LIT_FRAG
                                                                         : JPT_VK_SH_FIXED_FRAG;
     VkPipelineShaderStageCreateInfo stages[2];
-    const int lit = key->shader_kind == JPT_VK_SHADER_LIT, shaded = !lit && key->reserved[1] != 0;
-    VkVertexInputBindingDescription vbind = { 0, lit ? sizeof(vk_lit_vertex_t) : sizeof(vk_gpu_vertex_t), VK_VERTEX_INPUT_RATE_VERTEX };
-    VkVertexInputAttributeDescription vattr[9];
+    const int lit = key->shader_kind == JPT_VK_SHADER_LIT, shaded = !lit && key->reserved[1] == 1;
+    const int terrain = !lit && key->reserved[1] == 2;
+    VkVertexInputBindingDescription vbind[2] = {
+        { 0, terrain ? 3u * (uint32_t)sizeof(float) : lit ? sizeof(vk_lit_vertex_t) : sizeof(vk_gpu_vertex_t), VK_VERTEX_INPUT_RATE_VERTEX },
+        { 1, (uint32_t)sizeof(vk_terrain_instance_t), VK_VERTEX_INPUT_RATE_INSTANCE },
+    };
+    VkVertexInputAttributeDescription vattr[VK_TERRAIN_ATTRIBUTES];
     VkPipelineVertexInputStateCreateInfo vi;
     VkPipelineInputAssemblyStateCreateInfo ia;
     VkPipelineViewportStateCreateInfo vp;
@@ -1857,7 +1914,7 @@ static VkResult build_world_pipeline(const jpt_vk_renderer_t* r, const jpt_vk_pi
     memset(stages, 0, sizeof stages);
     stages[0].sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
     stages[0].stage = VK_SHADER_STAGE_VERTEX_BIT;
-    stages[0].module = r->shaders[lit ? JPT_VK_SH_LIT_VERT : shaded ? JPT_VK_SH_TL_SHADED_VERT : JPT_VK_SH_TL_VERT];
+    stages[0].module = r->shaders[lit ? JPT_VK_SH_LIT_VERT : terrain ? JPT_VK_SH_TERRAIN_VERT : shaded ? JPT_VK_SH_TL_SHADED_VERT : JPT_VK_SH_TL_VERT];
     stages[0].pName = "main";
     stages[1].sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
     stages[1].stage = VK_SHADER_STAGE_FRAGMENT_BIT;
@@ -1892,12 +1949,22 @@ static VkResult build_world_pipeline(const jpt_vk_renderer_t* r, const jpt_vk_pi
         vattr[5].format = VK_FORMAT_R32G32_UINT;
         vattr[5].offset = (uint32_t)offsetof(vk_gpu_vertex_t, diffuse);
     }
+    if (terrain) {
+        vattr[0].format = VK_FORMAT_R32G32B32_SFLOAT;
+        vattr[0].offset = 0;
+        for (uint32_t i = 1; i < VK_TERRAIN_ATTRIBUTES; i++) {
+            vattr[i].location = i;
+            vattr[i].binding = 1;
+            vattr[i].format = i == 7 ? VK_FORMAT_R32G32B32A32_UINT : VK_FORMAT_R32G32B32A32_SFLOAT;
+            vattr[i].offset = 16u * (i - 1u);
+        }
+    }
 
     memset(&vi, 0, sizeof vi);
     vi.sType = VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO;
-    vi.vertexBindingDescriptionCount = 1;
-    vi.pVertexBindingDescriptions = &vbind;
-    vi.vertexAttributeDescriptionCount = lit ? 9 : shaded ? 6 : 5;
+    vi.vertexBindingDescriptionCount = terrain ? 2 : 1;
+    vi.pVertexBindingDescriptions = vbind;
+    vi.vertexAttributeDescriptionCount = terrain ? VK_TERRAIN_ATTRIBUTES : lit ? 9 : shaded ? 6 : 5;
     vi.pVertexAttributeDescriptions = vattr;
 
     memset(&ia, 0, sizeof ia);
@@ -1924,7 +1991,7 @@ static VkResult build_world_pipeline(const jpt_vk_renderer_t* r, const jpt_vk_pi
     memset(&dss, 0, sizeof dss);
     dss.sType = VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO;
     dss.depthTestEnable = key->z_enable ? VK_TRUE : VK_FALSE;
-    dss.depthWriteEnable = key->z_write ? VK_TRUE : VK_FALSE;
+    dss.depthWriteEnable = key->z_write && !key->depth_kept ? VK_TRUE : VK_FALSE;
     dss.depthCompareOp = key->z_enable ? map_compare_op(key->z_func) : VK_COMPARE_OP_ALWAYS;
     set_ao_stencil(&dss, r, key->ao_overlay ? VK_STENCIL_OP_KEEP : key->z_enable && key->z_write ? VK_STENCIL_OP_ZERO : VK_STENCIL_OP_INCREMENT_AND_CLAMP);
 
@@ -1963,7 +2030,7 @@ static VkResult build_world_pipeline(const jpt_vk_renderer_t* r, const jpt_vk_pi
     pci.pDepthStencilState = &dss;
     pci.pColorBlendState = &cb;
     pci.pDynamicState = &ds;
-    pci.layout = bindless ? r->bindless_pl : r->world_pl;
+    pci.layout = material ? r->terrain_mat_pl : bindless ? r->bindless_pl : r->world_pl;
     pci.renderPass = r->scene_rp_load;
 
     *out = VK_NULL_HANDLE;
@@ -2166,7 +2233,15 @@ static int prewarm_usable(const jpt_vk_renderer_t* r, const jpt_vk_pipeline_key_
     if (k->fill_mode != VK_POLYGON_MODE_FILL && !r->ctx.gpu.has_fill_non_solid) return 0;
     if (k->shader_kind == JPT_VK_SHADER_WATER && !r->cfg.water_refraction) return 0;
     if (k->shader_kind == JPT_VK_SHADER_SKY && !r->cfg.enhanced_sky) return 0;
+    if (k->shader_kind == JPT_VK_SHADER_TERRAIN_MATERIAL) {
+        if (k->reserved[0] || !r->terrain_mat_pl || r->shaders[JPT_VK_SH_TERRAIN_MATERIAL_FRAG] == VK_NULL_HANDLE) return 0;
+        if (k->reserved[1] == 0) return r->shaders[JPT_VK_SH_TL_VERT] != VK_NULL_HANDLE;
+        if (k->reserved[1] == 2) return r->shaders[JPT_VK_SH_TERRAIN_VERT] != VK_NULL_HANDLE;
+        return 0;
+    }
     if (k->reserved[0] && !r->bindless) return 0;
+    if (k->reserved[1] == 2 && (k->shader_kind != JPT_VK_SHADER_FIXED || r->shaders[JPT_VK_SH_TERRAIN_VERT] == VK_NULL_HANDLE))
+        return 0;
     return k->shader_kind <= JPT_VK_SHADER_LIT;
 }
 
@@ -2450,9 +2525,9 @@ static int create_world_desc_pool(jpt_vk_renderer_t* r, vk_frame_rings_t* ring) 
     VkDescriptorPoolSize sizes[5] = {
         { VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, JPT_VK_WORLD_POOL_SETS },
         { VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, 16u * JPT_VK_WORLD_POOL_SETS },
-        { VK_DESCRIPTOR_TYPE_SAMPLER, 5u * JPT_VK_WORLD_POOL_SETS },
-        { VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 2u * JPT_VK_WORLD_POOL_SETS },
-        { VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, JPT_VK_WORLD_POOL_SETS },
+        { VK_DESCRIPTOR_TYPE_SAMPLER, JPT_VK_WORLD_SAMPLERS * JPT_VK_WORLD_POOL_SETS },
+        { VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 6u * JPT_VK_WORLD_POOL_SETS },
+        { VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 2u * JPT_VK_WORLD_POOL_SETS },
     };
     VkDescriptorPoolCreateInfo dpci;
     VkDescriptorPool pool = VK_NULL_HANDLE;
@@ -2466,7 +2541,7 @@ static int create_world_desc_pool(jpt_vk_renderer_t* r, vk_frame_rings_t* ring) 
     memset(&dpci, 0, sizeof dpci);
     dpci.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO;
     dpci.maxSets = JPT_VK_WORLD_POOL_SETS;
-    dpci.poolSizeCount = 4;
+    dpci.poolSizeCount = (uint32_t)(sizeof sizes / sizeof *sizes);
     dpci.pPoolSizes = sizes;
     if (vk->vkCreateDescriptorPool(r->ctx.device, &dpci, NULL, &pool) != VK_SUCCESS) return 0;
     r->ctx.lifetime.descriptor_pools++;
@@ -2480,6 +2555,7 @@ static void reset_frame_world_pools(jpt_vk_renderer_t* r, vk_frame_rings_t* ring
             r->ctx.vk.vkResetDescriptorPool(r->ctx.device, ring->world_pools[i], 0);
     }
     ring->world_pool_cur = 0;
+    r->terrain_mat_ds = VK_NULL_HANDLE;
     world_ds_invalidate(r);
 }
 
@@ -2809,25 +2885,40 @@ int jpt_vk_renderer_shade_ready(const jpt_vk_renderer_t* r) { return r && r->sha
 
 void jpt_vk_renderer_shade_materials(jpt_vk_renderer_t* r, const uint32_t (*materials)[4], uint32_t count) {
     const uint32_t most = SHADE_BYTES / 16u;
-    if (!jpt_vk_renderer_shade_ready(r)) return;
+    uint8_t* base;
+    int changed = 0;
+    if (!jpt_vk_renderer_shade_ready(r) || !materials || !count) return;
     if (count > most) count = most;
-    if (count <= r->shade_count) return;
-    memcpy((uint8_t*)r->shade_alloc.mapped + (size_t)r->shade_count * 16u, materials[r->shade_count],
-           (size_t)(count - r->shade_count) * 16u);
-    r->shade_count = count;
+    base = (uint8_t*)r->shade_alloc.mapped;
+    /* The host can reuse a slot for another level's table, so the contents decide, not the count. */
+    for (uint32_t i = 0; i < count; ++i) {
+        if (i >= r->shade_count || memcmp(base + (size_t)i * 16u, materials[i], 16u)) {
+            memcpy(base + (size_t)i * 16u, materials[i], 16u);
+            changed = 1;
+        }
+    }
+    if (r->shade_count != count) changed = 1;
+    if (changed) r->shade_count = count;
 }
 
 void jpt_vk_renderer_shade_fog(jpt_vk_renderer_t* r, const float* tables, const float* params, uint32_t count) {
     uint8_t* fog;
-    if (!jpt_vk_renderer_shade_ready(r)) return;
+    int changed = 0;
+    if (!jpt_vk_renderer_shade_ready(r) || !tables || !params || !count) return;
     if (count > SHADE_FOG_TABLES) count = SHADE_FOG_TABLES;
-    if (count <= r->shade_fog_count) return;
     fog = (uint8_t*)r->shade_alloc.mapped + SHADE_BYTES;
-    memcpy(fog + (size_t)r->shade_fog_count * 16u, params + (size_t)r->shade_fog_count * 4u,
-           (size_t)(count - r->shade_fog_count) * 16u);
-    memcpy(fog + SHADE_FOG_TABLES * 16u + (size_t)r->shade_fog_count * 4096u, tables + (size_t)r->shade_fog_count * 1024u,
-           (size_t)(count - r->shade_fog_count) * 4096u);
-    r->shade_fog_count = count;
+    for (uint32_t slot = 0; slot < count; ++slot) {
+        uint8_t* table = fog + SHADE_FOG_TABLES * 16u + (size_t)slot * 4096u;
+        uint8_t* param = fog + (size_t)slot * 16u;
+        if (slot >= r->shade_fog_count || memcmp(param, params + (size_t)slot * 4u, 16u) ||
+            memcmp(table, tables + (size_t)slot * 1024u, 4096u)) {
+            memcpy(param, params + (size_t)slot * 4u, 16u);
+            memcpy(table, tables + (size_t)slot * 1024u, 4096u);
+            changed = 1;
+        }
+    }
+    if (r->shade_fog_count != count) changed = 1;
+    if (changed) r->shade_fog_count = count;
 }
 
 jpt_vk_renderer_t* jpt_vk_renderer_create(const jpt_vk_renderer_desc_t* desc, char* err, size_t err_cap) {
@@ -2985,6 +3076,71 @@ static void destroy_pipe(jpt_vk_renderer_t* r, VkPipeline* p) {
 
 static void destroy_ui_resources(jpt_vk_renderer_t* r);
 
+static void destroy_terrain_buffers(jpt_vk_renderer_t* r, int old) {
+    VkBuffer* vb = old ? &r->terrain_old_vb : &r->terrain_vb;
+    VkBuffer* ib = old ? &r->terrain_old_ib : &r->terrain_ib;
+    if (*vb != VK_NULL_HANDLE) jpt_vk_destroy_buffer(&r->ctx.alloc, vb, old ? &r->terrain_old_vb_alloc : &r->terrain_vb_alloc);
+    if (*ib != VK_NULL_HANDLE) jpt_vk_destroy_buffer(&r->ctx.alloc, ib, old ? &r->terrain_old_ib_alloc : &r->terrain_ib_alloc);
+    *vb = *ib = VK_NULL_HANDLE;
+    if (!old) r->terrain_serial = r->terrain_index_count = 0;
+}
+
+static void retire_terrain_page(jpt_vk_renderer_t* r, uint64_t id) {
+    if (!id || !jpt_vk_renderer_texture_alive(r, id)) return;
+    vk_tex_slot_t* t = &r->textures[(uint32_t)id];
+    if (t->standalone) {
+        jpt_vk_renderer_destroy_texture(r, id);
+        return;
+    }
+    /* Keep the array slice reserved until the last frame that sampled it has signalled its fence. */
+    const unsigned frame = (unsigned)((r->frame_seq + (r->in_frame ? 1u : 0u)) % JPT_VK_FRAMES_IN_FLIGHT);
+    t->next_terrain = r->terrain_retired[frame];
+    r->terrain_retired[frame] = (uint32_t)id;
+}
+
+int jpt_vk_renderer_terrain_mesh(jpt_vk_renderer_t* r, const jpt_terrain_mesh_t* m) {
+    const VkMemoryPropertyFlags host = VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT;
+    VkDeviceSize vb_bytes, ib_bytes;
+    if (!r || !m || !m->points || !m->indices || !m->point_count || !m->index_count || m->point_count > 0x1000000u ||
+        m->index_count > 0x4000000u || r->shaders[JPT_VK_SH_TERRAIN_VERT] == VK_NULL_HANDLE)
+        return 0;
+    if (r->terrain_vb != VK_NULL_HANDLE && r->terrain_serial == m->serial) return 1;
+    flush_batch(r);
+    for (unsigned i = 0; i < JPT_TERRAIN_PAGE_SLOTS; ++i) {
+        retire_terrain_page(r, r->terrain_pages[i]);
+        r->terrain_pages[i] = 0;
+    }
+    if (r->terrain_old_vb != VK_NULL_HANDLE || r->terrain_old_ib != VK_NULL_HANDLE) {
+        device_wait_idle(r);
+        destroy_terrain_buffers(r, 1);
+    }
+    r->terrain_old_vb = r->terrain_vb;
+    r->terrain_old_ib = r->terrain_ib;
+    r->terrain_old_vb_alloc = r->terrain_vb_alloc;
+    r->terrain_old_ib_alloc = r->terrain_ib_alloc;
+    r->terrain_vb = r->terrain_ib = VK_NULL_HANDLE;
+    r->terrain_serial = r->terrain_index_count = 0;
+    vb_bytes = (VkDeviceSize)m->point_count * 3u * sizeof(float);
+    ib_bytes = (VkDeviceSize)m->index_count * sizeof(uint32_t);
+    if (jpt_vk_create_buffer(&r->ctx.alloc, vb_bytes, VK_BUFFER_USAGE_VERTEX_BUFFER_BIT, host, 0, 1, &r->terrain_vb,
+                             &r->terrain_vb_alloc) != VK_SUCCESS ||
+        jpt_vk_create_buffer(&r->ctx.alloc, ib_bytes, VK_BUFFER_USAGE_INDEX_BUFFER_BIT, host, 0, 1, &r->terrain_ib,
+                             &r->terrain_ib_alloc) != VK_SUCCESS ||
+        !r->terrain_vb_alloc.mapped || !r->terrain_ib_alloc.mapped) {
+        destroy_terrain_buffers(r, 0);
+        return 0;
+    }
+    memcpy(r->terrain_vb_alloc.mapped, m->points, (size_t)vb_bytes);
+    memcpy(r->terrain_ib_alloc.mapped, m->indices, (size_t)ib_bytes);
+    r->terrain_serial = m->serial;
+    r->terrain_index_count = m->index_count;
+    jpt_vk_log(&r->ctx, "terrain mesh in GPU buffers: %u points, %u triangles, %llu KB", m->point_count, m->index_count / 3u,
+               (unsigned long long)((vb_bytes + ib_bytes) / 1024u));
+    return 1;
+}
+
+static void destroy_terrain_material_images(jpt_vk_renderer_t* r);
+
 void jpt_vk_renderer_destroy(jpt_vk_renderer_t* r) {
     const jpt_vk_loader_t* vk;
     if (!r) return;
@@ -2992,7 +3148,6 @@ void jpt_vk_renderer_destroy(jpt_vk_renderer_t* r) {
     (void)vk;
     jpt_rq_destroy(r->rq);
     r->rq = NULL;
-
     finish_prewarm(r);
     if (r->ctx.device != VK_NULL_HANDLE) device_wait_idle(r);
 
@@ -3003,6 +3158,9 @@ void jpt_vk_renderer_destroy(jpt_vk_renderer_t* r) {
     destroy_pipe(r, &r->present_pipe);
     destroy_pipe(r, &r->geometry_pipe);
     if (r->shade_buf != VK_NULL_HANDLE) jpt_vk_destroy_buffer(&r->ctx.alloc, &r->shade_buf, &r->shade_alloc);
+    destroy_terrain_buffers(r, 1);
+    destroy_terrain_buffers(r, 0);
+    destroy_terrain_material_images(r);
     for (unsigned i = 0; i < JPT_VK_FRAMES_IN_FLIGHT + 1u; ++i) {
         vk_geometry_buffer_t* buffer = &r->geometry_buffers[i];
         jpt_vk_destroy_buffer(&r->ctx.alloc, &buffer->buffer, &buffer->allocation);
@@ -3116,6 +3274,11 @@ void jpt_vk_renderer_destroy(jpt_vk_renderer_t* r) {
         vk->vkDestroyPipelineLayout(r->ctx.device, r->world_pl, NULL);
         r->ctx.lifetime.pipeline_layouts--;
     }
+    if (r->terrain_mat_pl != VK_NULL_HANDLE) {
+        vk->vkDestroyPipelineLayout(r->ctx.device, r->terrain_mat_pl, NULL);
+        r->ctx.lifetime.pipeline_layouts--;
+    }
+    if (r->terrain_mat_dsl != VK_NULL_HANDLE) vk->vkDestroyDescriptorSetLayout(r->ctx.device, r->terrain_mat_dsl, NULL);
     if (r->quad_pl != VK_NULL_HANDLE) {
         vk->vkDestroyPipelineLayout(r->ctx.device, r->quad_pl, NULL);
         r->ctx.lifetime.pipeline_layouts--;
@@ -3657,7 +3820,7 @@ int jpt_vk_renderer_update_texture(jpt_vk_renderer_t* r, uint64_t tex_id, const 
         uh = dirty_rect->h;
     }
     chain = desc->mip_levels > 1u;
-    if (chain && desc->mip_levels != t->levels) return (int)texture_fail(r, JPT_VK_TEX_STALE);
+    if ((chain ? desc->mip_levels : 1u) != t->levels) return (int)texture_fail(r, JPT_VK_TEX_STALE);
     if (chain) {
         ux = uy = 0;
         uw = desc->width;
@@ -3668,13 +3831,6 @@ int jpt_vk_renderer_update_texture(jpt_vk_renderer_t* r, uint64_t tex_id, const 
     if (!rgba) return (int)texture_fail(r, JPT_VK_TEX_NO_MEMORY);
     if (chain) convert_chain_to_rgba8(desc, pixels, rgba);
     else convert_region_to_rgba8(desc, pixels, ux, uy, uw, uh, rgba);
-    t->has_alpha = texture_upload_has_alpha(desc) ? 1 : 0;
-    {
-        const int graded = t->has_alpha && ao_texels_graded((const uint32_t*)rgba, (size_t)uw * uh);
-        t->alpha_graded = uw == t->width && uh == t->height ? graded : t->alpha_graded || graded;
-    }
-    t->has_colorkey = desc->has_colorkey ? 1 : 0;
-
     was_open = r->in_scene_pass;
     if (was_open) end_scene_pass_for(r, JPT_VK_BREAK_TEXTURE_UPLOAD);
     if (chain) {
@@ -3688,6 +3844,12 @@ int jpt_vk_renderer_update_texture(jpt_vk_renderer_t* r, uint64_t tex_id, const 
                                   t->slice, rgba, sent_bytes);
     }
     if (was_open) ensure_scene_pass(r, 0, NULL, 0.0f, 0);
+    if (ok) {
+        t->has_alpha = texture_upload_has_alpha(desc) ? 1 : 0;
+        const int graded = t->has_alpha && ao_texels_graded((const uint32_t*)rgba, (size_t)uw * uh);
+        t->alpha_graded = uw == t->width && uh == t->height ? graded : t->alpha_graded || graded;
+        t->has_colorkey = desc->has_colorkey ? 1 : 0;
+    }
     free(rgba);
     if (!ok) return (int)texture_fail(r, JPT_VK_TEX_UPLOAD);
     r->stats.textures_uploaded++;
@@ -3793,6 +3955,13 @@ int jpt_vk_renderer_begin_frame(jpt_vk_renderer_t* r) {
     r->poly_ubo_used = 0;
     reset_frame_world_pools(r, ring);
     drain_retired_images(r, 0);
+    uint32_t* retired = &r->terrain_retired[(r->frame_seq + 1u) % JPT_VK_FRAMES_IN_FLIGHT];
+    while (*retired) {
+        const uint32_t idx = *retired;
+        const vk_tex_slot_t* t = &r->textures[idx];
+        *retired = t->next_terrain;
+        jpt_vk_renderer_destroy_texture(r, ((uint64_t)t->generation << 32) | idx);
+    }
     r->geometry_pending = 0;
 
     reclaim_empty_pools(r);
@@ -4235,6 +4404,68 @@ static vk_gpu_vertex_t gpu_vertex(const jpt_render_vertex_t* v, uint32_t layer, 
     return out;
 }
 
+static void world_push(const jpt_vk_renderer_t* r, const jpt_render_state_t* state, vk_world_push_t* push) {
+    uint32_t flags = r->debug_flags;
+    memset(push, 0, sizeof *push);
+    push->target[0] = (float)r->rt_w;
+    push->target[1] = (float)r->rt_h;
+    push->target[2] = 1.0f / (float)r->rt_w;
+    push->target[3] = 1.0f / (float)r->rt_h;
+    if (state->alpha_test) flags |= 8u;
+    if (state->fog_enable) flags |= 16u;
+    if (state->specular_enable) flags |= 32u;
+    if (state->shade_mode == 1u) flags |= 64u;
+    if (state->z_enable && state->z_write && state->alpha_blend && state->src_blend == 5u && state->dst_blend == 6u)
+        flags |= 2048u; /* F_BLEND_CLEAR: as D3D11_PS_BLEND_CLEAR */
+    push->draw_u[0] = flags;
+    push->draw_u[1] = state->tex_map_blend;
+    push->draw_u[2] = state->alpha_func;
+    push->fog_color[0] = ((state->fog_color >> 16) & 0xFFu) / 255.0f;
+    push->fog_color[1] = ((state->fog_color >> 8) & 0xFFu) / 255.0f;
+    push->fog_color[2] = (state->fog_color & 0xFFu) / 255.0f;
+    push->fog_color[3] = (float)(state->alpha_ref & 0xFFu) / 255.0f;
+    push->fx_water[0] = 1.0f / (float)r->rt_w;
+    push->fx_water[1] = 1.0f / (float)r->rt_h;
+    push->fx_water[2] = r->water_strength;
+    push->fx_water[3] = (float)r->rt_h / (float)r->rt_w;
+    push->fx_sky[0] = r->sky_cam_u;
+    push->fx_sky[1] = r->sky_cam_v;
+    push->fx_sky[2] = r->sky_plane_h;
+    push->fx_sky[3] = r->sky_fog_lo;
+    push->fx_extra[0] = r->sky_fog_hi;
+    push->fx_extra[1] = 1.0f / r->water_rhw_metre;
+    push->fx_extra[2] = (float)(r->wave_slot + 1u);
+    memcpy(push->fx_water3, r->water_vp, sizeof push->fx_water3);
+}
+
+/* Pre-transformed vertices are in render-target pixels: the Direct3D viewport only clips, it never rescales. */
+static void world_viewport(const jpt_vk_renderer_t* r, VkViewport* vp, VkRect2D* sc) {
+    int32_t x0 = r->viewport.x < 0 ? 0 : r->viewport.x, y0 = r->viewport.y < 0 ? 0 : r->viewport.y;
+    int32_t x1 = x0 + (int32_t)r->viewport.w, y1 = y0 + (int32_t)r->viewport.h;
+    vp->x = 0.0f;
+    vp->y = 0.0f;
+    vp->width = (float)r->rt_w;
+    vp->height = (float)r->rt_h;
+    vp->minDepth = 0.0f;
+    vp->maxDepth = 1.0f;
+    if (r->scissor_enabled) {
+        int32_t sx0 = r->scissor.x < 0 ? 0 : r->scissor.x, sy0 = r->scissor.y < 0 ? 0 : r->scissor.y;
+        int32_t sx1 = sx0 + (int32_t)r->scissor.w, sy1 = sy0 + (int32_t)r->scissor.h;
+        if (sx0 > x0) x0 = sx0;
+        if (sy0 > y0) y0 = sy0;
+        if (sx1 < x1) x1 = sx1;
+        if (sy1 < y1) y1 = sy1;
+    }
+    if (x1 > (int32_t)r->rt_w) x1 = (int32_t)r->rt_w;
+    if (y1 > (int32_t)r->rt_h) y1 = (int32_t)r->rt_h;
+    if (x1 <= x0) x1 = x0 + 1;
+    if (y1 <= y0) y1 = y0 + 1;
+    sc->offset.x = x0;
+    sc->offset.y = y0;
+    sc->extent.width = clamp_u32((uint32_t)(x1 - x0), 1u, r->rt_w);
+    sc->extent.height = clamp_u32((uint32_t)(y1 - y0), 1u, r->rt_h);
+}
+
 static jpt_vk_draw_result_t draw_vertices(jpt_vk_renderer_t* r, const jpt_render_state_t* state, jpt_render_prim_t prim,
                                           const jpt_render_vertex_t* verts, uint32_t vert_count, const uint16_t* indices16,
                                           const uint32_t* indices32, uint32_t index_count, float scale_x, float scale_y) {
@@ -4300,68 +4531,8 @@ static jpt_vk_draw_result_t draw_vertices(jpt_vk_renderer_t* r, const jpt_render
     vb_bytes = (VkDeviceSize)vert_count * stride;
     src_n = index_count ? index_count : vert_count;
 
-    memset(&push, 0, sizeof push);
-    push.target[0] = (float)r->rt_w;
-    push.target[1] = (float)r->rt_h;
-    push.target[2] = 1.0f / (float)r->rt_w;
-    push.target[3] = 1.0f / (float)r->rt_h;
-    {
-        uint32_t flags = r->debug_flags;
-        if (state->alpha_test) flags |= 8u;
-        if (state->fog_enable) flags |= 16u;
-        if (state->specular_enable) flags |= 32u;
-        if (state->shade_mode == 1u) flags |= 64u;
-        if (r->ao_level != JPT_AO_OFF && state->z_enable && state->z_write && state->alpha_blend && state->src_blend == 5u &&
-            state->dst_blend == 6u)
-            flags |= 2048u; /* F_BLEND_CLEAR: as D3D11_PS_BLEND_CLEAR */
-        push.draw_u[0] = flags;
-    }
-    push.draw_u[1] = state->tex_map_blend;
-    push.draw_u[2] = state->alpha_func;
-    push.fog_color[0] = ((state->fog_color >> 16) & 0xFFu) / 255.0f;
-    push.fog_color[1] = ((state->fog_color >> 8) & 0xFFu) / 255.0f;
-    push.fog_color[2] = (state->fog_color & 0xFFu) / 255.0f;
-    push.fog_color[3] = (float)(state->alpha_ref & 0xFFu) / 255.0f;
-    push.fx_water[0] = 1.0f / (float)r->rt_w;
-    push.fx_water[1] = 1.0f / (float)r->rt_h;
-    push.fx_water[2] = r->water_strength;
-    push.fx_water[3] = (float)r->rt_h / (float)r->rt_w;
-    push.fx_sky[0] = r->sky_cam_u;
-    push.fx_sky[1] = r->sky_cam_v;
-    push.fx_sky[2] = r->sky_plane_h;
-    push.fx_sky[3] = r->sky_fog_lo;
-    push.fx_extra[0] = r->sky_fog_hi;
-    push.fx_extra[1] = 1.0f / r->water_rhw_metre;
-    push.fx_extra[2] = (float)(r->wave_slot + 1u);
-    memcpy(push.fx_water3, r->water_vp, sizeof push.fx_water3);
-
-    /* Pre-transformed vertices are in render-target pixels: the Direct3D viewport only clips, it never rescales. */
-    vp.x = 0.0f;
-    vp.y = 0.0f;
-    vp.width = (float)r->rt_w;
-    vp.height = (float)r->rt_h;
-    vp.minDepth = 0.0f;
-    vp.maxDepth = 1.0f;
-    {
-        int32_t x0 = r->viewport.x < 0 ? 0 : r->viewport.x, y0 = r->viewport.y < 0 ? 0 : r->viewport.y;
-        int32_t x1 = x0 + (int32_t)r->viewport.w, y1 = y0 + (int32_t)r->viewport.h;
-        if (r->scissor_enabled) {
-            int32_t sx0 = r->scissor.x < 0 ? 0 : r->scissor.x, sy0 = r->scissor.y < 0 ? 0 : r->scissor.y;
-            int32_t sx1 = sx0 + (int32_t)r->scissor.w, sy1 = sy0 + (int32_t)r->scissor.h;
-            if (sx0 > x0) x0 = sx0;
-            if (sy0 > y0) y0 = sy0;
-            if (sx1 < x1) x1 = sx1;
-            if (sy1 < y1) y1 = sy1;
-        }
-        if (x1 > (int32_t)r->rt_w) x1 = (int32_t)r->rt_w;
-        if (y1 > (int32_t)r->rt_h) y1 = (int32_t)r->rt_h;
-        if (x1 <= x0) x1 = x0 + 1;
-        if (y1 <= y0) y1 = y0 + 1;
-        sc.offset.x = x0;
-        sc.offset.y = y0;
-        sc.extent.width = clamp_u32((uint32_t)(x1 - x0), 1u, r->rt_w);
-        sc.extent.height = clamp_u32((uint32_t)(y1 - y0), 1u, r->rt_h);
-    }
+    world_push(r, state, &push);
+    world_viewport(r, &vp, &sc);
     bias = depth_bias_for(state);
 
     tex_view = view_of(r, tex_slot);
@@ -4452,6 +4623,542 @@ static jpt_vk_draw_result_t draw_vertices(jpt_vk_renderer_t* r, const jpt_render
     if (key.shader_kind == JPT_VK_SHADER_SKY) r->stats.sky_draws++;
     if (key.reserved[0]) r->stats.bindless_draws++;
     if (r->collect_timings) r->stats.cpu_draw_ms += now_ms() - t0;
+    return JPT_VK_DRAW_SUBMITTED;
+}
+
+/* One range of the terrain mesh, recorded at once after the open batch: the mesh buffers at binding 0, the range's
+ * constants as one instance at binding 1 from the frame's vertex ring. */
+static uint64_t terrain_texture(jpt_vk_renderer_t* r, const jpt_terrain_page_t* p, uint32_t serial) {
+    if (!jpt_terrain_page_valid(p)) return 0;
+    const uint32_t i = p->slot;
+    const uint64_t old = r->terrain_pages[i];
+    const int same = old && r->terrain_world[i] == serial && r->terrain_regions[i] == p->region && jpt_vk_renderer_texture_alive(r, old);
+    if (same && r->terrain_revisions[i] == p->revision) return old;
+    jpt_render_tex_desc_t desc = {0};
+    desc.width = desc.height = p->side;
+    desc.pitch = p->side * 4u;
+    desc.format = JPT_TEXFMT_BGRA8888_PREPARED;
+    desc.mip_levels = p->levels;
+    const uint64_t next = jpt_vk_renderer_create_texture(r, &desc, p->bgra);
+    if (!next) return 0;
+    r->terrain_pages[i] = next;
+    r->terrain_world[i] = serial;
+    r->terrain_regions[i] = p->region;
+    r->terrain_revisions[i] = p->revision;
+    retire_terrain_page(r, old);
+    return next;
+}
+
+static void destroy_terrain_material_images(jpt_vk_renderer_t* r) {
+    const jpt_vk_loader_t* vk = &r->ctx.vk;
+    for (int i = 0; i < 6; ++i) {
+        if (r->terrain_mat[i].view != VK_NULL_HANDLE) {
+            vk->vkDestroyImageView(r->ctx.device, r->terrain_mat[i].view, NULL);
+            r->terrain_mat[i].view = VK_NULL_HANDLE;
+            r->ctx.lifetime.image_views--;
+        }
+        if (r->terrain_mat[i].image != VK_NULL_HANDLE)
+            jpt_vk_destroy_image(&r->ctx.alloc, &r->terrain_mat[i].image, &r->terrain_mat[i].alloc);
+        memset(&r->terrain_mat[i], 0, sizeof r->terrain_mat[i]);
+    }
+    if (r->terrain_mat_ubo != VK_NULL_HANDLE)
+        jpt_vk_destroy_buffer(&r->ctx.alloc, &r->terrain_mat_ubo, &r->terrain_mat_ubo_alloc);
+    r->terrain_mat_ubo = VK_NULL_HANDLE;
+    r->terrain_mat_ds = VK_NULL_HANDLE;
+    r->terrain_mat_ready = 0;
+}
+
+static int create_terrain_material_image(jpt_vk_renderer_t* r, int slot, uint32_t w, uint32_t h, uint32_t levels,
+                                         uint32_t layers, VkFormat format) {
+    const jpt_vk_loader_t* vk = &r->ctx.vk;
+    VkImageCreateInfo ici;
+    VkImageViewCreateInfo ivci;
+    pool_init_job_t job;
+    memset(&ici, 0, sizeof ici);
+    ici.sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO;
+    ici.imageType = VK_IMAGE_TYPE_2D;
+    ici.format = format;
+    ici.extent.width = w;
+    ici.extent.height = h;
+    ici.extent.depth = 1;
+    ici.mipLevels = levels;
+    ici.arrayLayers = layers;
+    ici.samples = VK_SAMPLE_COUNT_1_BIT;
+    ici.tiling = VK_IMAGE_TILING_OPTIMAL;
+    ici.usage = VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT;
+    ici.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
+    ici.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+    if (jpt_vk_create_image(&r->ctx.alloc, &ici, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, 0, &r->terrain_mat[slot].image,
+                            &r->terrain_mat[slot].alloc) != VK_SUCCESS)
+        return 0;
+    memset(&ivci, 0, sizeof ivci);
+    ivci.sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO;
+    ivci.image = r->terrain_mat[slot].image;
+    ivci.viewType = slot == 3 ? VK_IMAGE_VIEW_TYPE_2D_ARRAY : VK_IMAGE_VIEW_TYPE_2D;
+    ivci.format = format;
+    ivci.subresourceRange.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
+    ivci.subresourceRange.levelCount = levels;
+    ivci.subresourceRange.layerCount = layers;
+    if (vk->vkCreateImageView(r->ctx.device, &ivci, NULL, &r->terrain_mat[slot].view) != VK_SUCCESS) {
+        jpt_vk_destroy_image(&r->ctx.alloc, &r->terrain_mat[slot].image, &r->terrain_mat[slot].alloc);
+        return 0;
+    }
+    r->ctx.lifetime.image_views++;
+    r->terrain_mat[slot].w = w;
+    r->terrain_mat[slot].h = h;
+    job.img = r->terrain_mat[slot].image;
+    job.layers = layers;
+    job.levels = levels;
+    return run_one_shot_cmd(r, record_pool_init, &job, JPT_VK_OS_RESOURCE_INIT);
+}
+
+static int upload_terrain_material_levels(jpt_vk_renderer_t* r, int slot, uint32_t w, uint32_t h, uint32_t levels,
+                                          const void* texels, size_t texel_bytes) {
+    VkImageLayout layout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+    const uint8_t* src = (const uint8_t*)texels;
+    size_t at = 0;
+    for (uint32_t i = 0; i < levels; ++i) {
+        const uint32_t lw = level_extent(w, i), lh = level_extent(h, i);
+        const size_t bytes = (size_t)lw * lh * texel_bytes;
+        if (!upload_rgba_to_image_level(r, r->terrain_mat[slot].image, &layout, i, 0, 0, lw, lh, 0, src + at, bytes))
+            return 0;
+        at += bytes;
+    }
+    return 1;
+}
+
+static int terrain_material_constants(jpt_vk_renderer_t* r, const jpt_terrain_materials_t* m) {
+    float c[12][4];
+    VkBuffer staging;
+    VkDeviceSize offset;
+    uint8_t* dst;
+    VkBufferMemoryBarrier barrier = {0};
+    const jpt_vk_loader_t* vk = &r->ctx.vk;
+    if (!r->terrain_mat_ubo &&
+        jpt_vk_create_buffer(&r->ctx.alloc, sizeof c, VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT,
+                             VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, 0, 0, &r->terrain_mat_ubo,
+                             &r->terrain_mat_ubo_alloc) != VK_SUCCESS) return 0;
+    if (!ring_stage_alloc(r, sizeof c, &staging, &offset, &dst)) return 0;
+    memset(c, 0, sizeof c);
+    c[0][0] = m->min_x;
+    c[0][1] = m->min_y;
+    c[0][2] = 1.0f / (m->cell * (float)m->side);
+    c[0][3] = (float)m->bin_side * c[0][2];
+    c[1][0] = m->base_uv[0];
+    c[1][1] = m->base_uv[2];
+    c[1][2] = m->base_uv[1];
+    c[1][3] = m->base_uv[3];
+    c[2][0] = (float)m->bin_side - 1.0f;
+    c[2][1] = m->base ? 1.0f : 0.0f;
+    memcpy(c + 3, m->light_rows, sizeof m->light_rows);
+    memcpy(dst, c, sizeof c);
+    end_scene_pass_for(r, JPT_VK_BREAK_TEXTURE_UPLOAD);
+    barrier.sType = VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER;
+    barrier.srcAccessMask = VK_ACCESS_UNIFORM_READ_BIT | VK_ACCESS_TRANSFER_WRITE_BIT;
+    barrier.dstAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+    barrier.srcQueueFamilyIndex = barrier.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+    barrier.buffer = r->terrain_mat_ubo;
+    barrier.size = sizeof c;
+    vk->vkCmdPipelineBarrier(r->cmd, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT | VK_PIPELINE_STAGE_TRANSFER_BIT,
+                             VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 0, NULL, 1, &barrier, 0, NULL);
+    const VkBufferCopy copy = { offset, 0, sizeof c };
+    vk->vkCmdCopyBuffer(r->cmd, staging, r->terrain_mat_ubo, 1, &copy);
+    barrier.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+    barrier.dstAccessMask = VK_ACCESS_UNIFORM_READ_BIT;
+    vk->vkCmdPipelineBarrier(r->cmd, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, 0,
+                             0, NULL, 1, &barrier, 0, NULL);
+    return 1;
+}
+
+/* The materials' images, their chains and their constants; on a revision the grid's changed texels only. */
+static int terrain_material_upload(jpt_vk_renderer_t* r, const jpt_terrain_materials_t* m) {
+    if (!m || !m->map || !m->indices || !m->bin_side || !m->index_rows || !m->affine || !m->light || !m->side || !m->triangles) return 0;
+    if (!r->shaders[JPT_VK_SH_TERRAIN_MATERIAL_FRAG]) return 0;
+    if (r->terrain_mat_ready && r->terrain_mat_serial == m->serial && r->terrain_mat_side == m->side &&
+        r->terrain_mat_revision == m->revision)
+        return 1;
+    if (r->terrain_mat_ready && r->terrain_mat_serial == m->serial && r->terrain_mat_side == m->side) {
+        r->terrain_mat_use_frame = r->frame_seq + 1u;
+        if (m->dirty[2] > m->dirty[0] && m->dirty[3] > m->dirty[1]) {
+            const uint32_t y0 = m->dirty[1], y1 = m->dirty[3] < m->side ? m->dirty[3] : m->side;
+            const size_t pitch = (size_t)m->side * 2u;
+            if (y1 > y0) {
+                VkBuffer staging;
+                VkDeviceSize offset;
+                uint8_t* dst;
+                const size_t bytes = (y1 - y0) * pitch;
+                if (!ring_stage_alloc(r, bytes, &staging, &offset, &dst)) return 0;
+                memcpy(dst, m->light + y0 * pitch, bytes);
+                img_upload_job_t job = { r->terrain_mat[5].image, staging, offset, 0, y0, m->side, y1 - y0,
+                                         0, 0, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL };
+                end_scene_pass_for(r, JPT_VK_BREAK_TEXTURE_UPLOAD);
+                record_img_upload(r, r->cmd, &job);
+            }
+        }
+        if (!terrain_material_constants(r, m)) return 0;
+        r->terrain_mat_revision = m->revision;
+        if (m->uploaded) *m->uploaded = m->revision;
+        return 1;
+    }
+    /* Uploads and draws can still reference the old images in the current command buffer. */
+    if (r->terrain_mat_use_frame == r->frame_seq + 1u) return 0;
+    if (r->terrain_mat_use_frame) device_wait_idle(r);
+    destroy_terrain_material_images(r);
+    r->terrain_mat_use_frame = r->frame_seq + 1u;
+    if (!create_terrain_material_image(r, 0, m->bin_side + 1u, m->bin_side, 1, 1, VK_FORMAT_R32_UINT) ||
+        !create_terrain_material_image(r, 1, 1024, m->index_rows, 1, 1, VK_FORMAT_R32_UINT) ||
+        !create_terrain_material_image(r, 2, 4, m->triangles, 1, 1, VK_FORMAT_R32G32B32A32_SFLOAT) ||
+        !create_terrain_material_image(r, 3, m->material_side, m->material_side, m->material_levels, m->material_slices,
+                                       VK_FORMAT_B8G8R8A8_UNORM) ||
+        !create_terrain_material_image(r, 5, m->side, m->side, 1, 1, VK_FORMAT_R8G8_UNORM) ||
+        (m->base && m->base_side &&
+         !create_terrain_material_image(r, 4, m->base_side, m->base_side, m->base_levels, 1, VK_FORMAT_B8G8R8A8_UNORM))) {
+        return 0;
+    }
+    {
+        VkImageLayout layout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+        if (!upload_rgba_to_image_level(r, r->terrain_mat[0].image, &layout, 0, 0, 0, m->bin_side + 1u, m->bin_side,
+                                        0, m->map, (size_t)(m->bin_side + 1u) * m->bin_side * 4u) ||
+            !upload_rgba_to_image_level(r, r->terrain_mat[1].image, &layout, 0, 0, 0, 1024, m->index_rows, 0, m->indices,
+                                        (size_t)4096u * m->index_rows) ||
+            !upload_rgba_to_image_level(r, r->terrain_mat[2].image, &layout, 0, 0, 0, 4, m->triangles, 0, m->affine,
+                                        (size_t)4u * m->triangles * 16u) ||
+            !upload_rgba_to_image_level(r, r->terrain_mat[5].image, &layout, 0, 0, 0, m->side, m->side, 0, m->light,
+                                        (size_t)m->side * m->side * 2u)) {
+            return 0;
+        }
+    }
+    {
+        size_t texels = 0;
+        for (uint32_t i = 0; i < m->material_levels; ++i) {
+            const uint32_t w = level_extent(m->material_side, i);
+            texels += (size_t)w * w;
+        }
+        for (uint32_t slice = 0; slice < m->material_slices; ++slice) {
+            VkImageLayout layout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+            const uint32_t* chain = m->materials + (size_t)slice * texels;
+            uint32_t at = 0;
+            for (uint32_t i = 0; i < m->material_levels; ++i) {
+                const uint32_t w = level_extent(m->material_side, i);
+                const size_t bytes = (size_t)w * w * 4u;
+                if (!upload_rgba_to_image_level(r, r->terrain_mat[3].image, &layout, i, 0, 0, w, w, slice, chain + at,
+                                                bytes)) {
+                    return 0;
+                }
+                at += w * w;
+            }
+        }
+    }
+    if (m->base && m->base_side && !upload_terrain_material_levels(r, 4, m->base_side, m->base_side, m->base_levels,
+                                                                  m->base, 4u)) {
+        return 0;
+    }
+    if (!terrain_material_constants(r, m)) {
+        return 0;
+    }
+    r->terrain_mat_serial = m->serial;
+    r->terrain_mat_side = m->side;
+    r->terrain_mat_revision = m->revision;
+    r->terrain_mat_ready = 1;
+    r->terrain_mat_ds = VK_NULL_HANDLE;
+    if (m->uploaded) *m->uploaded = m->revision;
+    jpt_vk_log(&r->ctx, "terrain materials in GPU memory: %u triangles over %u materials of %u px, a %u grid", m->triangles,
+               m->material_slices, m->material_side, m->side);
+    return 1;
+}
+
+static VkDescriptorSet acquire_terrain_material_set(jpt_vk_renderer_t* r) {
+    vk_frame_rings_t* ring = &r->rings[r->sc.frame_index];
+    VkDescriptorSetAllocateInfo dsai;
+    VkDescriptorSet ds = VK_NULL_HANDLE;
+    VkDescriptorImageInfo images[6];
+    VkDescriptorBufferInfo ubo, fog;
+    VkWriteDescriptorSet writes[8];
+    const VkSampler samplers[6] = { r->nearest_clamp_sampler, r->nearest_clamp_sampler, r->nearest_clamp_sampler,
+                                    r->world_samplers[0], r->world_samplers[3], r->linear_clamp_sampler };
+    VkResult vr;
+    if (r->terrain_mat_ds != VK_NULL_HANDLE && r->terrain_mat_frame == r->frame_seq) return r->terrain_mat_ds;
+    if (ring->world_pool_count == 0 && !create_world_desc_pool(r, ring)) return VK_NULL_HANDLE;
+    memset(&dsai, 0, sizeof dsai);
+    dsai.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO;
+    dsai.descriptorSetCount = 1;
+    dsai.pSetLayouts = &r->terrain_mat_dsl;
+    for (;;) {
+        if (ring->world_pool_cur >= ring->world_pool_count) {
+            if (!create_world_desc_pool(r, ring)) return VK_NULL_HANDLE;
+        }
+        dsai.descriptorPool = ring->world_pools[ring->world_pool_cur];
+        vr = r->ctx.vk.vkAllocateDescriptorSets(r->ctx.device, &dsai, &ds);
+        if (vr == VK_SUCCESS) break;
+        if (vr == VK_ERROR_OUT_OF_POOL_MEMORY || vr == VK_ERROR_FRAGMENTED_POOL) {
+            ring->world_pool_cur++;
+            continue;
+        }
+        return VK_NULL_HANDLE;
+    }
+    memset(images, 0, sizeof images);
+    for (int i = 0; i < 6; ++i) {
+        images[i].sampler = samplers[i];
+        images[i].imageView = r->terrain_mat[i].view != VK_NULL_HANDLE ? r->terrain_mat[i].view : r->terrain_mat[5].view;
+        images[i].imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+    }
+    ubo.buffer = r->terrain_mat_ubo;
+    ubo.offset = 0;
+    ubo.range = 12u * 4u * 4u;
+    memset(writes, 0, sizeof writes);
+    for (int i = 0; i < 6; ++i) {
+        writes[i].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+        writes[i].dstSet = ds;
+        writes[i].dstBinding = i == 5 ? 7u : (uint32_t)i;
+        writes[i].descriptorCount = 1;
+        writes[i].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+        writes[i].pImageInfo = &images[i];
+    }
+    writes[6].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+    writes[6].dstSet = ds;
+    writes[6].dstBinding = 6;
+    writes[6].descriptorCount = 1;
+    writes[6].descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
+    writes[6].pBufferInfo = &ubo;
+    if (r->shade_buf != VK_NULL_HANDLE) {
+        fog.buffer = r->shade_buf;
+        fog.offset = SHADE_BYTES;
+        fog.range = SHADE_FOG_BYTES;
+        writes[7] = writes[6];
+        writes[7].dstBinding = 5;
+        writes[7].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+        writes[7].pBufferInfo = &fog;
+    }
+    r->ctx.vk.vkUpdateDescriptorSets(r->ctx.device, r->shade_buf != VK_NULL_HANDLE ? 8u : 7u, writes, 0, NULL);
+    r->terrain_mat_ds = ds;
+    r->terrain_mat_frame = r->frame_seq;
+    return ds;
+}
+
+/* A terrain fan with the world's original materials: tl.vert's clip-space mapping and terrain_material.frag. */
+static jpt_vk_draw_result_t terrain_material_draw(jpt_vk_renderer_t* r, const jpt_render_state_t* state,
+                                                  const jpt_terrain_draw_t* d) {
+    jpt_vk_pipeline_key_t key;
+    VkPipeline pipe;
+    vk_frame_rings_t* ring;
+    vk_world_push_t push;
+    VkViewport vp;
+    VkRect2D sc;
+    VkDescriptorSet ds;
+    VkDeviceSize vb_off, vb_bytes, ib_off, ib_bytes;
+    uint32_t index_count;
+    float bias;
+    uint32_t i;
+    if (!r->in_frame) return skip_draw(r, JPT_VK_SKIP_NO_FRAME);
+    if (!state || !d || !d->fan || d->count < 3 || d->count > 128 || state->water_mode || state->sky_mode || state->lit ||
+        state->shaded || !(d->scale_x > 0.0f) || !(d->scale_y > 0.0f))
+        return skip_draw(r, JPT_VK_SKIP_INVALID);
+    if (!terrain_material_upload(r, d->materials)) return skip_draw(r, JPT_VK_SKIP_INVALID);
+    ensure_scene_pass(r, 0, NULL, 0.0f, 0);
+    if (!r->in_scene_pass) return skip_draw(r, JPT_VK_SKIP_NO_FRAME);
+    jpt_vk_pipeline_key_from_state(state, JPT_PRIM_TRIANGLELIST, r->active_msaa,
+                                   (r->active_msaa > 1 ? JPT_VK_RP_SCENE_MSAA : JPT_VK_RP_SCENE) +
+                                       (r->water_mask_enabled ? 4 : 0),
+                                   r->ctx.gpu.has_fill_non_solid, &key);
+    key.shader_kind = JPT_VK_SHADER_TERRAIN_MATERIAL;
+    key.reserved[0] = key.reserved[1] = 0;
+    pipe = get_or_create_world_pipeline(r, &key);
+    if (pipe == VK_NULL_HANDLE) return skip_draw(r, JPT_VK_SKIP_NO_PIPELINE);
+    flush_batch(r);
+    ring = &r->rings[r->sc.frame_index];
+    vb_off = (ring->vb_used + 15u) & ~((VkDeviceSize)15u);
+    ib_off = (ring->ib_used + 15u) & ~((VkDeviceSize)15u);
+    vb_bytes = (VkDeviceSize)d->count * sizeof(vk_gpu_vertex_t);
+    index_count = (d->count - 2u) * 3u;
+    ib_bytes = (VkDeviceSize)index_count * sizeof(uint32_t);
+    if (vb_off + vb_bytes > JPT_VK_VB_SIZE || !ring->vb_alloc.mapped) return skip_draw(r, JPT_VK_SKIP_VERTEX_RING);
+    if (ib_off + ib_bytes > JPT_VK_IB_SIZE || !ring->ib_alloc.mapped) return skip_draw(r, JPT_VK_SKIP_INDEX_RING);
+    ds = acquire_terrain_material_set(r);
+    if (ds == VK_NULL_HANDLE) return skip_draw(r, JPT_VK_SKIP_INVALID);
+    {
+        uint32_t* indices = (uint32_t*)((uint8_t*)ring->ib_alloc.mapped + ib_off);
+        vk_gpu_vertex_t* dst = (vk_gpu_vertex_t*)((uint8_t*)ring->vb_alloc.mapped + vb_off);
+        if (expand_indices(indices, index_count, 0, JPT_PRIM_TRIANGLEFAN, d->count, NULL, NULL) != index_count)
+            return skip_draw(r, JPT_VK_SKIP_NO_INDICES);
+        for (i = 0; i < d->count; ++i) {
+            dst[i] = gpu_vertex(&d->fan[i], 0, d->scale_x, d->scale_y);
+            if (d->fog_slot != JPT_TERRAIN_NO_FOG && d->fog_slot < vertex_shade_fog.count && d->projection[4] > 0.0f &&
+                d->fan[i].rhw > 0.0f) {
+                const float depth = d->projection[4] / d->fan[i].rhw;
+                dst[i].specular = (dst[i].specular & 0x00FFFFFFu) |
+                                  (uint32_t)vertex_shade_fog_alpha(depth, d->fog_slot) << 24;
+            }
+        }
+    }
+    ring->vb_used = vb_off + vb_bytes;
+    ring->ib_used = ib_off + ib_bytes;
+    r->terrain_mat_use_frame = r->frame_seq + 1u;
+    world_push(r, state, &push);
+    world_viewport(r, &vp, &sc);
+    bias = depth_bias_for(state);
+    {
+        const jpt_vk_loader_t* vk = &r->ctx.vk;
+        vk->vkCmdBindPipeline(r->cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipe);
+        vk->vkCmdSetViewport(r->cmd, 0, 1, &vp);
+        vk->vkCmdSetScissor(r->cmd, 0, 1, &sc);
+        vk->vkCmdSetDepthBias(r->cmd, bias, 0.0f, 0.0f);
+        vk->vkCmdBindDescriptorSets(r->cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, r->terrain_mat_pl, 0, 1, &ds, 0, NULL);
+        vk->vkCmdPushConstants(r->cmd, r->terrain_mat_pl, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0,
+                               sizeof push, &push);
+        vk->vkCmdBindVertexBuffers(r->cmd, 0, 1, &ring->vb_buf, &vb_off);
+        vk->vkCmdBindIndexBuffer(r->cmd, ring->ib_buf, ib_off, VK_INDEX_TYPE_UINT32);
+        vk->vkCmdDrawIndexed(r->cmd, index_count, 1, 0, 0, 0);
+    }
+    r->world_bound_valid = 0;
+    r->scene_has_draws = 1;
+    if (state->z_write) r->scene_has_depth_draws = 1;
+    r->stats.draws++;
+    r->stats.draw_calls_recorded++;
+    r->stats.triangles += index_count / 3u;
+    return JPT_VK_DRAW_SUBMITTED;
+}
+
+jpt_vk_draw_result_t jpt_vk_renderer_terrain_draw(jpt_vk_renderer_t* r, const jpt_render_state_t* state, const jpt_terrain_draw_t* d) {
+    jpt_render_state_t page_state;
+    const jpt_vk_loader_t* vk;
+    jpt_vk_pipeline_key_t key;
+    VkPipeline pipe;
+    vk_frame_rings_t* ring;
+    vk_world_push_t push;
+    vk_terrain_instance_t inst;
+    VkViewport vp;
+    VkRect2D sc;
+    VkImageView views[16], tex_view;
+    VkDescriptorSet ds;
+    VkDeviceSize off;
+    const vk_tex_slot_t* tex_slot;
+    uint32_t tex_bl = 0;
+    int bindless = 0;
+    float bias;
+    if (!r) return JPT_VK_SKIP_INVALID;
+    if (d && d->materials && d->fan) return terrain_material_draw(r, state, d);
+    if (d && d->fan) {
+        if (!r->in_frame || !state || state->water_mode || state->sky_mode || state->lit || state->shaded ||
+            d->count < 3 || d->count > 128 || !d->page || !(d->scale_x > 0) || !(d->scale_y > 0))
+            return skip_draw(r, JPT_VK_SKIP_INVALID);
+        page_state = *state;
+        page_state.texture_id = terrain_texture(r, d->page, d->serial);
+        if (!page_state.texture_id) return skip_draw(r, JPT_VK_SKIP_INVALID);
+        page_state.has_texture = 1;
+        page_state.tex_addr_u = page_state.tex_addr_v = 3u;
+        return jpt_vk_renderer_draw_scaled(r, &page_state, JPT_PRIM_TRIANGLEFAN, d->fan, d->count, NULL, 0,
+                                           d->scale_x, d->scale_y);
+    }
+    if (!state || !d || !d->count || d->count % 3u || state->water_mode || state->sky_mode || state->lit || state->shaded ||
+        r->terrain_vb == VK_NULL_HANDLE || d->serial != r->terrain_serial || (uint64_t)d->first + d->count > r->terrain_index_count ||
+        r->shade_buf == VK_NULL_HANDLE || (d->fog_slot != JPT_TERRAIN_NO_FOG && d->fog_slot >= r->shade_fog_count) ||
+        !(d->scale_x > 0.0f) || !(d->scale_y > 0.0f))
+        return skip_draw(r, JPT_VK_SKIP_INVALID);
+    if (!r->in_frame) return skip_draw(r, JPT_VK_SKIP_NO_FRAME);
+    if (d->materials) {
+        if (d->page || !terrain_material_upload(r, d->materials)) return skip_draw(r, JPT_VK_SKIP_INVALID);
+        page_state = *state;
+        page_state.texture_id = 0;
+        page_state.has_texture = 0;
+        state = &page_state;
+    } else if (d->page) {
+        page_state = *state;
+        page_state.texture_id = terrain_texture(r, d->page, d->serial);
+        if (!page_state.texture_id) return skip_draw(r, JPT_VK_SKIP_INVALID);
+        page_state.has_texture = 1;
+        page_state.tex_addr_u = page_state.tex_addr_v = 3u;
+        state = &page_state;
+    }
+    tex_slot = lookup_tex_slot(r, state);
+    if (state->has_texture && !tex_slot) return skip_draw(r, JPT_VK_SKIP_INVALID);
+    count_draw_state(r, state, JPT_PRIM_TRIANGLELIST, d->count);
+    ensure_scene_pass(r, 0, NULL, 0.0f, 0);
+    if (!r->in_scene_pass) return skip_draw(r, JPT_VK_SKIP_NO_FRAME);
+    jpt_vk_pipeline_key_from_state(state, JPT_PRIM_TRIANGLELIST, r->active_msaa,
+                                   (r->active_msaa > 1 ? JPT_VK_RP_SCENE_MSAA : JPT_VK_RP_SCENE) + (r->water_mask_enabled ? 4 : 0),
+                                   r->ctx.gpu.has_fill_non_solid, &key);
+    if (key.shader_kind != JPT_VK_SHADER_FIXED ||
+        (r->ao_level != JPT_AO_OFF && ao_overlay_draw(key.z_write, state->alpha_blend, state->src_blend, state->dst_blend,
+                                                      d->materials != NULL || tex_slot != NULL, tex_slot && tex_slot->alpha_graded)))
+        return skip_draw(r, JPT_VK_SKIP_INVALID);
+    if (d->materials) {
+        key.shader_kind = JPT_VK_SHADER_TERRAIN_MATERIAL;
+        key.reserved[0] = 0;
+    } else if (r->bindless) {
+        bindless = !tex_slot || (tex_bl = bindless_index_of(r, tex_slot)) != 0;
+        if (!bindless) {
+            tex_bl = 0;
+            r->stats.bindless_fallback_draws++;
+        }
+        key.reserved[0] = (uint8_t)bindless;
+    }
+    key.reserved[1] = 2;
+    key.depth_kept = d->keep_depth ? 1u : 0u;
+    pipe = get_or_create_world_pipeline(r, &key);
+    if (pipe == VK_NULL_HANDLE) return skip_draw(r, JPT_VK_SKIP_NO_PIPELINE);
+    flush_batch(r);
+    ring = &r->rings[r->sc.frame_index];
+    off = (ring->vb_used + 15u) & ~((VkDeviceSize)15u);
+    if (off + sizeof inst > JPT_VK_VB_SIZE || !ring->vb_alloc.mapped) return skip_draw(r, JPT_VK_SKIP_VERTEX_RING);
+    world_push(r, state, &push);
+    world_viewport(r, &vp, &sc);
+    bias = depth_bias_for(state);
+    tex_view = view_of(r, tex_slot);
+    for (uint32_t i = 0; i < 16u; i++) views[i] = r->pools[0].view;
+    if (!bindless && tex_view != VK_NULL_HANDLE) views[0] = tex_view;
+    {
+        const float* m = d->transform;
+        const float rows[6][4] = {
+            { m[0], m[3], m[6], m[9] },
+            { m[1], m[4], m[7], m[10] },
+            { m[2], m[5], m[8], m[11] },
+            { d->projection[0], d->projection[1] + d->offset[0], d->projection[2], d->projection[3] + d->offset[1] },
+            { d->projection[4], d->depth_cap, d->near_y, d->far_y },
+            { d->uv[0], d->uv[1], d->uv[2], d->uv[3] },
+        };
+        memcpy(inst.rows, rows, sizeof inst.rows);
+        inst.misc[0] = bindless ? encode_layer_word(r, state, tex_slot, 0, tex_bl) : encode_layer_word(r, state, tex_slot, 0, 0);
+        inst.misc[1] = d->fog_slot;
+        memcpy(&inst.misc[2], &d->scale_x, 4);
+        memcpy(&inst.misc[3], &d->scale_y, 4);
+        for (unsigned i = 0; i < JPT_TERRAIN_CLIP_PLANES; ++i) jpt_terrain_clip_plane(d, i, inst.edges[i]);
+        inst.extra[0] = jpt_terrain_depth_scale(d);
+        inst.extra[1] = inst.extra[2] = inst.extra[3] = 0.0f;
+    }
+    ds = d->materials ? acquire_terrain_material_set(r) : acquire_world_descriptor_set(r, views);
+    if (ds == VK_NULL_HANDLE) return skip_draw(r, JPT_VK_SKIP_INVALID);
+    memcpy((uint8_t*)ring->vb_alloc.mapped + off, &inst, sizeof inst);
+    ring->vb_used = off + sizeof inst;
+    vk = &r->ctx.vk;
+    {
+        const VkPipelineLayout layout = d->materials ? r->terrain_mat_pl : bindless ? r->bindless_pl : r->world_pl;
+        const VkDescriptorSet sets[2] = { ds, r->bindless_set };
+        const VkBuffer buffers[2] = { r->terrain_vb, ring->vb_buf };
+        const VkDeviceSize offsets[2] = { 0, off };
+        vk->vkCmdBindPipeline(r->cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipe);
+        vk->vkCmdSetViewport(r->cmd, 0, 1, &vp);
+        vk->vkCmdSetScissor(r->cmd, 0, 1, &sc);
+        vk->vkCmdSetDepthBias(r->cmd, bias, 0.0f, 0.0f);
+        vk->vkCmdBindDescriptorSets(r->cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, layout, 0, bindless ? 2u : 1u, sets, 0, NULL);
+        vk->vkCmdPushConstants(r->cmd, layout, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof push, &push);
+        vk->vkCmdBindVertexBuffers(r->cmd, 0, 2, buffers, offsets);
+        vk->vkCmdBindIndexBuffer(r->cmd, r->terrain_ib, 0, VK_INDEX_TYPE_UINT32);
+        vk->vkCmdDrawIndexed(r->cmd, d->count, 1, d->first, 0, 0);
+        r->world_bound_valid = !d->materials;
+        r->world_bound_bindless = bindless;
+        r->world_bound_pipe = pipe;
+        r->world_bound_vp = vp;
+        r->world_bound_sc = sc;
+        r->world_bound_bias = bias;
+        r->world_bound_ds = ds;
+        r->world_bound_push = push;
+    }
+    r->scene_has_draws = 1;
+    if (state->z_write) r->scene_has_depth_draws = 1;
+    r->stats.draws++;
+    r->stats.draw_calls_recorded++;
+    r->stats.triangles += d->count / 3u;
+    if (bindless) r->stats.bindless_draws++;
     return JPT_VK_DRAW_SUBMITTED;
 }
 

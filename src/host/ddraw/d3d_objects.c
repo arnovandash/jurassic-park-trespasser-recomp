@@ -862,11 +862,23 @@ static HRESULT STDMETHODCALLTYPE dv_MultiplyTransform(IDirect3DDevice3* This, D3
     D3D_RETURN(DD_OK);
 }
 
+static int (*s_draw_skip)(uint32_t type, uint32_t fvf, uint32_t vertices_va, uint32_t count);
+
+void d3d_set_draw_skip(int (*skip)(uint32_t type, uint32_t fvf, uint32_t vertices_va, uint32_t count)) { s_draw_skip = skip; }
+
+d3d_device_t* d3d_device_of(const void* iface) {
+    return iface && ((const dd_face_t*)iface)->vtbl == &s_device3_vtbl ? DEV(iface) : NULL;
+}
+
+
 static HRESULT STDMETHODCALLTYPE dv_DrawPrimitive(IDirect3DDevice3* This, D3DPRIMITIVETYPE type, DWORD fvf, LPVOID vertices,
                                                   DWORD count, DWORD flags) {
     (void)flags;
     D3D_METHOD("IDirect3DDevice3::DrawPrimitive");
     if (!vertices) D3D_RETURN(DDERR_INVALIDPARAMS);
+    /* Guest addresses are host addresses in this host (RECOMP_FLAT_MEMORY). */
+    if (s_draw_skip && s_draw_skip((uint32_t)type, (uint32_t)fvf, (uint32_t)(uintptr_t)vertices, (uint32_t)count)) D3D_RETURN(DD_OK);
+
     D3D_RETURN(d3dr_draw(DEV(This), (int)type, fvf, vertices, count, NULL, 0));
 }
 

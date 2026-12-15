@@ -21,6 +21,7 @@ static struct {
     int applied;
     int relative_mismatch_logged;
     int first_relative_logged;
+    int travel_valid, travel_x, travel_y;
     guest_ui_view_t view;
     float sensitivity;
     mouse_scale_t scale;
@@ -65,6 +66,7 @@ void lx_mouse_set_sensitivity(float value) {
 
 void lx_mouse_set_focus(int focused) {
     S.focused = focused != 0;
+    S.travel_valid = 0;
     lx_mouse_update();
 }
 
@@ -100,6 +102,7 @@ void lx_mouse_update(void) {
     long x, y;
     int width, height, client_w = 0, client_h = 0;
     lx_display_mode_t mode = lx_screen_mode();
+    if (state != before) S.travel_valid = 0;
     if (!lx_screen_window_is_open()) {
         S.state = state;
         return;
@@ -156,6 +159,21 @@ int lx_mouse_motion(long dx, long dy, long* x, long* y) {
         lx_log("Linux mouse", "relative motion reached guest (dx=%ld dy=%ld -> cursor=%ld,%ld)", sx, sy, *x, *y);
     }
     return moved;
+}
+
+void lx_mouse_pad_motion(int dx, int dy) {
+    long x, y;
+    lx_mouse_update();
+    lx_user32_cursor_get(&x, &y);
+    if (pointer_add_relative(S.state, &x, &y, dx, dy)) lx_user32_cursor_set((int)x, (int)y);
+}
+
+int lx_mouse_travel(int x, int y, int* dx, int* dy) {
+    int known = S.travel_valid;
+    if (input_captured(S.state)) return 0;
+    *dx = x - S.travel_x, *dy = y - S.travel_y;
+    S.travel_x = x, S.travel_y = y, S.travel_valid = 1;
+    return known;
 }
 
 int lx_mouse_cursor_virtual(void) { return input_cursor_virtual(S.state); }

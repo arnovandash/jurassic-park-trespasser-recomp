@@ -175,6 +175,18 @@ Write-Output "RESULT code=$code same=$($before -eq (Get-State)) passed=$($output
     foreach ($row in @(Get-FeatureParity $parityContract $windowsMap $linuxDown $true $false 'BLOCKED: WSL unavailable')) { $linuxDown[$row.Id] = $row }
     Check ($linuxDown['both'].Linux -eq 'BLOCKED' -and $linuxDown['both'].Parity -eq 'BLOCKED' -and $linuxDown['both'].Reason -match 'WSL unavailable') 'parity: without WSL no Linux row is PASS and the reason is named'
 
+    . (Join-Path $root 'tools\_test_runner.ps1')
+    $noDriver = 'vulkan_render_tests: 5 checks, 0 failures (GPU fixtures skipped: vkCreateInstance failed: VK_ERROR_INCOMPATIBLE_DRIVER (-9))'
+    Check ((Get-GpuSkipState 0 @($noDriver)) -eq 'SKIPPED' -and (Get-GpuSkipState 1 @($noDriver)) -eq 'SKIPPED') 'gpu: no Vulkan driver is SKIPPED in the full and the draw-only mode'
+    Check ((Get-GpuSkipState 0 @('video_vulkan_tests: 0 checks, 0 failures (GPU fixtures skipped: no Vulkan physical devices found)')) -eq 'SKIPPED') 'gpu: no Vulkan device is SKIPPED'
+    Check ((Get-GpuSkipState 1 @('FAIL tests/x.c:1: ui', $noDriver)) -eq 'FAIL') 'gpu: a failed assertion beside a missing driver is FAIL'
+    Check ((Get-GpuSkipState 139 @($noDriver)) -eq 'FAIL' -and (Get-GpuSkipState 124 @($noDriver)) -eq 'FAIL') 'gpu: a crash or a timeout is FAIL'
+    Check ((Get-GpuSkipState 0 @('vulkan_render_tests: 5 checks, 0 failures (GPU fixtures skipped: vkCreateInstance failed: VK_ERROR_OUT_OF_HOST_MEMORY (-1))')) -eq 'FAIL') 'gpu: another Vulkan error is FAIL'
+    Check ((Get-GpuSkipState 0 @('vulkan_render_tests: 90 checks, 0 failures')) -eq '') 'gpu: a run that drew is left to the exit code'
+    $gpuMap = @{ a = [pscustomobject]@{ Status = 'SKIPPED' } }
+    $gpuRow = @(Get-FeatureParity $parityContract $windowsMap $gpuMap $true $true '')[0]
+    Check ($gpuRow.Linux -eq 'BLOCKED' -and $gpuRow.Parity -eq 'BLOCKED') 'parity: SKIPPED is BLOCKED, not PASS'
+
     # The job policy, the scheduler, the progress and the history in this process, on simulated time and
     # processes, then on a few real processes.
     & {

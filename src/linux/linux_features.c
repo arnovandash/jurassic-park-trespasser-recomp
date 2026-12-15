@@ -20,6 +20,8 @@
 #include "l10n.h"
 #include "level_actions.h"
 #include "linux_d3d.h"
+#include "stable_terrain.h"
+#include "texhw_guest.h"
 #include "linux_display.h"
 #include "linux_gamepad.h"
 #include "linux_guest_ui.h"
@@ -122,6 +124,11 @@ void host_post_key(unsigned vk) {
 }
 
 void host_overlay_changed(void) { lx_gamepad_overlay_changed(); }
+
+static void panel_input_changed(void) {
+    lx_mouse_update();
+    lx_gamepad_overlay_changed();
+}
 
 void host_post_key_up(unsigned vk) {
     lx_event_t ev;
@@ -272,7 +279,10 @@ int lx_features_start(const jpt_config_t* cfg, const char* game_dir, const char*
         terrain_quality_set_render_height(lx_display_hardware_mode().height);
     }
     terrain_quality_install();
-    engine_limits_install(lx_d3d_hardware());
+    stable_terrain_install(lx_d3d_hardware() ? lx_d3d_draw_terrain : NULL, texhw_terrain_lights);
+    stable_terrain_set_scene_target(lx_d3d_scene_surface);
+    lx_d3d_set_draw_skip(stable_terrain_skip_draw);
+    engine_limits_install(lx_d3d_hardware(), cfg->texture_filter != JPT_FILTER_ORIGINAL);
     engine_heaps_install();
     if (!s_lifted_kernels) {
         guest_kernels_install();
@@ -287,7 +297,7 @@ int lx_features_start(const jpt_config_t* cfg, const char* game_dir, const char*
     lx_prompts_install();
     lx_frontend_install();
     lx_ui_canvas_install();
-    debug_menu_set_hooks(lx_mouse_update, lx_panel_hits);
+    debug_menu_set_hooks(panel_input_changed, lx_panel_hits);
     lx_features_install_cinput();
     lx_gdi_set_text_boost(loc_text_active);
     lx_gdi_set_text_layer(lx_game_text_drawing);

@@ -10,6 +10,12 @@ licence allows and it says so in the file; everything else listed here was a ref
 | [sp00nznet/pcrecomp](https://github.com/sp00nznet/pcrecomp) | the static recompiler and its runtime (fetched, patched in `patches/pcrecomp`) |
 | [sp00nznet/trespasser](https://github.com/sp00nznet/trespasser) | the first reconnaissance of the target |
 
+## Original engine source and OpenTrespasser (behaviour only)
+
+| Reference | Used for |
+|---|---|
+| OpenTrespasser/JurassicParkTrespasser initial revision `946b2a494369429fa5d95f55b7b958c6b689aac6` and commit `081c826b723a5fef2b318009fdaf13a27af908a5`, read from the local extracted copies only | confirming placement transforms (`GroffIO.cpp::pr3Presence`, `Transform/Rotate.hpp/.cpp`), PID texture-entry layout and 16-bit bump pixels (`Loader/ImageLoader.hpp`, `Loader/LoadTexture.cpp`, `Loader/TextureManager.cpp`, `Renderer/Primitives/FastBump.hpp`, `View/Pixel.cpp`), terrain texture/material sizing (`GeomDBase/TerrainTexture.cpp`), terrain lighting (`GeomDBase/WaveletQuadTree.cpp::d3GetNormal`), and terrain shadows (`Renderer/Shadow.cpp`). The history audit of renderer defects also inspected the `TexturePackSurface` link handling (`Loader/TexturePackSurface.cpp`), `CClut` construction/copy/destruction (`View/Clut.cpp`) and `CBumpAnglePair` angle conversion (`Renderer/Primitives/FastBump.hpp`): these classes are not part of the host implementation, whose lifetime, colour-table and lighting rules were confirmed against the retail binary and native tests. No code was copied; the port's implementations were written and verified independently. |
+
 ## Audio and Smacker portability
 
 | Reference | Kind | Used for |

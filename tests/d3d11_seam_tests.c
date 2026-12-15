@@ -22,6 +22,7 @@
 #include "jpt_config.h"
 #include "render_host.h"
 #include "texture_gpu_policy.h"
+#include "terrain_material_fixture.h"
 #include "vertex_shade_cases.h"
 
 extern int g_stub_frames_allowed;
@@ -1130,10 +1131,56 @@ static void test_render_thread(void) {
     d3d11_seam_stop();
 }
 
-int main(void) {
+static int recreate_ground_device(void* context) {
+    (void)context;
+    d3d11_seam_stop();
+    release_device();
+    return start(LEGACY_W, LEGACY_H, 1, D3DR_FILTER_POINT, JPT_AO_OFF, 0);
+}
+
+static int native_seam(void* context, const jpt_terrain_mesh_t* mesh, jpt_terrain_draw_t* draw,
+                       jpt_terrain_draw_t* redraw, uint8_t* pixels) {
+    static int route;
+    jpt_render_state_t state = flat_state();
+    (void)context;
+    if (!draw->fan && !route) {
+        d3d11_seam_stop();
+        release_device();
+        if (!start(2560, 1440, 8, D3DR_FILTER_BILINEAR, JPT_AO_MEDIUM, 1)) return 0;
+        if (!open_frame(2560, 1440, 0xFF000000u) || !present_full(2560, 1440, NULL, 0, 0)) return 0;
+        if (!d3d11_seam_terrain_mesh(mesh)) return 0;
+        d3d11_seam_shade_fog(&vertex_shade_fog.tables[0][0], &vertex_shade_fog.params[0].base, vertex_shade_fog.count);
+        route = 1;
+    } else if (draw->fan && route) {
+        if (!recreate_ground_device(context)) return 0;
+        route = 0;
+    }
+    state.z_enable = state.z_write = 1;
+    state.z_func = CMP_GREATEREQUAL;
+    state.tex_addr_u = state.tex_addr_v = 1;
+    const unsigned w = route ? 2560u : LEGACY_W, h = route ? 1440u : LEGACY_H;
+    if (route) {
+        d3d11_seam_ao_params(JPT_AO_MEDIUM, 1);
+        state.tex_min_filter = state.tex_mag_filter = TFILTER_LINEAR;
+        state.fog_enable = 1;
+        state.fog_color = AO_FOG;
+    }
+    if (!open_frame(w, h, 0xFF000000u)) return 0;
+    const int drawn = d3d11_seam_terrain_draw(&state, draw) && (!redraw || d3d11_seam_terrain_draw(&state, redraw));
+    if (!present_full(w, h, NULL, 0, 0) || !drawn || g_back_w != w || g_back_h != h) return 0;
+    if (route) CHECK(d3d11rt_threaded(), "IJ terrain render thread");
+    const uint32_t* crop = g_back + (route ? 240u * w + 1536u : 0u);
+    for (unsigned y = 0; y < LEGACY_H; ++y)
+        memcpy(pixels + 4u * y * LEGACY_W, crop + y * w, LEGACY_W * 4u);
+    return 1;
+}
+
+int main(int argc, char** argv) {
     uint64_t green = 0, white;
     unsigned first;
+    const int terrain_only = argc == 2 && !strcmp(argv[1], "--ij");
     test_before_start();
+    if (terrain_only) goto terrain;
     if (!start(640, 480, 1, D3DR_FILTER_POINT, JPT_AO_OFF, 0)) {
         printf("FAIL: no WARP Direct3D 11 device could be created\n");
         return 1;
@@ -1171,6 +1218,10 @@ int main(void) {
     test_msaa();
     test_texture_filtering();
     test_render_thread();
+terrain:
+    if (!start(LEGACY_W, LEGACY_H, 1, D3DR_FILTER_POINT, JPT_AO_OFF, 0)) return 1;
+    CHECK(tf_terrain_activation(native_seam, NULL, 2, 1, recreate_ground_device), "D3D11 seam retail terrain activation and light");
+    d3d11_seam_stop();
     release_device();
     free(g_back);
 

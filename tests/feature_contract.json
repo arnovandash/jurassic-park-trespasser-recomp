@@ -3,6 +3,50 @@
  "comment": "Every feature of the port, per platform. A feature is global (it must behave the same on Windows and Linux), windows or linux (it exists on one platform only, and the other says PLATFORM_ONLY with the reason). shared evidence is a suite that runs on both platforms and must pass on both; windows and linux evidence are suites of one platform. A platform status is PASS (every evidence suite exists, names the feature, and passed in this run), FAIL, BLOCKED (with the reason: nothing proves it on that platform yet) or PLATFORM_ONLY. A global feature whose two platforms differ fails the gate: tools\\test.ps1 prints FEATURE and FEATURE_PARITY lines for each one.",
  "features": [
   {
+   "id": "continuous-3d",
+   "name": "Continuous 3D geometry and image cache selection",
+   "owner": "graphics",
+   "scope": "global",
+   "requirement": "none",
+   "shared": [
+    {
+     "suite": "geometry_bridge_tests",
+     "file": "tests/geometry_bridge_tests.c",
+     "pattern": "test_continuous"
+    }
+   ],
+   "windows": {
+    "status": "PASS",
+    "evidence": [
+     {
+      "suite": "win64:geometry_bridge_tests",
+      "file": "tests/geometry_bridge_tests.c",
+      "pattern": "test_continuous"
+     },
+     {
+      "suite": "win64:linux_overrides_tests",
+      "file": "tests/linux_overrides_tests.c",
+      "pattern": "body_continuous_submit"
+     },
+     {
+      "suite": "engine_heaps_tests",
+      "file": "tests/engine_heaps_tests.c",
+      "pattern": "test_continuous_scene"
+     }
+    ]
+   },
+   "linux": {
+    "status": "PASS",
+    "evidence": [
+     {
+      "suite": "linux_overrides_tests",
+      "file": "tests/linux_overrides_tests.c",
+      "pattern": "body_continuous_submit"
+     }
+    ]
+   }
+  },
+  {
    "id": "geometry-bridge",
    "name": "Native world-space geometry bridge",
    "owner": "graphics",
@@ -3425,7 +3469,18 @@
    "owner": "render",
    "scope": "global",
    "requirement": "none",
-   "shared": [],
+   "shared": [
+    {
+     "suite": "geometry_bridge_tests",
+     "file": "tests/geometry_bridge_tests.c",
+     "pattern": "test_stable_terrain_hooks"
+    },
+    {
+     "suite": "vulkan_render_tests",
+     "file": "tests/vulkan_render_tests.c",
+     "pattern": "tf_terrain_activation"
+    }
+   ],
    "windows": {
     "status": "PASS",
     "evidence": [
@@ -3438,6 +3493,16 @@
       "suite": "patch117_tests",
       "file": "tests/patch117_tests.c",
       "pattern": "(?i)terrain|TrrPixelTol"
+     },
+     {
+      "suite": "ao_fog_tests",
+      "file": "tests/ao_fog_tests.c",
+      "pattern": "tf_terrain_activation"
+     },
+     {
+      "suite": "win64:d3d11_seam_tests",
+      "file": "tests/d3d11_seam_tests.c",
+      "pattern": "tf_terrain_activation"
      }
     ]
    },

@@ -126,7 +126,7 @@ static int lit_memory(void) {
     return L.polygons && L.points && L.vertices;
 }
 
-static int read_lights(jpt_lit_lights_t* out) {
+static int read_lights(jpt_lit_lights_t* out, int terrain) {
     const uint32_t head = MEM32(ACTIVE_LIGHTS);
     uint32_t node, instance, render, light, presence, vtable;
     memset(out, 0, sizeof *out);
@@ -135,6 +135,10 @@ static int read_lights(jpt_lit_lights_t* out) {
         if (!node || !guest_readable(node, NODE_VALUE + WORD) || !(instance = MEM32(node + NODE_VALUE)) || !guest_read32(instance + INSTANCE_RENDER, &render) || !render) return 0;
         if (!guest_read32(render + RENDER_LIGHT, &light) || !light || !guest_readable(light, LIGHT_INTENSITY + WORD)) return 0;
         vtable = MEM32(light);
+        {
+            const float intensity = rdf(light + LIGHT_INTENSITY);
+            if (!vtable || !isfinite(intensity) || intensity < 0.0f || intensity > 1.0f) return 0;
+        }
         if (vtable == VT_AMBIENT) out->ambient += rdf(light + LIGHT_INTENSITY) * (1.0f - out->ambient);
         presence = MEM32(light + LIGHT_PRESENCE);
         if (vtable == VT_DIRECTIONAL && out->count < JPT_LIT_LIGHTS_MAX && presence && guest_readable(presence, PRESENCE_TURN + (uint32_t)sizeof(float[4]))) {
@@ -145,7 +149,7 @@ static int read_lights(jpt_lit_lights_t* out) {
             towards[1] = -2.0f * (y * z - c * x) * LIGHT_LENGTH;
             towards[2] = -2.0f * (c * c - 0.5f + z * z) * LIGHT_LENGTH;
             out->light[out->count++].strength = rdf(light + LIGHT_INTENSITY);
-        }
+        } else if (terrain && vtable != VT_AMBIENT) return 0;
         node = MEM32(node);
     }
     return node == head;
@@ -169,7 +173,7 @@ static void lit_frame(void) {
     if (L.count) memset(L.polygons, 0, LIT_POLYGONS * sizeof *L.polygons);
     if (L.point_count) memset(L.points, 0, LIT_POINTS * sizeof *L.points);
     L.count = L.vertex_count = L.point_count = 0;
-    L.usable = jpt_texhw_normals() && lit_memory() && read_view() && read_lights(&lights) && jpt_lit_combine(&lights, &L.bump);
+    L.usable = jpt_texhw_normals() && lit_memory() && read_view() && read_lights(&lights, 0) && jpt_lit_combine(&lights, &L.bump);
     if (L.usable && !L.logged++)
         host_log("custom-level", "texhw: normal maps in use; light of strength %.2f towards %.2f, %.2f, %.2f, ambient %.2f, of %d light(s)", L.bump.strength, L.bump.towards[0], L.bump.towards[1],
                  L.bump.towards[2], L.bump.ambient, lights.count);
@@ -223,6 +227,18 @@ static int read_surface(uint32_t texture, lit_polygon_t* p) {
     p->draw.dark = MEM32(table + TABLE_DARK) & 0xFFFFFFu;
     p->draw.full = MEM32(table + TABLE_FULL) & 0xFFFFFFu;
     return p->material.diffuse > 0.0f && p->shade.exponent > 0.0f;
+}
+
+int texhw_terrain_lights(uint32_t texture, jpt_lit_lights_t* lights, float* diffuse, float gamma[514]) {
+    lit_polygon_t p;
+    if (!guest_readable(GAMMA, GAMMA_SCALE + WORD) || !read_surface(texture, &p) ||
+        p.material.specular != 0 || p.material.emissive != 0 || p.material.diffuse > 1) return 0;
+    /* A light the shaders cannot use must not cost the ground its deterministic sun and ambient. */
+    if (!read_lights(lights, 1) && !read_lights(lights, 0)) return 0;
+    if (!lights->count && !lights->ambient) return 0;
+    *diffuse = p.material.diffuse;
+    memcpy(gamma, (const void*)ADDR(GAMMA), GAMMA_EXPONENT);
+    return 1;
 }
 
 static void lit_add(uint32_t polygon, int normal) {

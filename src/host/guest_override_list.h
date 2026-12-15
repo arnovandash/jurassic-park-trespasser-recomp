@@ -51,6 +51,7 @@ GUEST_OVERRIDE(00478A30, REQUIRED) /* CPartition::bFlagCacheable (engine_limits.
 GUEST_OVERRIDE(0048F760, OPTIONAL) /* mesh points to camera space (geometry_kernels.c) */
 GUEST_OVERRIDE(00492200, REQUIRED) /* CTextureNode::SetTextureMemSize (engine_limits.c) */
 GUEST_OVERRIDE(0049E530, REQUIRED) /* CQuadRootTIN::Update (terrain_quality.c) */
+GUEST_OVERRIDE(0049FB30, OPTIONAL) /* terrain triangle texture and its node (stable_terrain.c) */
 GUEST_OVERRIDE(004EDFA0, REQUIRED) /* physics box set-up, official Patch 1.1 fix (patch117_physics.c) */
 GUEST_OVERRIDE(004F0960, REQUIRED) /* jump hand-off, official Patch 1.1 fix (patch117_player.c) */
 GUEST_OVERRIDE(004F3FB0, REQUIRED) /* Pelvic_IDOF (physics_fixes.c) */
@@ -88,6 +89,8 @@ GUEST_OVERRIDE(0057DB50, REQUIRED) /* bump primitive, perspective (cpu_polygons.
 GUEST_OVERRIDE(005F80B0, OPTIONAL) /* CInput::tinReadDefaultControls (gamepad.c) */
 GUEST_OVERRIDE(005F8A20, REQUIRED) /* pHeapAlloc (engine_heaps.c) */
 GUEST_OVERRIDE(005F8B10, REQUIRED) /* pvCommitMem (engine_heaps.c) */
+GUEST_OVERRIDE(005FA530, REQUIRED) /* texture pool split, kept inside its reservation (engine_heaps.c) */
+GUEST_OVERRIDE(005FA870, REQUIRED) /* texture pool commit, kept inside its reservation (engine_heaps.c) */
 GUEST_OVERRIDE(00606630, OPTIONAL) /* CWorld::bLoadScene (level_actions.c) */
 GUEST_OVERRIDE(00607E90, OPTIONAL) /* CWorld::DeferredLoad, CE level transitions (script_engine.c) */
 GUEST_OVERRIDE(0060E3F0, OPTIONAL) /* water texture rows (water_kernels.c) */

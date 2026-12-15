@@ -12,16 +12,6 @@
 #define FRAME_FROM_CAMERA 0x22Cu /* ShadowLighting builds its camera in its own frame */
 
 typedef struct {
-    uint32_t material, start_ramp, end_ramp, end_depth, reflection, rows, depths;
-    float shade_scale, shade_offset, hilite_scale, hilite_offset;
-    uint32_t shaded_rows;
-    float start, most;
-    uint32_t table, translated_table, pixel_bytes, ramp_shift, depth_shift, entries, terrain, unused, palette, format_vtable,
-        format_palette;
-    uint8_t bits, channels[6], pad;
-} guest_clut_t;
-
-typedef struct {
     uint32_t saved_ebp, return_slot, raster, shear_x, shear_y, light_level, moving, fixed;
 } shadow_frame_t;
 

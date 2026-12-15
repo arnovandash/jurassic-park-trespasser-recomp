@@ -156,7 +156,7 @@ add_library(jpt_common_linux STATIC
   src/common/jpt_reg_store.c src/common/jpt_sync.c src/common/jpt_renderer.c src/common/jpt_present_policy.c
   src/common/jpt_render_queue.c src/common/jpt_worker_pool.c src/common/jpt_blob_cache.c src/common/jpt_frame_pacer.c src/common/jpt_perf_policy.c)
 target_include_directories(jpt_common_linux PUBLIC src/common)
-target_sources(jpt_common_linux PRIVATE src/common/jpt_geometry_bridge.c src/common/jpt_guest_dep.c)
+target_sources(jpt_common_linux PRIVATE src/common/jpt_geometry_bridge.c src/common/jpt_guest_dep.c src/common/jpt_wtd.c)
 if(WIN32)
   target_sources(jpt_common_linux PRIVATE src/compat/win64/posix_win.c)
   # jpt_gpu.c and the launcher name the graphics cards through DXGI, as the x86 program does.
@@ -229,16 +229,20 @@ set(JPT_STREAM_SOURCES src/host/file_readahead.c src/host/stream_pack.c src/host
                        ${JPT_LINUX_TRANSLATIONS_C} ${JPT_LINUX_RESTORED_C})
 # The host features written against guest_abi.h (src/host/guest_abi.h): the same sources the Windows host builds, over the Linux
 # implementation of that interface (src/linux/linux_host.c, linux_overrides.c).
-set(JPT_GUEST_FEATURE_SOURCES src/host/geometry_guest.c
+set(JPT_GUEST_FEATURE_SOURCES src/host/geometry_guest.c src/host/continuous_3d.c
   src/host/guest_features.c src/host/endgame.c src/host/ai_activities.c src/host/guest_regs.c src/host/host_code.c src/host/scene_options.c src/host/terrain_shadows.c src/host/ce_gameplay.c src/host/active_ai.c src/host/active_ai_policy.c src/host/ai_vocals.c src/host/scene_scripts.c src/host/sky_layers.c src/host/texhw_guest.c src/host/level_actions.c src/host/level_actions_world.c src/host/level_actions_policy.c src/host/level_session.c src/host/script_engine.c
   src/host/patch117.c src/host/patch117_objects.c src/host/patch117_physics.c src/host/patch117_player.c
   src/host/patch117_rules.c src/host/patch117_policy.c src/host/physics_fixes.c src/host/physics_watch.c
-  src/host/physics_watch_policy.c src/host/terrain_quality.c src/host/engine_heaps.c src/host/level_abort.c src/host/missing_textures.c src/host/widescreen.c src/host/fov_policy.c
+  src/host/physics_watch_policy.c src/host/terrain_quality.c src/host/stable_terrain.c src/host/terrain_native.c src/host/engine_heaps.c src/host/level_abort.c src/host/missing_textures.c src/host/widescreen.c src/host/fov_policy.c
   src/host/perf_sections.c src/host/frame_metrics.c src/host/frame_pacing.c src/host/resource_workers.c src/host/override_registry.c src/host/menu_audio.c src/host/menu_audio_policy.c src/host/cheats.c src/host/cheats_policy.c src/host/console_cheats.c src/host/console_cheats_policy.c src/host/skip_intro.c
   src/host/debug_menu.c src/host/debug_menu_policy.c src/host/objectives.c src/host/custom_level_guide.c
   src/host/objective_policy.c src/host/overlay.c src/host/overlay_policy.c
   src/host/overlay_text.c src/host/guest_ui_actions.c src/host/guest_kernels.c src/host/water_kernels.c src/host/occlusion_kernel.c src/host/polygon_submit.c src/host/vertex_shade.c src/host/span_kernels.c src/host/render_bounds.c src/host/polygon_partition.c src/host/polygon_sort.c src/host/lift_regions.c src/host/geometry_kernels.c
   src/linux/linux_host.c src/linux/linux_game_text.c src/host/game_text.c src/host/text_layout.c src/linux/linux_overrides.c src/host/engine_limits.c src/host/planar_gradient.c src/linux/linux_features.c src/linux/linux_panel.c src/host/l10n.c)
+# The stable terrain is on in development builds; Release keeps the original terrain until it is validated in runtime.
+set_property(SOURCE src/host/stable_terrain.c APPEND PROPERTY COMPILE_DEFINITIONS
+  "$<$<NOT:$<CONFIG:Release>>:JPT_STABLE_TERRAIN_DEFAULT=1>")
+
 # Dear ImGui and the host's panel code (src/host/debug_menu_panel.cpp, the one the Windows host draws with) over a CPU backend
 # (src/host/imgui_software.cpp). C++17 without exceptions or RTTI; the C++ runtime is linked statically, so the executable needs no
 # libstdc++ of the machine.
@@ -331,10 +335,25 @@ else()
 endif()
 
 function(jpt_linux_test name)
-  cmake_parse_arguments(T "" "" "SOURCES;LIBS;INCLUDES;DEFINES" ${ARGN})
+  cmake_parse_arguments(T "TEST_WARNINGS_ONLY" "" "SOURCES;LIBS;INCLUDES;DEFINES" ${ARGN})
   add_executable(${name} EXCLUDE_FROM_ALL ${T_SOURCES} ${JPT_HOST64_MANIFEST})
   target_include_directories(${name} PRIVATE src/common ${T_INCLUDES})
-  target_compile_options(${name} PRIVATE ${JPT_LINUX_WARNINGS} ${JPT_LINUX_COMPAT})
+  target_compile_options(${name} PRIVATE ${JPT_LINUX_COMPAT})
+  if(T_TEST_WARNINGS_ONLY)
+    foreach(src IN LISTS T_SOURCES)
+      if(src MATCHES "^tests/")
+        set_source_files_properties(${src} PROPERTIES COMPILE_OPTIONS "${JPT_LINUX_WARNINGS}")
+      elseif(src MATCHES "^src/")
+        if(WIN32)
+          set_source_files_properties(${src} PROPERTIES COMPILE_OPTIONS "/W3")
+        else()
+          set_source_files_properties(${src} PROPERTIES COMPILE_OPTIONS "${JPT_LINUX_WARNINGS}")
+        endif()
+      endif()
+    endforeach()
+  else()
+    target_compile_options(${name} PRIVATE ${JPT_LINUX_WARNINGS})
+  endif()
   target_compile_definitions(${name} PRIVATE "JPT_SOURCE_DIR=\"${CMAKE_SOURCE_DIR}\"" ${T_DEFINES})
   target_link_libraries(${name} PRIVATE ${T_LIBS} ${JPT_LIBM})
   add_dependencies(jpt_linux_tests ${name})
@@ -357,8 +376,10 @@ if(WIN32)
 endif()
 jpt_linux_test(vpath_tests SOURCES tests/vpath_tests.c LIBS jpt_common_linux)
 jpt_linux_test(level_session_tests SOURCES tests/level_session_tests.c LIBS jpt_common_linux)
-jpt_linux_test(geometry_bridge_tests SOURCES tests/geometry_bridge_tests.c src/host/geometry_guest.c src/host/host_policy.c src/host/override_registry.c
-               LIBS jpt_common_linux jpt_profile_linux INCLUDES src/host ${PCRECOMP}/runtime/recomp32)
+jpt_linux_test(geometry_bridge_tests TEST_WARNINGS_ONLY
+               SOURCES tests/geometry_bridge_tests.c src/host/geometry_guest.c src/host/continuous_3d.c src/host/host_policy.c src/host/override_registry.c
+               src/host/stable_terrain.c src/host/terrain_native.c src/host/vertex_shade.c src/host/ddraw/d3d_translate.c src/host/resource_workers.c
+               LIBS jpt_common_linux jpt_profile_linux jpt_panel_model_linux Threads::Threads INCLUDES src/host src/vulkan ${PCRECOMP}/runtime/recomp32)
 jpt_linux_test(launch_handoff_tests SOURCES tests/launch_handoff_tests.c LIBS jpt_common_linux)
 add_subdirectory(cmake/squirrel ${CMAKE_BINARY_DIR}/squirrel)
 jpt_linux_test(script_vm_tests SOURCES tests/script_vm_tests.cpp LIBS jpt_script)
@@ -385,8 +406,10 @@ jpt_linux_test(presentation_tests SOURCES tests/presentation_tests.c LIBS jpt_co
 jpt_linux_test(guest_dep_tests SOURCES tests/guest_dep_tests.c LIBS jpt_common_linux)
 jpt_linux_test(app_identity_tests SOURCES tests/app_identity_tests.c LIBS jpt_common_linux)
 jpt_linux_test(reg_store_tests SOURCES tests/reg_store_tests.c LIBS jpt_common_linux)
-jpt_linux_test(vulkan_policy_tests SOURCES tests/vulkan_policy_tests.c LIBS jpt_vulkan_linux)
-jpt_linux_test(vulkan_render_tests SOURCES tests/vulkan_render_tests.c src/host/vertex_shade.c LIBS jpt_vulkan_linux INCLUDES src/host tests)
+jpt_linux_test(vulkan_policy_tests TEST_WARNINGS_ONLY SOURCES tests/vulkan_policy_tests.c LIBS jpt_vulkan_linux)
+jpt_linux_test(vulkan_render_tests TEST_WARNINGS_ONLY SOURCES tests/vulkan_render_tests.c src/host/vertex_shade.c src/host/ddraw/d3d_translate.c src/host/terrain_native.c
+  tests/terrain_activation.c src/host/stable_terrain.c
+  LIBS jpt_vulkan_linux jpt_panel_model_linux jpt_profile_linux INCLUDES src/host tests ${PCRECOMP}/runtime/recomp32)
 jpt_linux_test(audio_portable_tests SOURCES tests/audio_portable_tests.c ${AUDIO_DIR}/audio_policy.c ${AUDIO_DIR}/audio_mixer.c
   LIBS SDL3::SDL3-static INCLUDES ${AUDIO_DIR})
 jpt_linux_test(audio_pacer_tests SOURCES tests/audio_pacer_tests.c ${AUDIO_DIR}/audio_pacer.c LIBS SDL3::SDL3-static INCLUDES ${AUDIO_DIR})
@@ -459,11 +482,13 @@ endif()
 if(WIN32 AND JPT_LINUX_SDL_VIDEO)
   # The renderer on a WARP device with the test's offscreen presentation: no window, no swap chain, no host core.
   jpt_windows_test(d3d11_seam_tests SOURCES tests/d3d11_seam_tests.c tests/renderer_benchmark_d3d11_stubs.c
+      tests/terrain_activation.c src/host/stable_terrain.c src/host/terrain_native.c
       src/host/ddraw/d3d11_renderer.c src/host/ddraw/d3d11_render_thread.c src/host/ddraw/d3d11_shaders.c
       src/host/ddraw/page_guard.c src/host/ddraw/page_arena.c src/host/ddraw/dd_common.c
       src/host/ddraw/d3d_translate.c src/host/ddraw/target_sync.c src/host/text_layer.c src/host/texture_gpu_policy.c src/host/vertex_shade.c
       src/host/ddraw/video_gpu.c src/host/video_layout.c src/host/ao_policy.c src/host/ce_effects.c src/host/host_policy.c src/host/frame_metrics.c src/host/resource_workers.c
-    LIBS jpt_assao_x64 jpt_common_linux user32 gdi32 d3d11 dxgi d3dcompiler dxguid
+    DEFINES JPT_TEST_TERRAIN_ACTIVATION
+    LIBS jpt_assao_x64 jpt_common_linux jpt_panel_model_linux jpt_profile_linux user32 gdi32 d3d11 dxgi d3dcompiler dxguid
     INCLUDES tests src/host src/host/ddraw src/vulkan third_party/vulkan ${PCRECOMP}/runtime/recomp32)
 endif()
 jpt_linux_test(linux_present_tests SOURCES tests/linux_present_tests.c LIBS jpt_linux_core)

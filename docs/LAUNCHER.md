@@ -580,14 +580,13 @@ is not part of this work.
 - **World detail** (key `world_detail`: `standard`, `high`, `maximum`; Standard by default): how far the world keeps
   its real 3D models. Standard is the behaviour of the earlier releases. High draws every object 2.0x as far as its
   level's culling (Standard 1.2x), keeps an object 3D until its bounding sphere spans 128 px instead of 256 px (a tree of
-  4 m radius about 78 m instead of 39 m at 1440 lines), lets entities at rest follow the same rule, keeps each mesh's
-  finer levels of detail twice as far (the render quality's `fDetailReductionScale` at 0x0066C4E8 + 0x24, read only by
-  the LOD choice 0x004A7F10, times 4), refines the terrain (TrrPixelTol 3 and TrrPixelTolFar 9 at 480 lines instead of
+  4 m radius about 78 m instead of 39 m at 1440 lines), lets entities at rest follow the same rule, keeps every mesh at
+  its most detailed level (`bDetailReduce` at `[[0x006D2224]]+0x33` cleared, as Trespasser CE's
+  `ForceMaxObjectDetail`: no object switches to a lower model, whose cards differ in shape and shade), refines the terrain (TrrPixelTol 3 and TrrPixelTolFar 9 at 480 lines instead of
   4 and 12; the terrain's own textures out to 1000 m instead of 750 m) and keeps an object drawn 10% farther once it is
   drawn, so one at its cull distance does not flicker. Maximum draws 3.0x as far, keeps objects 3D until they span 48 px
   (about 208 m for that tree, where the 256 px impostor would be drawn at a fifth of its size), keeps every mesh at its
-  most detailed level (`bDetailReduce` at `[[0x006D2224]]+0x33` cleared, as Trespasser CE's `ForceMaxObjectDetail`) and
-  refines the terrain to 2 and 6. The scene and terrain heaps are reserved larger with High and Maximum (scene 120000 and
+  most detailed level as High does and refines the terrain to 2 and 6. The scene and terrain heaps are reserved larger with High and Maximum (scene 120000 and
   160000 polygons, 1998: 20000). When a scene reaches 85% of its polygon or vertex capacity, Maximum is lowered to High
   for the rest of that level and the log says why; nothing is left out silently. The level's far clip is never
   extended. On Linux the mesh LOD part applies; the distances keep the 1998 engine limits the Linux host runs.

@@ -1190,6 +1190,85 @@ void d3dt_fill_transparent(uint32_t* texels, unsigned stride, unsigned w, unsign
     else fill_rows(&j, 0, 0, h);
 }
 
+/* Graded-alpha levels have visible texels below alpha 255; a transparent texel takes their alpha-weighted mean. */
+static void fill_row_sums_graded(const fill_job_t* j, int y, uint32_t* out) {
+    if (y < 0 || y >= (int)j->h) {
+        if (!j->wrap) {
+            memset(out, 0, (size_t)j->w * 4u * sizeof *out);
+            return;
+        }
+        y = (int)(((unsigned)(y + (int)j->h)) % j->h);
+    }
+    const uint32_t* row = j->texels + (size_t)y * j->stride;
+    for (unsigned x = 0; x < j->w; x++) {
+        uint32_t a_sum = 0, r_sum = 0, g_sum = 0, b_sum = 0;
+        for (int d = -1; d <= 1; d++) {
+            int u = (int)x + d;
+            if (u < 0 || u >= (int)j->w) {
+                if (!j->wrap) continue;
+                u = (u + (int)j->w) % (int)j->w;
+            }
+            const uint32_t t = row[u], a = t >> 24;
+            if (!a) continue;
+            a_sum += a;
+            r_sum += ((t >> 16) & 0xFFu) * a;
+            g_sum += ((t >> 8) & 0xFFu) * a;
+            b_sum += (t & 0xFFu) * a;
+        }
+        out[4u * x] = a_sum;
+        out[4u * x + 1u] = r_sum;
+        out[4u * x + 2u] = g_sum;
+        out[4u * x + 3u] = b_sum;
+    }
+}
+
+static void fill_rows_graded(void* ctx, unsigned band, unsigned first, unsigned end) {
+    const fill_job_t* j = (const fill_job_t*)ctx;
+    const size_t stride = (size_t)j->w * 4u;
+    uint32_t* rows = (uint32_t*)malloc(stride * 3u * sizeof *rows);
+    uint32_t *above, *here, *below;
+    (void)band;
+    if (!rows) return;
+    above = rows;
+    here = rows + stride;
+    below = rows + stride * 2u;
+    fill_row_sums_graded(j, (int)first - 1, above);
+    fill_row_sums_graded(j, (int)first, here);
+    for (unsigned y = first; y < end; y++) {
+        uint32_t* row = j->texels + (size_t)y * j->stride;
+        uint32_t* next;
+        fill_row_sums_graded(j, (int)y + 1, below);
+        for (unsigned x = 0; x < j->w; x++) {
+            if (row[x] >> 24) continue;
+            const size_t at = 4u * x;
+            const uint32_t a = above[at] + here[at] + below[at];
+            if (!a) continue;
+            const uint32_t half = a / 2u;
+            row[x] = argb(0, (above[at + 1u] + here[at + 1u] + below[at + 1u] + half) / a,
+                          (above[at + 2u] + here[at + 2u] + below[at + 2u] + half) / a,
+                          (above[at + 3u] + here[at + 3u] + below[at + 3u] + half) / a);
+        }
+        next = above;
+        above = here;
+        here = below;
+        below = next;
+    }
+    free(rows);
+}
+
+void d3dt_fill_transparent_graded(uint32_t* texels, unsigned stride, unsigned w, unsigned h, int wrap,
+                                  d3dt_split_fn split) {
+    fill_job_t j;
+    j.texels = texels;
+    j.stride = stride;
+    j.w = w;
+    j.h = h;
+    j.wrap = wrap;
+    if (!w || !h) return;
+    if (split) split(h, w, fill_rows_graded, &j);
+    else fill_rows_graded(&j, 0, 0, h);
+}
+
 /* Each level's rows may run on several threads; a level starts once the one above it is complete. The binary alpha
  * coverage pass needs the whole level's tally, so it runs after the bands, summed in band order. */
 void d3dt_build_mips_split(uint32_t* chain, unsigned w, unsigned h, unsigned levels, int alpha_kind, d3dt_split_fn split) {
@@ -1197,6 +1276,7 @@ void d3dt_build_mips_split(uint32_t* chain, unsigned w, unsigned h, unsigned lev
     mip_level_job_t j;
     mip_reciprocals();
     if (alpha_kind == D3DT_ALPHA_BINARY) d3dt_fill_transparent(chain, w, w, h, 1, split);
+    else if (alpha_kind == D3DT_ALPHA_BLENDED) d3dt_fill_transparent_graded(chain, w, w, h, 1, split);
     for (unsigned i = 1; i < levels; i++) {
         unsigned lw, lh, rows;
         d3dt_mip_size(w, h, i - 1, &lw, &lh);
@@ -1214,9 +1294,10 @@ void d3dt_build_mips_split(uint32_t* chain, unsigned w, unsigned h, unsigned lev
             j.tally[0].covered += j.tally[b].covered;
         }
         mip_finish(j.dst, lw, lh, alpha_kind, &j.tally[0], 1);
-        if (alpha_kind == D3DT_ALPHA_BINARY) {
+        if (alpha_kind != D3DT_ALPHA_OPAQUE) {
             const unsigned dw = lw > 1 ? lw / 2 : 1;
-            d3dt_fill_transparent(j.dst, dw, dw, rows, 1, split);
+            if (alpha_kind == D3DT_ALPHA_BINARY) d3dt_fill_transparent(j.dst, dw, dw, rows, 1, split);
+            else d3dt_fill_transparent_graded(j.dst, dw, dw, rows, 1, split);
         }
         level = j.dst;
     }

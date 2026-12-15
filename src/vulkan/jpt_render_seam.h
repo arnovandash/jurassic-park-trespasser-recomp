@@ -130,6 +130,101 @@ typedef struct {
     uint32_t w, h;
 } jpt_render_rect_t;
 
+/* A level's terrain mesh for persistent GPU buffers: points (quad x, quad y, height) and triangles. */
+typedef struct {
+    uint32_t serial;
+    const float* points; /* three floats a point */
+    uint32_t point_count;
+    const uint32_t* indices;
+    uint32_t index_count;
+} jpt_terrain_mesh_t;
+
+#define JPT_TERRAIN_PAGE_SLOTS 2048u
+typedef struct {
+    uint32_t slot, region, revision, side, levels;
+    const uint32_t* bgra;
+} jpt_terrain_page_t;
+
+/* A level's ground as original materials in the GPU's own memory (TERRAIN-NATIVE-MATERIALS): a grid of material
+ * triangle ids over the terrain's own square, the triangles' affine texture maps, each material's original pixels
+ * with its mip chain, the base texture, and the game's light apart from the pixels. Built once a level. */
+#define JPT_TERRAIN_TRIANGLES_MAX 0xFFFFu
+typedef struct {
+    uint32_t serial, revision;
+    uint32_t side;                 /* light texels per side */
+    float min_x, min_y, cell;      /* the square's corner and the quad units a grid texel spans */
+    float base_uv[4];              /* u = qx * [0] + [1], v = qy * [2] + [3] */
+    uint32_t bin_side, index_rows;
+    const uint32_t* map;           /* bin_side rows of bin_side + 1 offsets */
+    const uint32_t* indices;       /* triangle ids in descending height order, 1024 per row */
+    const float* affine;           /* four float4s per triangle: UV planes, slice and three CCW corners */
+    uint32_t triangles;
+    const uint32_t* materials;     /* material_slices chains of material_side at every level, BGRA */
+    uint32_t material_side, material_levels, material_slices;
+    const uint32_t* base;          /* the base texture's chain, baseline */
+    uint32_t base_side, base_levels;
+    const uint8_t* light;          /* side * side * 2: the static light, then the moving shadow, in 1/255 of 31 */
+    uint32_t dirty[4];             /* the light grid's changed texels since the renderer last read them, x0, y0, x1, y1 */
+    uint32_t* uploaded;            /* the revision the renderer has taken the light at; it writes it after an upload */
+    float light_rows[32];          /* the brightness of each light row, the brightest last */
+} jpt_terrain_materials_t;
+
+static inline int jpt_terrain_page_valid(const jpt_terrain_page_t* p) {
+    if (!p || !p->bgra || p->slot >= JPT_TERRAIN_PAGE_SLOTS || !p->revision || !p->side || p->side > 384u) return 0;
+    return p->levels >= 1u && p->levels <= 10u;
+}
+
+/* One range of the terrain mesh drawn as the guest's terrain batch would draw it (sub_005203F0, sub_0055D8B0):
+ * camera = transform * (qx, qy, h, 1) with columns x, y, h, translation; then in legacy pixels
+ * sx = x / y * projection[0] + projection[1] + offset[0], sy = z / y * projection[2] + projection[3] + offset[1],
+ * rhw = projection[4] / y, sz = min(rhw, depth_cap) * depth_scale; fog alpha from the vertex_shade fog table fog_slot
+ * at y. The first clip_count planes keep a point where edge[0] * x + edge[1] * z + edge[2] * y + edge[3] >= 0.
+ * keep_depth: tested against the depth buffer without writing it, and shaded for ambient occlusion as the ground it
+ * draws again. */
+#define JPT_TERRAIN_CLIP_PLANES 6u
+typedef struct {
+    float transform[12];
+    float projection[5];
+    float offset[2];
+    float depth_cap;
+    float near_y, far_y;
+    float uv[4];        /* u = qx * uv[0] + uv[1], v = qy * uv[2] + uv[3] */
+    float scale_x, scale_y; /* target pixels per legacy pixel */
+    uint32_t fog_slot;  /* JPT_TERRAIN_NO_FOG: alpha 255 */
+    uint32_t serial;    /* of the mesh the range belongs to */
+    uint32_t first, count;
+    float depth_scale;  /* 0: 1 */
+    uint32_t clip_count;
+    float clip[JPT_TERRAIN_CLIP_PLANES][4];
+    uint32_t keep_depth;
+    const jpt_terrain_page_t* page; /* borrowed until submission, NULL uses the bound legacy texture */
+    const jpt_terrain_materials_t* materials; /* with original materials: uv is the quad position, page is NULL */
+    const jpt_render_vertex_t* fan; /* count clipped TL vertices in guest pixels, borrowed until submission */
+} jpt_terrain_draw_t;
+
+#define JPT_TERRAIN_NO_FOG 0xFFFFFFFFu
+
+/* The four-float plane a renderer passes for clip plane i of a terrain range: unused planes keep everything ahead. */
+static inline void jpt_terrain_clip_plane(const jpt_terrain_draw_t* d, unsigned i, float out[4]) {
+    const int used = i < d->clip_count && i < JPT_TERRAIN_CLIP_PLANES;
+    out[0] = used ? d->clip[i][0] : 0.0f;
+    out[1] = used ? d->clip[i][1] : 0.0f;
+    out[2] = used ? d->clip[i][2] : 1.0f;
+    out[3] = used ? d->clip[i][3] : 0.0f;
+}
+
+static inline float jpt_terrain_depth_scale(const jpt_terrain_draw_t* d) {
+    return d->depth_scale > 0.0f ? d->depth_scale : 1.0f;
+}
+
+/* The vertex_shade fog tables a terrain range's fog_slot indexes: 1024 entries and 4 constants a table. */
+typedef struct {
+    const float* tables;
+    const float* params;
+    uint32_t count;
+} jpt_terrain_fog_t;
+
+
 #ifdef __cplusplus
 }
 #endif

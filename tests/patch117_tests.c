@@ -791,8 +791,6 @@ static void test_wiring(void) {
     free(overrides);
 }
 
-/* Every lift hook the list names is defined once by the gameplay glue (the official patch's, the CE scripts' player hooks, CE's
- * ending and extended AI), and starts by checking its setting. */
 static void test_hook_wiring(void) {
     char* list = read_source("src/host/lift_hook_list.h");
     char* player = read_source("src/host/patch117_player.c");
@@ -800,11 +798,13 @@ static void test_hook_wiring(void) {
     char* scripts = read_source("src/host/script_engine.c");
     char* endgame = read_source("src/host/endgame.c");
     char* activities = read_source("src/host/ai_activities.c");
+    char* continuous = read_source("src/host/continuous_3d.c");
+    char* terrain = read_source("src/host/stable_terrain.c");
     char* main_c = read_source("src/host/guest_features.c");
     char* overrides = read_source("src/host/guest_override_list.h");
     int hooks = 0, patch = 0;
-    CHECK(list && player && physics && scripts && endgame && activities && main_c && overrides, "sources readable");
-    if (!list || !player || !physics || !scripts || !endgame || !activities || !main_c || !overrides) return;
+    CHECK(list && player && physics && scripts && endgame && activities && continuous && terrain && main_c && overrides, "sources readable");
+    if (!list || !player || !physics || !scripts || !endgame || !activities || !continuous || !terrain || !main_c || !overrides) return;
     for (const char* p = strstr(list, "\nLIFT_HOOK("); p; p = strstr(p + 1, "\nLIFT_HOOK(")) {
         char name[64];
         const char *a, *b, *c;
@@ -812,12 +812,13 @@ static void test_hook_wiring(void) {
         a = strstr(player, name);
         b = strstr(physics, name);
         c = strstr(scripts, name);
-        CHECK((a != NULL) + (b != NULL) + (c != NULL) + (strstr(endgame, name) != NULL) + (strstr(activities, name) != NULL) == 1,
+        CHECK((a != NULL) + (b != NULL) + (c != NULL) + (strstr(endgame, name) != NULL) + (strstr(activities, name) != NULL) +
+                  (strstr(continuous, name) != NULL) + (strstr(terrain, name) != NULL) == 1,
               "%s defined once", name);
         patch += a || b;
         hooks++;
     }
-    CHECK(patch == 27 && hooks == 31, "27 lift hooks of the official patch (%d), 31 in all (%d)", patch, hooks);
+    CHECK(patch == 27 && hooks == 46, "27 lift hooks of the official patch (%d), 46 in all (%d)", patch, hooks);
     CHECK(strstr(overrides, "GUEST_OVERRIDE(004EDFA0, REQUIRED)") && strstr(overrides, "GUEST_OVERRIDE(004F0960, REQUIRED)"),
           "box set-up and jump hand-off overrides listed");
     CHECK(strstr(main_c, "patch117_player_configure(cfg->official_patch_117);") &&
@@ -833,6 +834,8 @@ static void test_hook_wiring(void) {
     free(scripts);
     free(endgame);
     free(activities);
+    free(continuous);
+    free(terrain);
     free(main_c);
     free(overrides);
 }

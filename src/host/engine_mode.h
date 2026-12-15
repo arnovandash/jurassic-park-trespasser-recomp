@@ -9,7 +9,7 @@ void engine_limits_keep_original(void);
 int engine_limits_original(void);
 int engine_limits_modern(void);
 /* engine_limits.c: how far objects are drawn and stay 3D, the texture size and memory, with the hardware renderer. */
-void engine_limits_install(int hardware);
+void engine_limits_install(int hardware, int generated_mips);
 void engine_limits_level_loaded(void);
 void engine_limits_log(int hardware, const char* filter, unsigned msaa, int vsync);
 const char* engine_filter_label(int texture_filter);

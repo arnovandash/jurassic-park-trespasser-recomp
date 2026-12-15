@@ -277,19 +277,12 @@ void lx_user32_cursor_set(int x, int y) {
 uint32_t lx_user32_capture(void) { return s_capture; }
 int lx_user32_clipped(void) { return s_clipped; }
 
-void lx_user32_cursor_nudge(int dx, int dy) {
-    int w = 0, h = 0;
-    lx_screen_window_client(&w, &h);
-    if (lx_screen_canvas_active()) w = JPT_UI_CANVAS_W, h = JPT_UI_CANVAS_H;
-    s_cursor_x += dx;
-    s_cursor_y += dy;
-    if (w > 0 && h > 0) {
-        s_cursor_x = s_cursor_x < 0 ? 0 : s_cursor_x >= w ? w - 1 : s_cursor_x;
-        s_cursor_y = s_cursor_y < 0 ? 0 : s_cursor_y >= h ? h - 1 : s_cursor_y;
-    }
-}
-
 static uint32_t mouse_lparam(int x, int y) { return ((uint32_t)(y & 0xFFFF) << 16) | (uint32_t)(x & 0xFFFF); }
+
+static void note_mouse_travel(const lx_event_t* ev) {
+    int dx = (int)ev->dx, dy = (int)ev->dy;
+    if (ev->relative || lx_mouse_travel(ev->x, ev->y, &dx, &dy)) lx_gamepad_note_mouse_motion(dx, dy);
+}
 
 static uint32_t mouse_button_down_message(uint32_t vk) {
     return vk == 1 ? WM_LBUTTONDOWN : vk == 2 ? WM_RBUTTONDOWN : WM_MBUTTONDOWN;
@@ -349,7 +342,7 @@ static void translate_event(const lx_event_t* ev) {
         break;
     case LX_EV_MOUSE_MOVE: {
         int gx = ev->x, gy = ev->y;
-        if (!ev->synthetic) lx_gamepad_note_mouse_motion(ev->relative ? (int)ev->dx : ev->x - s_cursor_x, ev->relative ? (int)ev->dy : ev->y - s_cursor_y);
+        if (!ev->synthetic) note_mouse_travel(ev);
         lx_mouse_note(ev->relative ? LX_MN_RELATIVE_MOTION : LX_MN_ABSOLUTE_MOTION);
         if (ev->relative) {
             long x = s_cursor_x, y = s_cursor_y;
@@ -1127,7 +1120,11 @@ void lx_user32_set_ui_loop(void (*fn)(void)) { s_ui_loop = fn; }
 static uint64_t u_GetCursorPos(const uint32_t* a, void* u) {
     int32_t pt[2];
     (void)u;
-    if (s_ui_loop && lx_guest_eip() == jpt_gva_or_canonical(GVAI_0x00417840)) s_ui_loop();
+    lx_mouse_update();
+    if (s_ui_loop && lx_guest_eip() == jpt_gva_or_canonical(GVAI_0x00417840)) {
+        s_ui_loop();
+        lx_mouse_update();
+    }
     pt[0] = s_cursor_x, pt[1] = s_cursor_y;
     return gp_copy_out(a[0], pt, sizeof pt);
 }

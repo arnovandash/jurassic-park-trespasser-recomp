@@ -294,7 +294,13 @@ HRESULT d3dr_draw(d3d_device_t* dev, int type, DWORD fvf, const void* vertices, 
     return current_ops()->draw ? current_ops()->draw(dev, type, fvf, vertices, count, indices, index_count)
                                : DDERR_UNSUPPORTED;
 }
+int d3dr_draw_terrain(d3d_device_t* dev, const jpt_terrain_mesh_t* mesh, jpt_terrain_draw_t* draw, const jpt_terrain_fog_t* fog) {
+    return current_ops()->draw_terrain ? current_ops()->draw_terrain(dev, mesh, draw, fog) : 0;
+}
+
+
 HRESULT d3dr_clear(d3d_device_t* dev, DWORD count, const D3DRECT* rects, DWORD flags, D3DCOLOR color, float z) {
+
     return current_ops()->clear ? current_ops()->clear(dev, count, rects, flags, color, z) : DDERR_UNSUPPORTED;
 }
 int d3dr_texture_format_known(const DDPIXELFORMAT* pf) {

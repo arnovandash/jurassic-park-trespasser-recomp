@@ -40,7 +40,8 @@ typedef enum {
     JPT_VK_SHADER_FIXED = 0,
     JPT_VK_SHADER_WATER = 1,
     JPT_VK_SHADER_SKY = 2,
-    JPT_VK_SHADER_LIT = 3
+    JPT_VK_SHADER_LIT = 3,
+    JPT_VK_SHADER_TERRAIN_MATERIAL = 4
 } jpt_vk_shader_kind_t;
 
 typedef enum {
@@ -72,6 +73,7 @@ typedef struct {
     int has_anisotropy;
     float max_anisotropy;
     int has_fill_non_solid;
+    int has_clip_distance; /* the stable terrain's vertex shader clips at the camera's near and far planes */
     VkSampleCountFlags msaa_color_counts;
     VkSampleCountFlags msaa_depth_counts;
     uint32_t depth_format_mask;
@@ -108,6 +110,7 @@ typedef struct {
     uint8_t sample_count;
     uint8_t renderpass_kind;
     uint8_t ao_overlay; /* ao_overlay_draw: no depth writes, stencil kept */
+    uint8_t depth_kept; /* jpt_terrain_draw_t keep_depth: depth tested, not written; stencil as with z_write */
     uint8_t reserved[2];
 } jpt_vk_pipeline_key_t;
 

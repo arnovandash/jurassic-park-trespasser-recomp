@@ -6,19 +6,24 @@
 #include <string.h>
 
 #include "active_profile.h"
+#include "debug_menu.h"
 #include "gamepad.h"
 #include "host_input.h"
 #include "jpt_game_version.h"
 #include "jpt_sync.h"
 #include "linux_gamepad.h"
+#include "linux_guest_ui.h"
 #include "linux_mouse.h"
 #include "linux_fake_text.h"
 #include "linux_prompts.h"
+#include "linux_screen.h"
 #include "overlay_text.h"
 #include "recomp_types.h"
 #include "tutorial_prompts.h"
 #include "linux_user32.h"
 #include "linux_win32_harness.h"
+#include "linux_window.h"
+#include "overlay_policy.h"
 
 #define SINPUT 0x08u
 #define HOTPLUG_WAIT_MS 260u
@@ -143,6 +148,20 @@ static int cursor_y(void) {
     uint32_t point = g_scratch + 0x100;
     api("USER32.dll", "GetCursorPos", 1, point);
     return (int)read_u(point + 4);
+}
+
+static guest_ui_view_t s_view;
+
+static int view_probe(guest_ui_view_t* out) {
+    *out = s_view;
+    return 1;
+}
+
+static void show(guest_ui_t ui, guest_wnd_t kind) {
+    memset(&s_view, 0, sizeof s_view);
+    s_view.ui = ui, s_view.kind = kind, s_view.depth = 1;
+    lx_guest_ui_set_probe(view_probe);
+    lx_mouse_update();
 }
 
 #define INVERT_MOUSE_VA 0x006603D8u
@@ -420,7 +439,10 @@ static void test_menu_navigation(fake_pad_t* joystick) {
     U32(RegisterClassA, 1, g_scratch + 0x600);
     s_hwnd = U32(CreateWindowExA, 12, 0u, wc[9], put_string(g_scratch + 0x700, "Trespasser"), 0x90080000u, 0u, 0u, 640u, 480u, 0u, 0u, 0x00400000u, 0u);
     CHECK(s_hwnd != 0 && lx_user32_main_window() == s_hwnd, "the game's window exists for the pad's clicks");
+    /* An unpainted window yields WM_PAINT for ever, which would fill every drain below. */
+    U32(ValidateRect, 2, s_hwnd, 0u);
     drain(posted, 32);
+    CHECK(drain(posted, 32) == 0, "a painted, idle window has nothing queued");
 
     release_everything(joystick);
     lx_user32_cursor_set(5, 5);
@@ -528,9 +550,26 @@ static void test_menu_navigation(fake_pad_t* joystick) {
         CHECK(lx_prompts_glyphs_drawn() - before > 8 && d.lines >= 9 && d.max_x < 640 && d.max_y < 480,
               "with the controller's own glyphs in its rows (%u glyphs, %d lines)", lx_prompts_glyphs_drawn() - before, d.lines);
     }
+    axis(joystick, STICK_RX, 1.0f);
+    first = cursor_x();
+    frame();
+    frame();
+    CHECK(cursor_x() == first, "a stick held as the card opens does not turn the view (%d -> %d)", first, cursor_x());
     tap(joystick, JPT_PAD_EAST);
     fake_text_tick(0.01f);
     CHECK(!tutorial_prompts_card_shown(), "B closes the card");
+    ui_frame();
+    CHECK(!overlay_blocks_gameplay(), "the game's next UI pass gives gameplay back");
+    frame();
+    frame();
+    CHECK(cursor_x() == first, "still held as it closes, it waits for its centre (%d -> %d)", first, cursor_x());
+    axis(joystick, STICK_RX, 0.0f);
+    frame();
+    axis(joystick, STICK_RX, 1.0f);
+    frame();
+    CHECK(cursor_x() > first, "pushed again, it looks (%d -> %d)", first, cursor_x());
+    axis(joystick, STICK_RX, 0.0f);
+    frame();
     lx_prompts_reset();
     fake_text_stop();
     drain(posted, 32);
@@ -627,6 +666,203 @@ static void test_video_skip(fake_pad_t* joystick) {
     jpt_profile_reset();
 }
 
+#define LOOK_CX 1280
+#define LOOK_CY 720
+
+static void look_frame(int* dx, int* dy) {
+    frame();
+    *dx = cursor_x() - LOOK_CX;
+    *dy = cursor_y() - LOOK_CY;
+    U32(SetCursorPos, 2, (uint32_t)LOOK_CX, (uint32_t)LOOK_CY);
+}
+
+static void check_look(const char* when) {
+    int dx, dy;
+    look_frame(&dx, &dy);
+    CHECK(dx > 0 && dx <= 53 && dy < 0 && dy >= -37, "%s: the right stick looks by its own counts (%d, %d)", when, dx, dy);
+}
+
+static void check_still(const char* when) {
+    int dx, dy;
+    look_frame(&dx, &dy);
+    CHECK(dx == 0 && dy == 0, "%s: the view does not move (%d, %d)", when, dx, dy);
+}
+
+static void push_look(fake_pad_t* p, int on) {
+    axis(p, STICK_RX, on ? 1.0f : 0.0f);
+    axis(p, STICK_RY, on ? -1.0f : 0.0f);
+}
+
+static void move_mouse(int relative, int x, int y) {
+    lx_event_t ev;
+    memset(&ev, 0, sizeof ev);
+    ev.kind = LX_EV_MOUSE_MOVE, ev.relative = relative;
+    if (relative) ev.dx = (float)x, ev.dy = (float)y;
+    else ev.x = x, ev.y = y;
+    lx_user32_inject_event(&ev);
+}
+
+static void recentre(void) { U32(SetCursorPos, 2, (uint32_t)LOOK_CX, (uint32_t)LOOK_CY); }
+
+/* For a stick still pushed when gameplay comes back. */
+static void check_rearm(fake_pad_t* p, const char* when) {
+    recentre();
+    check_still(when);
+    push_look(p, 0);
+    check_still(when);
+    push_look(p, 1);
+    check_look(when);
+}
+
+static void test_return_to_gameplay(fake_pad_t* joystick) {
+    const int jump = jpt_pad_actions[JPT_ACT_JUMP].default_control;
+    const uint32_t command = jpt_pad_actions[JPT_ACT_JUMP].command;
+    const unsigned toggles = lx_virtual_state()->fullscreen_toggles;
+    posted_t posted[32];
+    int n;
+    drain(posted, 32);
+    push_look(joystick, 1);
+    check_look("before F10");
+
+    overlay_request(OV_CHEATS, "F10");
+    ui_frame();
+    CHECK(debug_menu_visible() && overlay_blocks_gameplay(), "F10 opens Cheats over gameplay");
+    recentre();
+    check_still("F10 open");
+    overlay_request(OV_CHEATS, "F10");
+    ui_frame();
+    CHECK(!debug_menu_visible() && !overlay_blocks_gameplay(), "F10 closes it");
+    check_rearm(joystick, "after F10");
+
+    key_press(0x1Bu);
+    n = drain(posted, 32);
+    CHECK(has(posted, n, WM_KEYDOWN_, 0x1B, 1), "Esc reaches the game (%d messages)", n);
+    show(GUEST_UI_DIALOG, GUEST_WND_INGAME_OPTIONS);
+    ui_frame();
+    show(GUEST_UI_GAMEPLAY, GUEST_WND_GAME);
+    check_rearm(joystick, "after Esc and the options");
+
+    drain(posted, 32);
+    inject_key(0x11u, 1, 0);
+    key_press(0x7Au);
+    inject_key(0x11u, 0, 0);
+    n = drain(posted, 32);
+    CHECK(has(posted, n, WM_KEYDOWN_, 0x7A, 1), "Ctrl+F11 reaches the game's console (%d messages)", n);
+    check_look("held through Ctrl+F11");
+    key_press('W');
+    n = drain(posted, 32);
+    CHECK(has(posted, n, WM_KEYDOWN_, 'W', 1), "the keyboard still reaches the game (%d messages)", n);
+
+    key_press(0x7Au);
+    lx_virtual_resize(1920, 1080);
+    CHECK(lx_virtual_state()->fullscreen_toggles == toggles + 1, "F11 goes fullscreen");
+    check_look("fullscreen");
+    key_press(0x7Au);
+    lx_virtual_resize(895, 526);
+    CHECK(lx_virtual_state()->fullscreen_toggles == toggles + 2, "F11 comes back to a window");
+    check_look("windowed again");
+
+    show(GUEST_UI_MENU, GUEST_WND_VIDEO);
+    jpt_sleep_ms(2);
+    lx_gamepad_video_loop();
+    show(GUEST_UI_GAMEPLAY, GUEST_WND_GAME);
+    check_rearm(joystick, "after a video");
+    push_look(joystick, 0);
+    check_still("released after the video");
+
+    press(joystick, jump, 1);
+    frame();
+    CHECK(commands() & command, "the jump button holds its command (0x%X)", commands());
+    show(GUEST_UI_DIALOG, GUEST_WND_INGAME_OPTIONS);
+    ui_frame();
+    show(GUEST_UI_GAMEPLAY, GUEST_WND_GAME);
+    frame();
+    frame();
+    CHECK(!(commands() & command), "a button held through a menu waits for a new press (0x%X)", commands());
+    press(joystick, jump, 0);
+    frame();
+    press(joystick, jump, 1);
+    frame();
+    CHECK(commands() & command, "and the new press works (0x%X)", commands());
+    press(joystick, jump, 0);
+    frame();
+    recentre();
+}
+
+static void test_look_transitions(fake_pad_t* joystick) {
+    int dx, dy;
+    release_everything(joystick);
+    lx_screen_set_mode(2560, 1440, 16);
+    lx_virtual_resize(895, 526);
+    show(GUEST_UI_GAMEPLAY, GUEST_WND_GAME);
+    U32(SetCursorPos, 2, (uint32_t)LOOK_CX, (uint32_t)LOOK_CY);
+    frame();
+
+    static const int sizes[][2] = { {1920, 1080}, {1280, 720}, {895, 526}, {640, 480}, {3200, 1800} };
+    for (size_t i = 0; i < sizeof sizes / sizeof sizes[0]; ++i) {
+        lx_virtual_resize(sizes[i][0], sizes[i][1]);
+        push_look(joystick, 1);
+        for (int j = 0; j < 3; ++j) check_look("continuous look");
+        axis(joystick, STICK_RX, -1.0f);
+        axis(joystick, STICK_RY, 1.0f);
+        look_frame(&dx, &dy);
+        CHECK(dx < 0 && dx >= -53 && dy > 0 && dy <= 37, "reverse look (%d, %d)", dx, dy);
+        push_look(joystick, 0);
+        check_still("released after resize");
+    }
+    push_look(joystick, 0);
+    check_still("centred stick");
+    lx_virtual_resize(640, 480);
+    push_look(joystick, 1);
+    check_look("after a resize");
+
+    lx_mouse_set_focus(0);
+    check_still("focus lost");
+    check_still("still without focus");
+    lx_mouse_set_focus(1);
+    check_look("focus regained");
+
+    show(GUEST_UI_DIALOG, GUEST_WND_INGAME_OPTIONS);
+    ui_frame();
+    show(GUEST_UI_GAMEPLAY, GUEST_WND_GAME);
+    check_still("a stick held through the options");
+    push_look(joystick, 0);
+    check_still("released after the options");
+    push_look(joystick, 1);
+    check_look("pushed again after the options");
+    lx_gamepad_overlay_changed();
+    lx_gamepad_overlay_changed();
+    check_still("held across an overlay between gameplay reads");
+    push_look(joystick, 0);
+    check_still("stopped");
+
+    test_return_to_gameplay(joystick);
+
+    move_mouse(1, 40, 25);
+    CHECK(lx_gamepad_device() == PAD_DEVICE_KEYBOARD_MOUSE, "the mouse takes over");
+    CHECK(cursor_x() == LOOK_CX + 40 && cursor_y() == LOOK_CY + 25, "and moves the same cursor (%d, %d)", cursor_x(), cursor_y());
+    push_look(joystick, 1);
+    look_frame(&dx, &dy);
+    CHECK(dx > 40 && dx <= 93 && dy < 25 && dy >= -12, "mouse and stick counts of one frame add up (%d, %d)", dx, dy);
+    CHECK(lx_gamepad_device() == PAD_DEVICE_GAMEPAD, "the stick takes the device back");
+    push_look(joystick, 0);
+    check_still("both at rest");
+
+    show(GUEST_UI_MENU, GUEST_WND_MAIN_MENU);
+    lx_user32_cursor_set(2000, 1300);
+    press(joystick, JPT_PAD_NORTH, 1);
+    lx_gamepad_poll();
+    press(joystick, JPT_PAD_NORTH, 0);
+    lx_gamepad_poll();
+    move_mouse(0, 400, 300);
+    move_mouse(0, 401, 300);
+    move_mouse(0, 402, 301);
+    CHECK(lx_gamepad_device() == PAD_DEVICE_GAMEPAD, "a trembling mouse far from the game's cursor leaves the pad in use");
+    move_mouse(0, 480, 301);
+    CHECK(lx_gamepad_device() == PAD_DEVICE_KEYBOARD_MOUSE, "a moved mouse takes over");
+    lx_guest_ui_set_probe(NULL);
+}
+
 static void test_rumble(fake_pad_t* joystick) {
     (void)joystick;
     s_rumble_calls = 0;
@@ -648,6 +884,21 @@ static void test_hotplug(fake_pad_t* first) {
     CHECK(lx_gamepad_state()->buttons == JPT_PAD_BIT(JPT_PAD_SOUTH), "the controller with the latest activity is the one in use");
     press(second, JPT_PAD_SOUTH, 0);
 
+    show(GUEST_UI_GAMEPLAY, GUEST_WND_GAME);
+    recentre();
+    frame();
+    push_look(second, 1);
+    check_look("the second controller");
+    push_look(second, 0);
+    push_look(first, 1);
+    check_look("back to the first");
+    push_look(first, 0);
+    push_look(second, 1);
+    check_look("and to the second again");
+    push_look(second, 0);
+    check_still("both controllers at rest");
+    lx_guest_ui_set_probe(NULL);
+
     detach(second);
     settle();
     lx_gamepad_stats(&stats);
@@ -668,6 +919,14 @@ static void test_hotplug(fake_pad_t* first) {
         settle();
         lx_gamepad_stats(&stats);
         CHECK(again != NULL && stats.connections == 3 && lx_gamepad_connected() == 1, "a controller connects again (%u connections)", stats.connections);
+        show(GUEST_UI_GAMEPLAY, GUEST_WND_GAME);
+        U32(SetCursorPos, 2, (uint32_t)LOOK_CX, (uint32_t)LOOK_CY);
+        frame();
+        push_look(again, 1);
+        check_look("reconnected stick");
+        push_look(again, 0);
+        check_still("reconnected stick released");
+        lx_guest_ui_set_probe(NULL);
         detach(again);
         settle();
         CHECK(lx_gamepad_connected() == 0, "and goes away again");
@@ -690,11 +949,14 @@ int main(void) {
     joystick = attach("Fake standard pad");
     settle();
     test_connection_and_mapping(joystick);
+    show(GUEST_UI_GAMEPLAY, GUEST_WND_GAME);
     test_gameplay(joystick);
     test_rumble(joystick);
     test_invert_mouse(joystick);
+    lx_guest_ui_set_probe(NULL);
     test_menu_navigation(joystick);
     test_video_skip(joystick);
+    test_look_transitions(joystick);
     test_hotplug(joystick);
 
     lx_gamepad_shutdown();

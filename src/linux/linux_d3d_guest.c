@@ -19,6 +19,7 @@
 #include "planar_gradient.h"
 #include "scene_options.h"
 #include "sky_layers.h"
+#include "stable_terrain.h"
 #include "texhw_guest.h"
 #include "water_kernels.h"
 
@@ -49,6 +50,7 @@
 
 static recomp_func_t s_sky_lifted, s_draw_lifted, s_lock_lifted;
 static int s_drawing, s_store_only, s_gpu_polygons;
+static uint32_t s_polygon_surface; /* the surface the polygon being drawn locked, 0 before its Lock */
 
 static float rdf(uint32_t va) { return *(const float*)ADDR(va); }
 
@@ -112,8 +114,14 @@ static void draw_polygon(void) {
     planar_gradient_follow(g_ecx);
     gpu_polygons_draw_begin(g_ecx);
     s_drawing++;
-    texhw_lit_begin(MEM32(g_esp + 4));
+    const uint32_t polygon = MEM32(g_esp + 4), outer_surface = s_polygon_surface;
+    texhw_lit_begin(polygon);
+    const uint32_t previous = stable_terrain_set_polygon(polygon);
+    s_polygon_surface = 0;
     s_draw_lifted();
+    stable_terrain_polygon_drawn(polygon, s_polygon_surface);
+    s_polygon_surface = outer_surface;
+    stable_terrain_set_polygon(previous);
     texhw_lit_end();
     s_drawing--;
     perf_section_commit(PS_CPU_POLYGONS, begin, perf_section_begin());
@@ -126,6 +134,7 @@ static void raster_lock(void) {
         s_lock_lifted();
         return;
     }
+    s_polygon_surface = MEM32(raster + RASTER_SURFACE);
     if (gpu_polygons_lock(raster)) {
         g_esp += 4;
         return;

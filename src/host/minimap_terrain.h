@@ -77,6 +77,37 @@ int minimap_terrain_build(const jpt_groff_t* world, const uint8_t* pid, size_t p
                           minimap_terrain_texhw_fn texhw, void* user, minimap_terrain_t* out);
 void minimap_terrain_free(minimap_terrain_t* terrain);
 
+typedef struct terrain_materials terrain_materials_t;
+terrain_materials_t* terrain_materials_open(const char* path, const jpt_groff_t* world, float x, float y, float w, float h);
+void terrain_materials_close(terrain_materials_t* materials);
+const uint32_t* terrain_materials_palette(const terrain_materials_t* materials);
+int terrain_materials_render(const terrain_materials_t* materials, float x, float y, float w, float h,
+                             unsigned side, uint32_t* pixels);
+
+/* The level's ground materials as the game composes them, for the GPU's native-material terrain
+ * (TERRAIN-NATIVE-MATERIALS): every texture's original pixels and every triangle in composition order, the
+ * highest layer first, with its world position and its texture coordinates. Only the pixels are borrowed. */
+typedef struct {
+    const uint8_t* pixels; /* RGBA, row 0 at the texture's top */
+    unsigned width, height;
+    int transparent;       /* palette index 0 is the colour key */
+} terrain_native_texture_t;
+
+typedef struct {
+    float x[3], y[3], u[3], v[3]; /* world metres, texture units */
+    uint32_t texture;             /* index in textures */
+} terrain_native_triangle_t;
+
+typedef struct {
+    terrain_native_texture_t* textures;
+    unsigned texture_count;
+    uint32_t base; /* the TerrainPlacement texture's index, or UINT32_MAX */
+    terrain_native_triangle_t* triangles;
+    unsigned triangle_count;
+} terrain_native_source_t;
+
+int terrain_materials_native(const terrain_materials_t* materials, terrain_native_source_t* out, const char** problem);
+
 #ifdef __cplusplus
 }
 #endif

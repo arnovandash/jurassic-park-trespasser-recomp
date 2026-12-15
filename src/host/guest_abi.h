@@ -37,6 +37,8 @@ void host_stop_level(const char* message);
 
 /* Whether a reservation of this size can be made now. */
 int guest_reservation_fits(uint32_t bytes);
+/* [va, va + bytes) lies in the reservation that starts at base; 0 for an empty range. */
+int guest_reservation_holds(uint32_t base, uint32_t va, uint32_t bytes);
 
 /* A lifted function called from the host; 0 when it is missing or left the stack moved. */
 int guest_call(uint32_t va, uint32_t self, const uint32_t* args, int count, int caller_pops, uint32_t* result);

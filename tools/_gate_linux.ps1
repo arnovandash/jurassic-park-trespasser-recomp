@@ -10,7 +10,9 @@ function Get-LinuxSuiteNames([string]$Filter = '') {
     if (-not $Filter) { return $names }
     $aliases = Get-Prop $config 'filters'
     $tagged = @(if ($aliases) { $aliases.PSObject.Properties | Where-Object { $_.Name -like "*$Filter*" } | ForEach-Object { $_.Value } })
-    return @($names | Where-Object { $_ -like "*$Filter*" -or $tagged -contains $_ })
+    return @($names | Where-Object {
+        $_ -like "*$Filter*" -or $tagged -contains $_ -or ($_.StartsWith('tests\') -and $tagged -contains $_.Substring(6))
+    })
 }
 
 # Strict mode makes a missing property an error; the contract leaves out what a feature does not need.

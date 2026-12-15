@@ -478,5 +478,40 @@ class Executed(unittest.TestCase):
             self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
 
 
+class GpuSkipClassification(unittest.TestCase):
+    NO_DRIVER = "vulkan_render_tests: 5 checks, 0 failures (GPU fixtures skipped: vkCreateInstance failed: VK_ERROR_INCOMPATIBLE_DRIVER (-9))"
+
+    def setUp(self):
+        sys.path.insert(0, str(ROOT / "tools"))
+        import linux_gate
+        self.gate = linux_gate
+
+    def status(self, code, *lines):
+        text = "\n".join(lines)
+        return self.gate.exe_status(code, text, lines[-1])
+
+    def test_missing_driver_is_skipped_not_passed(self):
+        for code in (0, 1):
+            self.assertEqual(self.status(code, self.NO_DRIVER), "SKIPPED")
+        for reason in ("Vulkan loader library not found (x)", "no Vulkan physical devices found", "no Vulkan device meets minimum requirements"):
+            self.assertEqual(self.status(0, "video_vulkan_tests: 0 checks, 0 failures (GPU fixtures skipped: %s)" % reason), "SKIPPED")
+
+    def test_real_failures_stay_failures(self):
+        self.assertEqual(self.status(1, "FAIL tests/x.c:1: ui", self.NO_DRIVER), "FAIL")
+        self.assertEqual(self.status(139, self.NO_DRIVER), "FAIL")
+        self.assertEqual(self.status(124, self.NO_DRIVER), "FAIL")
+        self.assertEqual(self.status(0, self.NO_DRIVER.replace("INCOMPATIBLE_DRIVER (-9)", "OUT_OF_HOST_MEMORY (-1)")), "FAIL")
+        self.assertEqual(self.status(1, "vulkan_render_tests: 90 checks, 1 failures"), "FAIL")
+        self.assertEqual(self.status(0, "vulkan_render_tests: 90 checks, 0 failures"), "PASS")
+
+    def test_mixed_rows_keep_their_own_status(self):
+        rows = [self.status(0, "a_tests: 3 checks, 0 failures"), self.status(1, self.NO_DRIVER), self.status(1, "b_tests: 3 checks, 1 failures")]
+        self.assertEqual(rows, ["PASS", "SKIPPED", "FAIL"])
+
+    def test_both_runners_accept_the_same_reasons(self):
+        runner = (ROOT / "tools" / "_test_runner.ps1").read_text(encoding="utf-8-sig")
+        self.assertIn("'%s'" % self.gate.NO_VULKAN_DRIVER, runner)
+
+
 if __name__ == "__main__":
     unittest.main()

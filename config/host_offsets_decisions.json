@@ -1,6 +1,502 @@
 {
   "offsets": [
     {
+      "file": "src/host/stable_terrain.c",
+      "name": "@0x71",
+      "profile": "es-117",
+      "status": "unmoved",
+      "value": "0x71",
+      "evidence": "005439B9 sets draw type +0x74, visibility +0x71 and hardware pass +0x73. 00543DE0 partitions these 0x7C-byte polygons. Verified with the retail overlap test."
+    },
+    {
+      "file": "src/host/stable_terrain.c",
+      "name": "@0x73",
+      "profile": "es-117",
+      "status": "unmoved",
+      "value": "0x73",
+      "evidence": "005439B9 sets draw type +0x74, visibility +0x71 and hardware pass +0x73. 00543DE0 partitions these 0x7C-byte polygons. Verified with the retail overlap test."
+    },
+    {
+      "file": "src/host/stable_terrain.c",
+      "name": "@0x74",
+      "profile": "es-117",
+      "status": "unmoved",
+      "value": "0x74",
+      "evidence": "005439B9 sets draw type +0x74, visibility +0x71 and hardware pass +0x73. 00543DE0 partitions these 0x7C-byte polygons. Verified with the retail overlap test."
+    },
+    {
+      "file": "src/host/stable_terrain.c",
+      "name": "@0x71",
+      "profile": "ptbr-117",
+      "status": "unmoved",
+      "value": "0x71",
+      "evidence": "005458C9 sets draw type +0x74, visibility +0x71 and hardware pass +0x73. 00545CF0 partitions these 0x7C-byte polygons. Verified with the retail overlap test."
+    },
+    {
+      "file": "src/host/stable_terrain.c",
+      "name": "@0x73",
+      "profile": "ptbr-117",
+      "status": "unmoved",
+      "value": "0x73",
+      "evidence": "005458C9 sets draw type +0x74, visibility +0x71 and hardware pass +0x73. 00545CF0 partitions these 0x7C-byte polygons. Verified with the retail overlap test."
+    },
+    {
+      "file": "src/host/stable_terrain.c",
+      "name": "@0x74",
+      "profile": "ptbr-117",
+      "status": "unmoved",
+      "value": "0x74",
+      "evidence": "005458C9 sets draw type +0x74, visibility +0x71 and hardware pass +0x73. 00545CF0 partitions these 0x7C-byte polygons. Verified with the retail overlap test."
+    },
+    {
+      "file": "src/host/stable_terrain.c",
+      "name": "@0x4",
+      "profile": "es-117",
+      "status": "unmoved",
+      "value": "0x4",
+      "evidence": "The vertex loop at 00543C3A reads the ring at +4 and projected x at +0xC. 00473C12 reads rect y, width and height at +4/+8/+0xC, 004F4EE0 reads width and height at +8/+0xC."
+    },
+    {
+      "file": "src/host/stable_terrain.c",
+      "name": "@0x4",
+      "profile": "ptbr-117",
+      "status": "unmoved",
+      "value": "0x4",
+      "evidence": "The vertex loop at 00545B4A reads the ring at +4 and projected x at +0xC. 00473F72 reads rect y, width and height at +4/+8/+0xC, 004F6330 reads width and height at +8/+0xC."
+    },
+    {
+      "file": "src/host/stable_terrain.c",
+      "name": "@0x8",
+      "profile": "es-117",
+      "status": "unmoved",
+      "value": "0x8",
+      "evidence": "The vertex loop at 00543C3A reads the ring at +4 and projected x at +0xC. 00473C12 reads rect y, width and height at +4/+8/+0xC, 004F4EE0 reads width and height at +8/+0xC."
+    },
+    {
+      "file": "src/host/stable_terrain.c",
+      "name": "@0x8",
+      "profile": "ptbr-117",
+      "status": "unmoved",
+      "value": "0x8",
+      "evidence": "The vertex loop at 00545B4A reads the ring at +4 and projected x at +0xC. 00473F72 reads rect y, width and height at +4/+8/+0xC, 004F6330 reads width and height at +8/+0xC."
+    },
+    {
+      "file": "src/host/stable_terrain.c",
+      "name": "@0xc",
+      "profile": "es-117",
+      "status": "unmoved",
+      "value": "0xC",
+      "evidence": "The vertex loop at 00543C3A reads the ring at +4 and projected x at +0xC. 00473C12 reads rect y, width and height at +4/+8/+0xC, 004F4EE0 reads width and height at +8/+0xC."
+    },
+    {
+      "file": "src/host/stable_terrain.c",
+      "name": "@0xc",
+      "profile": "ptbr-117",
+      "status": "unmoved",
+      "value": "0xC",
+      "evidence": "The vertex loop at 00545B4A reads the ring at +4 and projected x at +0xC. 00473F72 reads rect y, width and height at +4/+8/+0xC, 004F6330 reads width and height at +8/+0xC."
+    },
+    {
+      "file": "src/host/stable_terrain.c",
+      "name": "@0x10",
+      "profile": "es-117",
+      "status": "unmoved",
+      "value": "0x10",
+      "evidence": "004722D0 reads the owner at +0x10 and its corners at +0x10/+0x14. 00473C12 reads the texture at +0x14. 004F4EE0 reads bpp, pitch and pixels at +0x10/+0x14/+0x18."
+    },
+    {
+      "file": "src/host/stable_terrain.c",
+      "name": "@0x10",
+      "profile": "ptbr-117",
+      "status": "unmoved",
+      "value": "0x10",
+      "evidence": "00472610 reads the owner at +0x10 and its corners at +0x10/+0x14. 00473F72 reads the texture at +0x14. 004F6330 reads bpp, pitch and pixels at +0x10/+0x14/+0x18."
+    },
+    {
+      "file": "src/host/stable_terrain.c",
+      "name": "@0x14",
+      "profile": "es-117",
+      "status": "unmoved",
+      "value": "0x14",
+      "evidence": "004722D0 reads the owner at +0x10 and its corners at +0x10/+0x14. 00473C12 reads the texture at +0x14. 004F4EE0 reads bpp, pitch and pixels at +0x10/+0x14/+0x18."
+    },
+    {
+      "file": "src/host/stable_terrain.c",
+      "name": "@0x14",
+      "profile": "ptbr-117",
+      "status": "unmoved",
+      "value": "0x14",
+      "evidence": "00472610 reads the owner at +0x10 and its corners at +0x10/+0x14. 00473F72 reads the texture at +0x14. 004F6330 reads bpp, pitch and pixels at +0x10/+0x14/+0x18."
+    },
+    {
+      "file": "src/host/stable_terrain.c",
+      "name": "@0x18",
+      "profile": "es-117",
+      "status": "unmoved",
+      "value": "0x18",
+      "evidence": "004722D0 reads the owner at +0x10 and its corners at +0x10/+0x14. 00473C12 reads the texture at +0x14. 004F4EE0 reads bpp, pitch and pixels at +0x10/+0x14/+0x18."
+    },
+    {
+      "file": "src/host/stable_terrain.c",
+      "name": "@0x18",
+      "profile": "ptbr-117",
+      "status": "unmoved",
+      "value": "0x18",
+      "evidence": "00472610 reads the owner at +0x10 and its corners at +0x10/+0x14. 00473F72 reads the texture at +0x14. 004F6330 reads bpp, pitch and pixels at +0x10/+0x14/+0x18."
+    },
+    {
+      "file": "src/host/stable_terrain.c",
+      "name": "@0x1c",
+      "profile": "es-117",
+      "status": "unmoved",
+      "value": "0x1C",
+      "evidence": "The projected vertex loop at 00543C3A copies u and v at +0x1C/+0x20. 0047E780 reads the triangle's quad at +0x20."
+    },
+    {
+      "file": "src/host/stable_terrain.c",
+      "name": "@0x1c",
+      "profile": "ptbr-117",
+      "status": "unmoved",
+      "value": "0x1C",
+      "evidence": "The projected vertex loop at 00545B4A copies u and v at +0x1C/+0x20. 0047EED0 reads the triangle's quad at +0x20."
+    },
+    {
+      "file": "src/host/stable_terrain.c",
+      "name": "@0x20",
+      "profile": "es-117",
+      "status": "unmoved",
+      "value": "0x20",
+      "evidence": "The projected vertex loop at 00543C3A copies u and v at +0x1C/+0x20. 0047E780 reads the triangle's quad at +0x20."
+    },
+    {
+      "file": "src/host/stable_terrain.c",
+      "name": "@0x20",
+      "profile": "ptbr-117",
+      "status": "unmoved",
+      "value": "0x20",
+      "evidence": "The projected vertex loop at 00545B4A copies u and v at +0x1C/+0x20. 0047EED0 reads the triangle's quad at +0x20."
+    },
+    {
+      "file": "src/host/stable_terrain.c",
+      "name": "@0x24",
+      "profile": "es-117",
+      "status": "unmoved",
+      "value": "0x24",
+      "evidence": "0047E780 reads the triangle at iterator+0x24 and texture node at quad+0x2C. 00473C12 follows texture+0x2C to the palette holder."
+    },
+    {
+      "file": "src/host/stable_terrain.c",
+      "name": "@0x24",
+      "profile": "ptbr-117",
+      "status": "unmoved",
+      "value": "0x24",
+      "evidence": "0047EED0 reads the triangle at iterator+0x24 and texture node at quad+0x2C. 00473F72 follows texture+0x2C to the palette holder."
+    },
+    {
+      "file": "src/host/stable_terrain.c",
+      "name": "@0x28",
+      "profile": "es-117",
+      "status": "unmoved",
+      "value": "0x28",
+      "evidence": "The terrain transform loads the first matrix component from [esp+0x28] at 0047E9F3."
+    },
+    {
+      "file": "src/host/stable_terrain.c",
+      "name": "@0x28",
+      "profile": "ptbr-117",
+      "status": "unmoved",
+      "value": "0x28",
+      "evidence": "The terrain transform loads the first matrix component from [esp+0x28] at 0047F143."
+    },
+    {
+      "file": "src/host/stable_terrain.c",
+      "name": "@0x2c",
+      "profile": "es-117",
+      "status": "unmoved",
+      "value": "0x2C",
+      "evidence": "0047E780 reads the triangle at iterator+0x24 and texture node at quad+0x2C. 00473C12 follows texture+0x2C to the palette holder."
+    },
+    {
+      "file": "src/host/stable_terrain.c",
+      "name": "@0x2c",
+      "profile": "ptbr-117",
+      "status": "unmoved",
+      "value": "0x2C",
+      "evidence": "0047EED0 reads the triangle at iterator+0x24 and texture node at quad+0x2C. 00473F72 follows texture+0x2C to the palette holder."
+    },
+    {
+      "file": "src/host/stable_terrain.c",
+      "name": "@0x38",
+      "profile": "es-117",
+      "status": "unmoved",
+      "value": "0x38",
+      "evidence": "RenderTexture at 004725A0 reads the region dimensions at [esi+0x38] and [esi+0x3C] before computing the inset."
+    },
+    {
+      "file": "src/host/stable_terrain.c",
+      "name": "@0x38",
+      "profile": "ptbr-117",
+      "status": "unmoved",
+      "value": "0x38",
+      "evidence": "RenderTexture at 004728E0 reads the region dimensions at [esi+0x38] and [esi+0x3C] before computing the inset."
+    },
+    {
+      "file": "src/host/stable_terrain.c",
+      "name": "@0x3c",
+      "profile": "es-117",
+      "status": "unmoved",
+      "value": "0x3C",
+      "evidence": "RenderTexture at 004725A0 reads the region dimensions at [esi+0x38] and [esi+0x3C] before computing the inset."
+    },
+    {
+      "file": "src/host/stable_terrain.c",
+      "name": "@0x3c",
+      "profile": "ptbr-117",
+      "status": "unmoved",
+      "value": "0x3C",
+      "evidence": "RenderTexture at 004728E0 reads the region dimensions at [esi+0x38] and [esi+0x3C] before computing the inset."
+    },
+    {
+      "file": "src/host/continuous_3d.c",
+      "name": "@0x28",
+      "profile": "es-117",
+      "status": "unmoved",
+      "value": "0x28",
+      "evidence": "The CInstance shape and mesh getters both call 00430FD0, which follows [ecx+0x28] and [eax+8]. SetMipLevel reads its hardware argument at ESP+0x28 at 005208A1."
+    },
+    {
+      "file": "src/host/continuous_3d.c",
+      "name": "@0x28",
+      "profile": "ptbr-117",
+      "status": "unmoved",
+      "value": "0x28",
+      "evidence": "The CInstance shape and mesh getters both call 004311A0, which follows [ecx+0x28] and [eax+8]. SetMipLevel reads its hardware argument at ESP+0x28 at 00522561."
+    },
+    {
+      "file": "src/host/continuous_3d.c",
+      "name": "@0x6",
+      "profile": "es-117",
+      "status": "unmoved",
+      "value": "0x6",
+      "evidence": "bInRange reads the high word of the squared cull distance at 0045D1A9 and the shadow field at 0045D1D9."
+    },
+    {
+      "file": "src/host/continuous_3d.c",
+      "name": "@0x6",
+      "profile": "ptbr-117",
+      "status": "unmoved",
+      "value": "0x6",
+      "evidence": "bInRange reads the high word of the squared cull distance at 0045D499 and the shadow field at 0045D4C9."
+    },
+    {
+      "file": "src/host/continuous_3d.c",
+      "name": "@0x24",
+      "profile": "es-117",
+      "status": "unmoved",
+      "value": "0x24",
+      "evidence": "The partition ancestor walk follows +0x24 at 0045D33E and 0045D350."
+    },
+    {
+      "file": "src/host/continuous_3d.c",
+      "name": "@0x24",
+      "profile": "ptbr-117",
+      "status": "unmoved",
+      "value": "0x24",
+      "evidence": "The partition ancestor walk follows +0x24 at 0045D62E and 0045D640."
+    },
+    {
+      "file": "src/host/continuous_3d.c",
+      "name": "@0x1c",
+      "profile": "es-117",
+      "status": "unmoved",
+      "value": "0x1C",
+      "evidence": "RenderPartition tests INSIDE at 00500145 and assigns INTERSECT at 005002CC in the EBP+0x1C argument."
+    },
+    {
+      "file": "src/host/continuous_3d.c",
+      "name": "@0x1c",
+      "profile": "ptbr-117",
+      "status": "unmoved",
+      "value": "0x1C",
+      "evidence": "RenderPartition tests INSIDE at 00501635 and assigns INTERSECT at 005017BC in the EBP+0x1C argument."
+    },
+    {
+      "file": "src/host/continuous_3d.c",
+      "name": "@0x4",
+      "profile": "es-117",
+      "status": "unmoved",
+      "value": "0x4",
+      "evidence": "Render polygon vertex ring +4 in DrawPrimitive, CDArray base follows length by one word."
+    },
+    {
+      "file": "src/host/continuous_3d.c",
+      "name": "@0x8",
+      "profile": "es-117",
+      "status": "unmoved",
+      "value": "0x8",
+      "evidence": "Cache item partition at EDI+8 before virtual Render 0052DB44. Scene capacity follows length by two words."
+    },
+    {
+      "file": "src/host/continuous_3d.c",
+      "name": "@0xc",
+      "profile": "es-117",
+      "status": "unmoved",
+      "value": "0xC",
+      "evidence": "Render polygon surface at +0xC in the matched 00559240 submission kernel."
+    },
+    {
+      "file": "src/host/continuous_3d.c",
+      "name": "@0x10",
+      "profile": "es-117",
+      "status": "unmoved",
+      "value": "0x10",
+      "evidence": "Partition flags at +0x10 and shape at EBP+0x10 before the LOD test 005004A6."
+    },
+    {
+      "file": "src/host/continuous_3d.c",
+      "name": "@0x18",
+      "profile": "es-117",
+      "status": "unmoved",
+      "value": "0x18",
+      "evidence": "Partition render cache at +0x18 before 0045D28D. Vertex intensity at +0x18 in the matched 00559240 kernel."
+    },
+    {
+      "file": "src/host/continuous_3d.c",
+      "name": "@0x20",
+      "profile": "es-117",
+      "status": "unmoved",
+      "value": "0x20",
+      "evidence": "Child head loaded from EBX+0x20 at 00500573."
+    },
+    {
+      "file": "src/host/continuous_3d.c",
+      "name": "@0x39",
+      "profile": "es-117",
+      "status": "unmoved",
+      "value": "0x39",
+      "evidence": "Renderer settings check for the cache pass at +0x39 before the matched LOD block 005004A6."
+    },
+    {
+      "file": "src/host/continuous_3d.c",
+      "name": "@0x3b",
+      "profile": "es-117",
+      "status": "unmoved",
+      "value": "0x3B",
+      "evidence": "Shadow geometry branch tests +0x3B immediately before the LOD block 005004A6."
+    },
+    {
+      "file": "src/host/ai_activities.c",
+      "name": "BODY_VELOCITY",
+      "profile": "es-117",
+      "status": "unmoved",
+      "value": "0x31BC",
+      "evidence": "LEA EDI,[ESI+31BC] at 00419EA0 and 0060E3C0."
+    },
+    {
+      "file": "src/host/ai_activities.c",
+      "name": "BODY_SPEED",
+      "profile": "es-117",
+      "status": "unmoved",
+      "value": "0x31C8",
+      "evidence": "FSTP [ESI+31C8] at 00419F2A and 0060E44A."
+    },
+    {
+      "file": "src/host/ai_activities.c",
+      "name": "INFLUENCE_COUNT",
+      "profile": "es-117",
+      "status": "unmoved",
+      "value": "0x8",
+      "evidence": "CWorldView 00424DD0 matches 00617FB0 by instruction hash, reads count at +8 before iterating the tree at +4."
+    },
+    {
+      "file": "src/host/continuous_3d.c",
+      "name": "@0x4",
+      "profile": "ptbr-117",
+      "status": "unmoved",
+      "value": "0x4",
+      "evidence": "Render polygon vertex ring +4 in DrawPrimitive, CDArray base follows length by one word."
+    },
+    {
+      "file": "src/host/continuous_3d.c",
+      "name": "@0x8",
+      "profile": "ptbr-117",
+      "status": "unmoved",
+      "value": "0x8",
+      "evidence": "Cache item partition at EDI+8 before virtual Render 0052FB34. Scene capacity follows length by two words."
+    },
+    {
+      "file": "src/host/continuous_3d.c",
+      "name": "@0xc",
+      "profile": "ptbr-117",
+      "status": "unmoved",
+      "value": "0xC",
+      "evidence": "Render polygon surface at +0xC in the matched 00559240 submission kernel."
+    },
+    {
+      "file": "src/host/continuous_3d.c",
+      "name": "@0x10",
+      "profile": "ptbr-117",
+      "status": "unmoved",
+      "value": "0x10",
+      "evidence": "Partition flags at +0x10 and shape at EBP+0x10 before the LOD test 00501996."
+    },
+    {
+      "file": "src/host/continuous_3d.c",
+      "name": "@0x18",
+      "profile": "ptbr-117",
+      "status": "unmoved",
+      "value": "0x18",
+      "evidence": "Partition render cache at +0x18 before 0045D57D. Vertex intensity at +0x18 in the matched 00559240 kernel."
+    },
+    {
+      "file": "src/host/continuous_3d.c",
+      "name": "@0x20",
+      "profile": "ptbr-117",
+      "status": "unmoved",
+      "value": "0x20",
+      "evidence": "Child head loaded from EBX+0x20 at 00501A63."
+    },
+    {
+      "file": "src/host/continuous_3d.c",
+      "name": "@0x39",
+      "profile": "ptbr-117",
+      "status": "unmoved",
+      "value": "0x39",
+      "evidence": "Renderer settings check for the cache pass at +0x39 before the matched LOD block 00501996."
+    },
+    {
+      "file": "src/host/continuous_3d.c",
+      "name": "@0x3b",
+      "profile": "ptbr-117",
+      "status": "unmoved",
+      "value": "0x3B",
+      "evidence": "Shadow geometry branch tests +0x3B immediately before the LOD block 00501996."
+    },
+    {
+      "file": "src/host/ai_activities.c",
+      "name": "BODY_VELOCITY",
+      "profile": "ptbr-117",
+      "status": "unmoved",
+      "value": "0x31BC",
+      "evidence": "LEA EDI,[ESI+31BC] at 00419EA0 and 006108D0."
+    },
+    {
+      "file": "src/host/ai_activities.c",
+      "name": "BODY_SPEED",
+      "profile": "ptbr-117",
+      "status": "unmoved",
+      "value": "0x31C8",
+      "evidence": "FSTP [ESI+31C8] at 00419F2A and 0061095A."
+    },
+    {
+      "file": "src/host/ai_activities.c",
+      "name": "INFLUENCE_COUNT",
+      "profile": "ptbr-117",
+      "status": "unmoved",
+      "value": "0x8",
+      "evidence": "CWorldView 00424DD0 matches 0061A5A0 by instruction hash, reads count at +8 before iterating the tree at +4."
+    },
+    {
       "file": "src/host/game_text_platform.h",
       "name": "FONT_WIDTHS",
       "profile": "es-117",
@@ -629,7 +1125,7 @@
       "name": "ACT_BYTES",
       "profile": "es-117",
       "status": "not_guest",
-      "value": "0x90",
+      "value": "0x78",
       "evidence": "the size of the host-made activity object, not an offset"
     },
     {
@@ -1013,7 +1509,7 @@
       "name": "ACT_BYTES",
       "profile": "ptbr-117",
       "status": "not_guest",
-      "value": "0x90",
+      "value": "0x78",
       "evidence": "the size of the host-made activity object, not an offset"
     },
     {
@@ -1191,6 +1687,70 @@
       "status": "unmoved",
       "value": "0xE38",
       "evidence": "CPlayer inventory slots (belt and back) start at +0xE38 in the 1.0.116 class layout; the ES and PT-BR CPlayer keeps it"
+    },
+    {
+      "file": "src/host/engine_heaps.c",
+      "name": "POOL_BLOCK",
+      "profile": "es-117",
+      "status": "unmoved",
+      "value": "0x14",
+      "evidence": "Texture pool split 005FA530 is identical by hash to 005E06B0, which accesses the same field."
+    },
+    {
+      "file": "src/host/engine_heaps.c",
+      "name": "POOL_BLOCK",
+      "profile": "ptbr-117",
+      "status": "unmoved",
+      "value": "0x14",
+      "evidence": "Texture pool split 005FA530 is identical by hash to 005E2560, which accesses the same field."
+    },
+    {
+      "file": "src/host/engine_heaps.c",
+      "name": "POOL_LINEAR",
+      "profile": "es-117",
+      "status": "unmoved",
+      "value": "0x1C",
+      "evidence": "Texture pool commit 005FA870 is identical by hash to 005E09F0, which accesses the same field."
+    },
+    {
+      "file": "src/host/engine_heaps.c",
+      "name": "POOL_LINEAR",
+      "profile": "ptbr-117",
+      "status": "unmoved",
+      "value": "0x1C",
+      "evidence": "Texture pool commit 005FA870 is identical by hash to 005E28A0, which accesses the same field."
+    },
+    {
+      "file": "src/host/engine_heaps.c",
+      "name": "POOL_COMMITTED",
+      "profile": "es-117",
+      "status": "unmoved",
+      "value": "0x20",
+      "evidence": "Texture pool commit 005FA870 is identical by hash to 005E09F0, which accesses the same field."
+    },
+    {
+      "file": "src/host/engine_heaps.c",
+      "name": "POOL_COMMITTED",
+      "profile": "ptbr-117",
+      "status": "unmoved",
+      "value": "0x20",
+      "evidence": "Texture pool commit 005FA870 is identical by hash to 005E28A0, which accesses the same field."
+    },
+    {
+      "file": "src/host/engine_heaps.c",
+      "name": "POOL_PAGE",
+      "profile": "es-117",
+      "status": "unmoved",
+      "value": "0x17C",
+      "evidence": "Texture pool commit 005FA870 is identical by hash to 005E09F0, which accesses the same field."
+    },
+    {
+      "file": "src/host/engine_heaps.c",
+      "name": "POOL_PAGE",
+      "profile": "ptbr-117",
+      "status": "unmoved",
+      "value": "0x17C",
+      "evidence": "Texture pool commit 005FA870 is identical by hash to 005E28A0, which accesses the same field."
     }
   ]
 }

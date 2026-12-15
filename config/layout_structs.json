@@ -58,9 +58,42 @@
    ],
    "files": [
     "widescreen.c",
-    "terrain_quality.c"
+    "terrain_quality.c",
+    "stable_terrain.c"
    ],
    "set": "CWorld"
+  },
+  {
+   "names": [
+    "CAMERA_PROJECTION",
+    "CAMERA_DEPTH"
+   ],
+   "files": [
+    "stable_terrain.c"
+   ],
+   "class": "CCamera"
+  },
+  {
+   "names": [
+    "TL_FVF",
+    "MOST_POLYGON_VERTICES",
+    "RECORD_SLOTS"
+   ],
+   "files": [
+    "stable_terrain.c"
+   ],
+   "category": "HOST_CONSTANT",
+   "reason": "Direct3D flexible vertex format and host bounds for terrain polygon validation and record storage"
+  },
+  {
+   "names": [
+    "TN_LIGHT_UNSET"
+   ],
+   "files": [
+    "terrain_native.c"
+   ],
+   "category": "HOST_CONSTANT",
+   "reason": "Sentinel outside the 0-31 light range in the host terrain shadow baseline"
   },
   {
    "names": [

@@ -36,6 +36,9 @@
 #include "jpt_user_data.h"
 #include "level_actions.h"
 #include "minimap_terrain.h"
+#include "stable_terrain.h"
+#include "texhw_guest.h"
+#include "vertex_shade.h"
 #include "jpt_level_session.h"
 #include "l10n.h"
 #include "guest_dep.h"
@@ -165,6 +168,18 @@ static native32_shim_t s_shims[] = {
 static void world_loaded(const char* path, const jpt_groff_t* world, const uint8_t* bytes, size_t size) {
     minimap_terrain_world_loaded(path, world, bytes, size);
     level_actions_world_loaded(world);
+    stable_terrain_world_loaded(path, world);
+}
+
+static int draw_stable_terrain(uint32_t device, const jpt_terrain_mesh_t* mesh, jpt_terrain_draw_t* draw) {
+    const jpt_terrain_fog_t fog = { &vertex_shade_fog.tables[0][0], &vertex_shade_fog.params[0].base, vertex_shade_fog.count };
+    d3d_device_t* dev = d3d_device_of((const void*)(uintptr_t)device);
+    return dev && d3dr_draw_terrain(dev, mesh, draw, &fog);
+}
+
+static int scene_surface(uint32_t device, uint32_t surface) {
+    const d3d_device_t* dev = d3d_device_of((const void*)(uintptr_t)device);
+    return dev && dev->in_scene && surface && dev->target && dev->target == dd_surface_from((void*)(uintptr_t)surface);
 }
 
 static const char* beside_program(const char* name, char* out, size_t cap) {
@@ -896,11 +911,15 @@ static int host_main(int argc, char** argv) {
     guest_features_install();
     host_log("ce", "active AI: %s", active_ai_installed() ? "enhanced (6)" : "original (3)");
     ce_graphics_install(d3dr_hardware());
-    engine_limits_install(d3dr_hardware());
+    engine_limits_install(d3dr_hardware(), d3dt_filter_uses_mips(filter));
     texture_streaming_install();
     engine_heaps_install();
     terrain_quality_install();
+    stable_terrain_install(d3dr_hardware() ? draw_stable_terrain : NULL, texhw_terrain_lights);
+    stable_terrain_set_scene_target(scene_surface);
+    d3d_set_draw_skip(stable_terrain_skip_draw);
     cpu_polygons_install();
+
     gamepad_install();
     l10n_install();
     menu_audio_install();
@@ -915,6 +934,7 @@ static int host_main(int argc, char** argv) {
 int main(int argc, char** argv) {
     const int code = host_main(argc, argv);
     jpt_level_scripts_end();
+    stable_terrain_shutdown();
     jpt_session_end();
     launch_handoff_finish(code);
     return code;

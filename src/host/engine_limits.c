@@ -4,11 +4,13 @@
  * overridden functions change; the software renderer keeps the original values.
  */
 #include "engine_mode.h"
+#include "continuous_3d.h"
 #include "guest_abi.h"
 #include "guest_features.h"
 #include "guest_va.h"
 #include "host_policy.h"
 #include "jpt_config.h"
+#include "stable_terrain.h"
 
 #include <math.h>
 #include <stdlib.h>
@@ -32,6 +34,7 @@
 #define SET_GLOBAL_PARTITION_DATA_VA GVA(0x004A24B0)
 #define IN_RANGE_VA GVA(0x00477A40)             /* CPartition::bInRange(distance squared) */
 #define SHOULD_CACHE_VA GVA(0x00543830)         /* bShouldCache(partition, camera, distance squared, ...), cdecl */
+#define DELETE_CACHE_VA GVA(0x00477B30)
 #define FLAG_CACHEABLE_VA GVA(0x00478A30)       /* CPartition::bFlagCacheable, thiscall */
 #define MAX_OBJECTS_PER_CACHE GVA(0x007371A0)   /* rcsRenderCacheSettings.iMaxObjectsPerCache */
 #define D3D_DRIVER GVA(0x006D0E98)
@@ -99,6 +102,7 @@ int engine_limits_modern(void) { return s_modern; }
 
 /* The next world may reuse every partition and CLUT address: no cache or impostor answer survives it. */
 void engine_limits_level_loaded(void) {
+    continuous_level();
     memset(s_kept_3d, 0, sizeof s_kept_3d);
     memset(s_impostors, 0, sizeof s_impostors);
     memset(s_hidden, 0, sizeof s_hidden);
@@ -302,7 +306,8 @@ static void flag_cacheable(void) {
         return;
     }
     flags = MEM32(partition + PARTITION_FLAGS);
-    lifted = engine_cache_never_lifted(s_modern, MEM32(partition), flags);
+    continuous_bounds_changed(partition);
+    lifted = engine_cache_never_lifted(s_modern && !continuous_active(), MEM32(partition), flags);
     if (lifted) MEM32(partition + PARTITION_FLAGS) = flags & ~PARTITION_CACHE_NEVER;
     s_flag_cacheable_lifted();
     if (lifted) MEM32(partition + PARTITION_FLAGS) |= PARTITION_CACHE_NEVER;
@@ -336,6 +341,7 @@ static void enlarge_terrain_shadow_pool(void) {
  * over the whole map; 256 px is the most its packed pages can address. The pool grows to hold them. */
 static void terrain_texture_mem(void) {
     uint32_t kb = GUEST_ARG(0);
+    if (!g_alias_entry) stable_terrain_pages_purged();
     if (g_alias_entry || !s_modern || !kb) {
         with_original_dim(s_terrain_mem_lifted);
         return;
@@ -521,9 +527,14 @@ static void should_cache(void) {
     partition = GUEST_ARG(0);
     bits = GUEST_ARG(2);
     memcpy(&distance_squared, &bits, sizeof distance_squared);
-    p = partition_view(partition);
     kind = engine_partition_kind(MEM32(partition));
     frame = frame_key();
+    if (continuous_active() && continuous_refuse(partition, DELETE_CACHE_VA)) {
+        if (kind != ENGINE_PART_SPATIAL && distance_squared > s_detail.farthest_3d * s_detail.farthest_3d)
+            s_detail.farthest_3d = sqrtf(distance_squared);
+        return;
+    }
+    p = partition_view(partition);
     held = engine_impostor_held(s_impostors, IMPOSTOR_STATE_SLOTS, partition, frame);
     if (s_modern && s_cache_distance_writable) {
         int software = holds_software(partition) || software_mesh(partition);
@@ -548,10 +559,9 @@ void engine_limits_cache_summary(void) {
     const world_detail_t* w = engine_world_detail();
     const double frames = s_detail.frames ? (double)s_detail.frames : 1.0;
     if (s_detail.frames)
-        host_log("graphics", "World Detail %s (configured %s): meshes drawn per frame %.0f (peak %u), objects drawn as "
-                 "impostors per frame %.1f, farthest mesh drawn %.0f m, farthest object kept 3D %.0f m | scene arrays at "
-                 "most %u of %u polygons and %u of %u vertices | mesh LOD levels chosen: not visible to the host (the "
-                 "selection has no override)%s",
+        host_log("graphics", "World Detail %s (configured %s): meshes in range per frame %.0f (peak %u), impostor "
+                 "answers per frame %.1f, farthest mesh in range %.0f m, farthest object kept 3D %.0f m | scene arrays at "
+                 "most %u of %u polygons and %u of %u vertices%s",
                  jpt_world_detail_keys[engine_world_detail_effective()],
                  jpt_world_detail_keys[engine_world_detail_configured()], (double)s_detail.meshes_sum / frames,
                  s_detail.meshes_peak, (double)s_detail.impostors_sum / frames, s_detail.farthest_drawn,
@@ -566,8 +576,7 @@ void engine_limits_cache_summary(void) {
              s_cache_stats.peak);
     host_log("perf-detail", "pop-in sources (meshes seen in consecutive frames): 3D -> impostor %llu (of "
              "them group impostors %llu), impostor -> 3D %llu (groups %llu) | culled by distance %llu, back within "
-             "distance %llu | hidden under %.1f px %llu (%llu sub-pixel answers) | LOD transitions: not visible to the "
-             "host (the mesh LOD choice has no override)", s_cache_stats.became, s_cache_stats.group_became,
+             "distance %llu | hidden under %.1f px %llu (%llu sub-pixel answers)", s_cache_stats.became, s_cache_stats.group_became,
              s_cache_stats.dropped, s_cache_stats.group_dropped, s_cache_stats.distance_culled,
              s_cache_stats.distance_restored, ENGINE_CULL_PIXELS, s_cache_stats.subpixel_hidden,
              s_cache_stats.subpixel_rejects);
@@ -578,7 +587,7 @@ static void engine_limits_apply(int hardware) {
     apply_data();
 }
 
-void engine_limits_install(int hardware) {
+void engine_limits_install(int hardware, int generated_mips) {
     const struct {
         uint32_t va;
         recomp_func_t replacement;
@@ -607,12 +616,17 @@ void engine_limits_install(int hardware) {
     s_installed = !s_keep_original;
     for (size_t i = 0; s_installed && i < sizeof k / sizeof k[0]; i++)
         s_installed = guest_override_install(k[i].va, k[i].replacement, k[i].lifted);
+    /* Unchanged with the original limits, but the stable terrain must still see its pages released. */
+    if (s_keep_original) guest_override_install(TERRAIN_TEXTURE_MEM_VA, terrain_texture_mem, &s_terrain_mem_lifted);
     for (size_t i = 0; s_installed && i < sizeof cache_never / sizeof cache_never[0]; i++)
         guest_override_install(cache_never[i].va, cache_never[i].replacement, cache_never[i].lifted);
     s_fixed_split = s_installed;
     for (size_t i = 0; s_fixed_split && i < sizeof split / sizeof split[0]; i++)
         s_fixed_split = guest_override_install(split[i].va, split[i].replacement, split[i].lifted);
     engine_limits_apply(hardware);
+    continuous_configure(s_modern && s_should_cache_lifted, getenv("JPT_CONTINUOUS_3D"), generated_mips);
+    host_log("graphics", "Continuous 3D %s (JPT_CONTINUOUS_3D, hardware=%d modern=%d cache hook=%d)",
+             continuous_active() ? "on" : "off", hardware, s_modern, s_should_cache_lifted != NULL);
 }
 
 const char* engine_filter_label(int texture_filter) {
@@ -632,26 +646,33 @@ void engine_limits_log(int hardware, const char* filter, unsigned msaa, int vsyn
         unsigned mb = s_fixed_split ? ENGINE_TEXTURE_MB_MODERN : ENGINE_TEXTURE_MB_SAFE;
         engine_texture_layout_t layout = engine_texture_layout(mb, 0xFFFFFFFFu, s_fixed_split);
         const world_detail_t* w = engine_world_detail();
-        host_log("graphics", "  World Detail %s: every object stays drawn %.1fx as far (its level's Culling included), "
-                 "and %.0f%% farther once drawn, up to the level's far clip, which the host reaches out to %.0f m at "
-                 "most (terrain textures); an object stays 3D while its bounding sphere spans more than %.0f px "
-                 "(%.0f-%.0f m, times its CacheMul, never nearer than 1998), then the image cache may draw it as an "
-                 "impostor; at 1440 lines radius 2/4/6/10/16 m: %.0f/%.0f/%.0f/%.0f/%.0f m; an object's parts switch "
-                 "with it; %s; meshes drawn by the CPU %.0f m as in 1998; static meshes under %.1f px are not drawn",
-                 jpt_world_detail_keys[engine_world_detail_effective()], w->object_distance_scale,
-                 (w->cull_hysteresis - 1.0f) * 100.0f, w->far_reach, w->impostor_switch_px, w->full_3d_min,
-                 w->full_3d_max, engine_full_3d_distance(2.0f, 0.0f, 1.0f), engine_full_3d_distance(4.0f, 0.0f, 1.0f),
-                 engine_full_3d_distance(6.0f, 0.0f, 1.0f), engine_full_3d_distance(10.0f, 0.0f, 1.0f),
-                 engine_full_3d_distance(16.0f, 0.0f, 1.0f),
-                 w->entities_modern ? "entities at rest the same" : "entities 15 m as in 1998",
-                 ENGINE_CACHE_DISTANCE_ORIGINAL, ENGINE_CULL_PIXELS);
-        host_log("graphics", "  LOD: the game's own, measured at the native render size, %s",
-                 w->top_lod ? "every mesh at its most detailed level"
-                            : w->lod_scale > 1.0f ? "each finer level kept twice as far (detail scale x4)"
-                                                  : "quality 4 detail scale kept");
-        host_log("graphics", "  image cache: a static instance the level marks CacheNever is cached like its "
-                 "neighbours when nothing in it prevents it (animated or alpha-colour mesh, backdrop, water); up to %d "
-                 "objects share a group impostor (1998: 10-20 by quality)", ENGINE_CACHE_GROUP_OBJECTS_MODERN);
+        if (continuous_active()) {
+            host_log("graphics", "  World Detail %s: Continuous 3D, group images bypassed, "
+                     "distance scale %.1fx, far limit %.0f m, subpixel cutoff %.1f px",
+                     jpt_world_detail_keys[engine_world_detail_effective()], w->object_distance_scale,
+                     w->far_reach, ENGINE_CULL_PIXELS);
+        } else {
+            host_log("graphics", "  World Detail %s: every object stays drawn %.1fx as far (its level's Culling included), "
+                     "and %.0f%% farther once drawn, up to the level's far clip, which the host reaches out to %.0f m at "
+                     "most (terrain textures); an object stays 3D while its bounding sphere spans more than %.0f px "
+                     "(%.0f-%.0f m, times its CacheMul, never nearer than 1998), then the image cache may draw it as an "
+                     "impostor; at 1440 lines radius 2/4/6/10/16 m: %.0f/%.0f/%.0f/%.0f/%.0f m; an object's parts switch "
+                     "with it; %s; meshes drawn by the CPU %.0f m as in 1998; static meshes under %.1f px are not drawn",
+                     jpt_world_detail_keys[engine_world_detail_effective()], w->object_distance_scale,
+                     (w->cull_hysteresis - 1.0f) * 100.0f, w->far_reach, w->impostor_switch_px, w->full_3d_min,
+                     w->full_3d_max, engine_full_3d_distance(2.0f, 0.0f, 1.0f), engine_full_3d_distance(4.0f, 0.0f, 1.0f),
+                     engine_full_3d_distance(6.0f, 0.0f, 1.0f), engine_full_3d_distance(10.0f, 0.0f, 1.0f),
+                     engine_full_3d_distance(16.0f, 0.0f, 1.0f),
+                     w->entities_modern ? "entities at rest the same" : "entities 15 m as in 1998",
+                     ENGINE_CACHE_DISTANCE_ORIGINAL, ENGINE_CULL_PIXELS);
+            host_log("graphics", "  LOD: the game's own, measured at the native render size, %s",
+                     w->top_lod ? "every mesh at its most detailed level"
+                                : w->lod_scale > 1.0f ? "each finer level kept twice as far (detail scale x4)"
+                                                      : "quality 4 detail scale kept");
+            host_log("graphics", "  image cache: a static instance the level marks CacheNever is cached like its "
+                     "neighbours when nothing in it prevents it (animated or alpha-colour mesh, backdrop, water); up to %d "
+                     "objects share a group impostor (1998: 10-20 by quality)", ENGINE_CACHE_GROUP_OBJECTS_MODERN);
+        }
         int32_t regular = engine_regular_texture_bytes(&layout, 1);
         host_log("graphics", "  textures: up to %u px (was %u), texture memory %u MB (was %u MB, split in 64-bit "
                  "arithmetic%s): regular textures %ld KB (evicted above %ld KB), impostors up to %u px in %ld KB, "

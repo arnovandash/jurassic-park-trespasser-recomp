@@ -23,6 +23,11 @@ typedef struct {
     uint64_t work[LIFT_REGION_KINDS];
 } lift_region_stats_t;
 
+/* Optional observers called as the terrain transform loop and the terrain batch's vertex loop start, before the region
+ * decides anything; they read the guest state and change none of it. */
+extern void (*lift_region_terrain_transform_hook)(void);
+extern void (*lift_region_terrain_vertices_hook)(void);
+
 void lift_regions_set_enabled(int on);
 int lift_regions_enabled(void);
 void lift_regions_stats(lift_region_stats_t* out);

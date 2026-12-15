@@ -66,6 +66,8 @@ typedef struct {
     HRESULT (*draw)(d3d_device_t* dev, int type, DWORD fvf, const void* vertices, DWORD count, const WORD* indices,
                     DWORD index_count);
     HRESULT (*clear)(d3d_device_t* dev, DWORD count, const D3DRECT* rects, DWORD flags, D3DCOLOR color, float z);
+    /* A range of the stable terrain mesh (stable_terrain.c); 0 leaves the range to the guest's own polygons. */
+    int (*draw_terrain)(d3d_device_t* dev, const jpt_terrain_mesh_t* mesh, jpt_terrain_draw_t* draw, const jpt_terrain_fog_t* fog);
     int (*texture_format_known)(const DDPIXELFORMAT* pf);
 
     void (*surface_cpu_access)(dd_surface_t* s, int will_write, cpu_access_t access);
@@ -119,7 +121,12 @@ typedef struct {
     const jpt_win_backend_ops_t* ops;
 } jpt_win_renderer_state_t;
 
+int d3dr_draw_terrain(d3d_device_t* dev, const jpt_terrain_mesh_t* mesh, jpt_terrain_draw_t* draw, const jpt_terrain_fog_t* fog);
+
+
+
 extern const jpt_win_backend_ops_t jpt_d3d11_backend_ops;
+
 extern const jpt_win_backend_ops_t jpt_vulkan_backend_ops;
 extern const jpt_win_backend_ops_t jpt_software_backend_ops;
 

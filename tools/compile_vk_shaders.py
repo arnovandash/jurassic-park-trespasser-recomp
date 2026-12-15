@@ -55,6 +55,8 @@ SHADERS = [
     ("GEOMETRY_VERT", "geometry.vert", "vert"),
     ("GEOMETRY_FRAG", "geometry.frag", "frag"),
     ("TL_SHADED_VERT", "tl_shaded.vert", "vert"),
+    ("TERRAIN_VERT", "terrain.vert", "vert"),
+    ("TERRAIN_MATERIAL_FRAG", "terrain_material.frag", "frag"),
 ]
 
 # The same sources built again with a define: (enum, source, stage, define). Their modules need the device features the

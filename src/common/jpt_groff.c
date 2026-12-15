@@ -1045,7 +1045,7 @@ int jpt_texture_set_entry(const jpt_texture_set_t* s, uint32_t hash, jpt_texture
     out->pitch = rd(e + 16);
     out->depth = rd(e + 20);
     out->transparent = rd(e + 28);
-    out->format = rd(e + 32);
+    out->bump = rd(e + 32);
     out->palette = rd(e + 40);
     return 1;
 }
@@ -1619,16 +1619,20 @@ fail:
     return 0;
 }
 
-static void terrain_rotation(double rx, double ry, double rz, double m[3][3]) {
+void jpt_groff_rotation(const jpt_groff_object_t* obj, double m[3][3]) {
+    const double rx = obj->rotation[0], ry = obj->rotation[1], rz = obj->rotation[2];
     const double cx = cos(rx), sx = sin(rx), cy = cos(ry), sy = sin(ry), cz = cos(rz), sz = sin(rz);
     const double x[3][3] = { { 1, 0, 0 }, { 0, cx, sx }, { 0, -sx, cx } };
     const double y[3][3] = { { cy, 0, -sy }, { 0, 1, 0 }, { sy, 0, cy } };
     const double z[3][3] = { { cz, sz, 0 }, { -sz, cz, 0 }, { 0, 0, 1 } };
-    double t[3][3];
+    double t[3][3], r[3][3];
     for (int i = 0; i < 3; i++)
         for (int j = 0; j < 3; j++) t[i][j] = x[i][0] * y[0][j] + x[i][1] * y[1][j] + x[i][2] * y[2][j];
     for (int i = 0; i < 3; i++)
-        for (int j = 0; j < 3; j++) m[i][j] = t[i][0] * z[0][j] + t[i][1] * z[1][j] + t[i][2] * z[2][j];
+        for (int j = 0; j < 3; j++) r[i][j] = t[i][0] * z[0][j] + t[i][1] * z[1][j] + t[i][2] * z[2][j];
+    /* CRotate3 stores the transpose of these Euler matrices; terrain_world maps local points out. */
+    for (int i = 0; i < 3; i++)
+        for (int j = 0; j < 3; j++) m[i][j] = r[j][i];
 }
 
 static void terrain_world(const jpt_groff_object_t* o, double m[3][3], const uint8_t* point, float* x, float* y) {
@@ -1667,7 +1671,7 @@ int jpt_groff_object_terrain(const jpt_groff_t* g, unsigned index, jpt_groff_ter
     *triangles = NULL;
     *count = 0;
     jpt_groff_object(g, index, &obj);
-    terrain_rotation(obj.rotation[0], obj.rotation[1], obj.rotation[2], rotation);
+    jpt_groff_rotation(&obj, rotation);
     if (is_mesh) {
         for (uint32_t i = 0; i < mesh.polygon_count; i++) {
             const uint32_t corners = rd(mesh.polygons + (size_t)i * MESH_POLYGON);

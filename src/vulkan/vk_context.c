@@ -183,6 +183,7 @@ static void inspect_physical_device(const jpt_vk_loader_t* vk, VkPhysicalDevice 
     out->has_anisotropy = feats.samplerAnisotropy ? 1 : 0;
     out->max_anisotropy = feats.samplerAnisotropy ? props.limits.maxSamplerAnisotropy : 1.0f;
     out->has_fill_non_solid = feats.fillModeNonSolid ? 1 : 0;
+    out->has_clip_distance = feats.shaderClipDistance ? 1 : 0;
     out->msaa_color_counts = props.limits.framebufferColorSampleCounts;
     out->msaa_depth_counts = props.limits.framebufferDepthSampleCounts;
 
@@ -618,6 +619,7 @@ int jpt_vk_context_init(jpt_vk_context_t* ctx, const jpt_vk_context_desc_t* desc
         memset(&ctx->enabled_features, 0, sizeof ctx->enabled_features);
         if (ctx->gpu.has_anisotropy) ctx->enabled_features.samplerAnisotropy = VK_TRUE;
         if (ctx->gpu.has_fill_non_solid) ctx->enabled_features.fillModeNonSolid = VK_TRUE;
+        if (ctx->gpu.has_clip_distance) ctx->enabled_features.shaderClipDistance = VK_TRUE;
 
         memset(&dci, 0, sizeof dci);
         dci.sType = VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO;

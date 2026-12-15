@@ -32,6 +32,8 @@
 #include "resource_workers.h"
 #include "texhw_fixture.h"
 #include "overlay_fixture.h"
+#include "terrain_fixture.h"
+#include "vertex_shade.h"
 
 #define W 320
 #define H 240
@@ -166,11 +168,12 @@ static struct {
     uint16_t fade_texels[16][FADE_TEXELS * FADE_TEXELS];
 } G;
 
+static int leaf_filter;
 static void configure(unsigned box_w, unsigned box_h, unsigned msaa) {
     jpt_win_renderer_cfg_t cfg;
     memset(&cfg, 0, sizeof cfg);
     cfg.requested = JPT_RENDERER_D3D11;
-    cfg.filter = D3DR_FILTER_POINT;
+    cfg.filter = leaf_filter ? D3DR_FILTER_BILINEAR : D3DR_FILTER_POINT;
     cfg.box_w = box_w;
     cfg.box_h = box_h;
     cfg.msaa = msaa;
@@ -278,14 +281,14 @@ static void close_game(void) {
 }
 
 /* A quad of depths z_top (its upper edge) to z_bottom metres, its vertices stored as the game stores them. */
-static void quad(float x0, float y0, float x1, float y1, float z_top, float z_bottom, DWORD color, unsigned top, unsigned bottom) {
+static HRESULT quad(float x0, float y0, float x1, float y1, float z_top, float z_bottom, DWORD color, unsigned top, unsigned bottom) {
     static const WORD indices[6] = { 0, 1, 2, 0, 2, 3 };
     const float s0 = 0.1f / z_top, s1 = 0.1f / z_bottom;
     vertex_t v[4] = { { x0, y0, s0, s0, color, top << 24, 0, 0 },
                       { x1, y0, s0, s0, color, top << 24, 8, 0 },
                       { x1, y1, s1, s1, color, bottom << 24, 8, 8 },
                       { x0, y1, s1, s1, color, bottom << 24, 0, 8 } };
-    ops->draw(&G.dev, D3DT_PT_TRIANGLELIST, FVF, v, 4, indices, 6);
+    return ops->draw(&G.dev, D3DT_PT_TRIANGLELIST, FVF, v, 4, indices, 6);
 }
 
 static void room(DWORD color, unsigned visible) {
@@ -325,13 +328,14 @@ static int read_back(int slot) {
     d.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
     if (FAILED(ID3D11Device_CreateTexture2D(P.dev, &d, NULL, &staging))) return 0;
     ID3D11DeviceContext_CopyResource(P.ctx, (ID3D11Resource*)staging, (ID3D11Resource*)P.back);
-    if (SUCCEEDED(ID3D11DeviceContext_Map(P.ctx, (ID3D11Resource*)staging, 0, D3D11_MAP_READ, 0, &m))) {
+    HRESULT hr = ID3D11DeviceContext_Map(P.ctx, (ID3D11Resource*)staging, 0, D3D11_MAP_READ, 0, &m);
+    if (SUCCEEDED(hr)) {
         for (UINT y = 0; y < d.Height; y++)
             memcpy(g_picture[slot] + (size_t)y * d.Width, (const BYTE*)m.pData + (size_t)y * m.RowPitch, (size_t)d.Width * 4);
         ID3D11DeviceContext_Unmap(P.ctx, (ID3D11Resource*)staging, 0);
     }
     ID3D11Texture2D_Release(staging);
-    return 1;
+    return SUCCEEDED(hr);
 }
 
 /* The scene's second frame at an AO level: a level only applies to a frame drawn wholly with it. */
@@ -1713,6 +1717,259 @@ static void test_shader_cache(void) {
 
 static void geometry_background(unsigned unused) { (void)unused; }
 
+/* ---- STABLE-WORLD-E7B4C9: the terrain mesh from persistent buffers against the guest's terrain polygons ---- */
+
+static terrain_fixture_t s_terrain;
+static dd_surface_t s_ground;
+static int s_terrain_drawn;
+
+enum { TERRAIN_GUEST, TERRAIN_MESH, TERRAIN_OTHER_SERIAL, TERRAIN_PAST_END, TERRAIN_NONE };
+
+/* The patch and an opaque wall crossing it, the patch from the mesh or as the guest's pre-transformed polygons. */
+static void scene_terrain(unsigned how) {
+    static vertex_t v[TF_POINTS];
+    jpt_terrain_draw_t d = s_terrain.draw;
+    G.dev.texture = &s_ground;
+    if (d.fan && how != TERRAIN_NONE) {
+        s_terrain_drawn = d.page && ops->draw_terrain(&G.dev, &s_terrain.mesh, &d, &s_terrain.fog);
+        if (!s_terrain_drawn)
+            CHECK(SUCCEEDED(ops->draw(&G.dev, D3DT_PT_TRIANGLEFAN, FVF, d.fan, d.count, NULL, 0)), "retail terrain fan");
+    } else if (how == TERRAIN_GUEST && d.page) {
+        jpt_render_vertex_t fan[3];
+        d.count = 3;
+        d.fan = fan;
+        s_terrain_drawn = 1;
+        for (unsigned i = 0; i < TF_INDICES; i += 3) {
+            tf_triangle(&s_terrain, i, fan);
+            if (!ops->draw_terrain(&G.dev, &s_terrain.mesh, &d, &s_terrain.fog)) s_terrain_drawn = 0;
+        }
+    } else if (how == TERRAIN_GUEST) {
+        for (uint32_t i = 0; i < TF_POINTS; i++) {
+            const tf_vertex_t t = tf_vertex(&s_terrain, i);
+            const vertex_t g = { t.sx, t.sy, t.sz, t.rhw, t.diffuse, t.specular, t.tu, t.tv };
+            v[i] = g;
+        }
+        ops->draw(&G.dev, D3DT_PT_TRIANGLELIST, FVF, v, TF_POINTS, s_terrain.indices16, TF_INDICES);
+    } else if (how != TERRAIN_NONE) {
+        if (how == TERRAIN_OTHER_SERIAL) d.serial++;
+        if (how == TERRAIN_PAST_END) d.first = 3;
+        s_terrain_drawn = ops->draw_terrain(&G.dev, &s_terrain.mesh, &d, &s_terrain.fog);
+    }
+    G.dev.texture = NULL;
+    quad(100, 110, 220, 200, .45f, .45f, DARK, 255, 255);
+}
+
+static int terrain_fan_frame(void* ctx, const jpt_render_vertex_t* fan, const jpt_terrain_page_t* page, uint8_t* pixels) {
+    (void)ctx;
+    const jpt_terrain_draw_t saved = s_terrain.draw;
+    s_terrain.draw.fan = fan;
+    s_terrain.draw.count = 4;
+    s_terrain.draw.page = page;
+    const int ok = render(1, JPT_AO_OFF, scene_terrain, fan ? TERRAIN_GUEST : TERRAIN_NONE);
+    s_terrain.draw = saved;
+    if (!ok || P.w != W || P.h != H || (fan && s_terrain_drawn != jpt_terrain_page_valid(page))) return 0;
+    memcpy(pixels, g_picture[1], W * H * 4);
+    return 1;
+}
+
+static tf_material_fan_t s_material_fan;
+static unsigned s_material_fan_count;
+
+static void scene_material_fan(unsigned separate) {
+    jpt_terrain_draw_t draw = {0};
+    draw.serial = s_terrain.mesh.serial;
+    draw.materials = &s_material_fan.material;
+    draw.scale_x = draw.scale_y = 1.0f;
+    draw.fog_slot = JPT_TERRAIN_NO_FOG;
+    draw.count = s_material_fan_count;
+    draw.fan = s_material_fan.fan;
+    set(D3DRENDERSTATE_CULLMODE, 3);
+    quad(12, 70, 24, 90, .4f, .4f, DARK, 255, 255);
+    s_terrain_drawn = 1;
+    if (separate) {
+        jpt_render_vertex_t triangle[3];
+        draw.count = 3;
+        draw.fan = triangle;
+        for (unsigned i = 1; i + 1 < s_material_fan_count; ++i) {
+            triangle[0] = s_material_fan.fan[0];
+            triangle[1] = s_material_fan.fan[i];
+            triangle[2] = s_material_fan.fan[i + 1];
+            if (!ops->draw_terrain(&G.dev, &s_terrain.mesh, &draw, &s_terrain.fog)) s_terrain_drawn = 0;
+        }
+    } else if (!ops->draw_terrain(&G.dev, &s_terrain.mesh, &draw, &s_terrain.fog)) s_terrain_drawn = 0;
+    set(D3DRENDERSTATE_CULLMODE, 1);
+    quad(118, 90, 186, 152, .23f, .23f, DARK, 255, 255);
+}
+
+static const jpt_terrain_mesh_t* native_mesh;
+static jpt_terrain_draw_t* native_draw;
+static jpt_terrain_draw_t* native_redraw;
+
+static void scene_native_ground(unsigned parameter) {
+    const jpt_terrain_fog_t fog = { &vertex_shade_fog.tables[0][0], &vertex_shade_fog.params[0].base, vertex_shade_fog.count };
+    (void)parameter;
+    set(D3DRENDERSTATE_FOGENABLE, native_draw->fan ? 0 : 1);
+    if (!ops->draw_terrain(&G.dev, native_mesh, native_draw, &fog)) s_terrain_drawn = 0;
+    if (native_redraw && !ops->draw_terrain(&G.dev, native_mesh, native_redraw, &fog)) s_terrain_drawn = 0;
+}
+
+static int native_d3d11(void* context, const jpt_terrain_mesh_t* mesh, jpt_terrain_draw_t* draw,
+                        jpt_terrain_draw_t* redraw, uint8_t* pixels) {
+    jpt_render_vertex_t fan[4];
+    (void)context;
+    native_mesh = mesh;
+    native_draw = draw;
+    native_redraw = redraw;
+    if (!draw->fan) tf_ij_crop(draw, redraw, fan);
+    s_terrain_drawn = 1;
+    const int ok = render(0, draw->fan ? JPT_AO_OFF : JPT_AO_MEDIUM, scene_native_ground, 0);
+    native_mesh = NULL;
+    native_draw = NULL;
+    native_redraw = NULL;
+    if (!ok || !s_terrain_drawn || P.w != W || P.h != H) return 0;
+    memcpy(pixels, g_picture[0], W * H * 4);
+    return 1;
+}
+
+static tf_mip_fixture_t s_mip_fixture;
+
+static void scene_material_mip(unsigned use_small_fan) {
+    jpt_terrain_mesh_t mesh = {0};
+    jpt_terrain_draw_t draw = {0};
+    mesh.serial = s_mip_fixture.material.serial;
+    draw.serial = mesh.serial;
+    draw.materials = &s_mip_fixture.material;
+    draw.scale_x = draw.scale_y = 1.0f;
+    draw.fog_slot = JPT_TERRAIN_NO_FOG;
+    draw.count = 4;
+    draw.fan = s_mip_fixture.fan;
+    tf_mip_fixture_fan(&s_mip_fixture, (int)use_small_fan);
+    set(D3DRENDERSTATE_CULLMODE, 1);
+    set(D3DRENDERSTATE_FOGENABLE, 0);
+    s_terrain_drawn = 1;
+    if (!ops->draw_terrain(&G.dev, &mesh, &draw, &s_terrain.fog)) s_terrain_drawn = 0;
+}
+
+static void test_material_mip_coverage(void) {
+    static uint32_t pictures[2][W * H];
+    const int saved = leaf_filter;
+    tf_mip_fixture_init(&s_mip_fixture);
+    use_filter(D3DR_FILTER_TRILINEAR);
+    for (int i = 0; i < 2; ++i) {
+        s_terrain_drawn = 0;
+        CHECK(render(0, JPT_AO_OFF, scene_material_mip, (unsigned)i) && s_terrain_drawn && P.w == W && P.h == H,
+              "D3D11 terrain material mip frame (%d)", i);
+        if (P.w == W && P.h == H && g_picture_pixels >= (size_t)W * H)
+            memcpy(pictures[i], g_picture[0], sizeof pictures[i]);
+    }
+    for (int i = 0; i < 2; ++i) {
+        const uint32_t p = pictures[i][(size_t)100 * W + 100];
+        const int r = (int)((p >> 16) & 255u), g = (int)((p >> 8) & 255u), b = (int)(p & 255u);
+        CHECK(r > 200 && g < 32 && b < 32, "D3D11 terrain top layer stays opaque at mip (%d): %d,%d,%d", i, r, g, b);
+    }
+    use_filter(saved ? D3DR_FILTER_BILINEAR : D3DR_FILTER_POINT);
+}
+
+static void test_material_fan(void) {
+    static const unsigned counts[] = { 5, 128 };
+    tf_init(&s_terrain, 1);
+    for (unsigned i = 0; i < sizeof counts / sizeof *counts; ++i) {
+        s_material_fan_count = counts[i];
+        tf_material_fan(&s_material_fan, counts[i]);
+        const int ao = i ? JPT_AO_OFF : JPT_AO_MEDIUM;
+        const int ok = render(0, ao, scene_material_fan, 0) && s_terrain_drawn &&
+                       render(1, ao, scene_material_fan, 1) && s_terrain_drawn;
+        CHECK(ok && P.w == W && P.h == H &&
+              tf_same_fan_pixels((const uint8_t*)g_picture[0], (const uint8_t*)g_picture[1]),
+              "D3D11 native fan (%u vertices) matches the individual triangles", counts[i]);
+    }
+}
+
+static void make_ground(void) {
+    s_ground.width = s_ground.height = TF_TEXELS;
+    s_ground.caps = DDSCAPS_TEXTURE;
+    s_ground.format.dwFlags = DDPF_RGB;
+    s_ground.format.dwRGBBitCount = 16;
+    s_ground.format.dwRBitMask = 0xF800;
+    s_ground.format.dwGBitMask = 0x07E0;
+    s_ground.format.dwBBitMask = 0x001F;
+    s_ground.pitch = TF_TEXELS * 2;
+    s_ground.bits = (BYTE*)s_terrain.texels;
+    s_ground.device = &G.dd;
+}
+
+static void compare_terrain(const char* what, int ao, uint32_t* covered) {
+    const uint8_t* clear = (const uint8_t*)g_picture[0];
+    uint32_t different, guest, mesh;
+    tf_compare((const uint8_t*)g_picture[0], (const uint8_t*)g_picture[1], P.w * P.h,
+               (uint32_t)clear[0] | (uint32_t)clear[1] << 8 | (uint32_t)clear[2] << 16, 24, &different, &guest, &mesh);
+    printf("ao_fog_tests: terrain %s (AO %d): %u of %u guest pixels covered, %u differ\n", what, ao, mesh, guest, different);
+    CHECK(guest > P.w * P.h / 8u, "terrain %s: the guest's polygons cover only %u pixels", what, guest);
+    CHECK(different * 100u <= guest, "terrain %s (AO %d): %u pixels differ from the guest's polygons", what, ao, different);
+    CHECK((mesh > guest ? mesh - guest : guest - mesh) * 100u <= guest, "terrain %s: coverage %u against %u", what, mesh, guest);
+    if (covered) *covered = mesh;
+}
+
+static void test_stable_terrain(void) {
+    uint32_t full = 0, wall, clipped, different;
+
+    for (uint32_t serial = 1; serial <= 2; serial++) {
+        unsigned lo = 255, hi = 0;
+        tf_init(&s_terrain, serial);
+        make_ground();
+        for (uint32_t i = 0; i < TF_POINTS; i++) {
+            const unsigned a = tf_vertex(&s_terrain, i).specular >> 24;
+            lo = a < lo ? a : lo;
+            hi = a > hi ? a : hi;
+        }
+        CHECK(lo < 200 && hi == 255, "the patch spans the fog (alpha %u to %u)", lo, hi);
+        for (int i = 0; i < 2; i++) {
+            const int ao = i ? JPT_AO_MEDIUM : JPT_AO_OFF;
+            s_terrain_drawn = 0;
+            CHECK(render(0, ao, scene_terrain, TERRAIN_GUEST) && render(1, ao, scene_terrain, TERRAIN_MESH),
+                  "terrain frames were presented");
+            CHECK(s_terrain_drawn, "the terrain mesh of serial %u was drawn (AO %d)", serial, ao);
+            compare_terrain(serial == 1 ? "first level" : "next level", ao, !i ? &full : NULL);
+        }
+    }
+    for (int beach = 0; beach < 2; ++beach) {
+        const int available = tf_materials(beach);
+        CHECK(available != 0, "%s materials and subdivision", beach ? "Beach" : "Industrial Jungle");
+        if (available <= 0) continue;
+        CHECK(tf_fan_pixels(terrain_fan_frame, NULL), "D3D11 clipped ground pixels, depth and coverage (%d)", beach);
+        for (unsigned step = 0; step <= 4; ++step) {
+            jpt_terrain_page_t page = tf_page(step);
+            s_terrain.draw.page = &page;
+            const int ok = render(step != 0, JPT_AO_OFF, scene_terrain, TERRAIN_MESH);
+            CHECK(ok && s_terrain_drawn == (step != 4), "D3D11 terrain page step %u", step);
+            if (ok && !step) {
+                CHECK(render(1, JPT_AO_OFF, scene_terrain, TERRAIN_GUEST) && s_terrain_drawn, "retail fans with world page");
+                compare_terrain("world page", JPT_AO_OFF, NULL);
+            }
+            s_terrain.draw.page = NULL;
+            if (ok && step && step != 4)
+                CHECK((memcmp(g_picture[0], g_picture[1], (size_t)P.w * P.h * 4) != 0) == (step == 2),
+                      "D3D11 terrain world pixels at step %u", step);
+        }
+    }
+    CHECK(render(0, JPT_AO_OFF, scene_terrain, TERRAIN_NONE), "the wall alone");
+    s_terrain.draw.far_y = .3f;
+    CHECK(render(1, JPT_AO_OFF, scene_terrain, TERRAIN_MESH) && s_terrain_drawn, "terrain against a nearer far plane");
+    tf_compare((const uint8_t*)g_picture[0], (const uint8_t*)g_picture[1], P.w * P.h, g_picture[0][0] & 0xFFFFFFu, 0,
+               &different, &wall, &clipped);
+    CHECK(clipped < full && clipped > wall, "the far plane clips the mesh: %u pixels, %u unclipped, %u of the wall", clipped,
+          full, wall);
+    s_terrain.draw.far_y = 2.0f;
+    for (unsigned how = TERRAIN_OTHER_SERIAL; how <= TERRAIN_PAST_END; how++) {
+        s_terrain_drawn = 1;
+        CHECK(render(1, JPT_AO_OFF, scene_terrain, how) && !s_terrain_drawn, "a range the mesh does not hold is refused (%u)", how);
+        tf_compare((const uint8_t*)g_picture[0], (const uint8_t*)g_picture[1], P.w * P.h, g_picture[0][0] & 0xFFFFFFu, 0,
+                   &different, &wall, &clipped);
+        CHECK(different == 0, "a refused range draws nothing: %u pixels differ from the wall alone", different);
+    }
+    CHECK(!ops->draw_terrain(&G.dev, &s_terrain.mesh, &s_terrain.draw, &s_terrain.fog), "no terrain outside a scene");
+}
+
 static void test_geometry_present(void) {
     static const float points[][3] = {
         { -.28f, .5f, .28f }, { .08f, .5f, .27f }, { .02f, .5f, -.09f },
@@ -1772,11 +2029,59 @@ static void test_geometry_present(void) {
     CHECK(read_back(1) && !memcmp(g_picture[0], g_picture[1], g_picture_pixels * 4), "D3D11 geometry disabled matches control");
 }
 
-int main(void) {
+#include "ij_route.h"
+
+static void leaf_coverage_scene(unsigned unused) {
+    (void)unused;
+    G.dev.texture = &G.leaf;
+    G.dev.stage[0][D3DTSS_MAGFILTER] = G.dev.stage[0][D3DTSS_MINFILTER] = 2;
+    set(D3DRENDERSTATE_ALPHATESTENABLE, 1);
+    set(D3DRENDERSTATE_ALPHAREF, 127);
+    for (unsigned i = 0; i < 3; ++i) {
+        float x = 16.0f + 8.0f * (float)i, w = small_leaf_width(i);
+        vertex_t v[4] = { { x, 204, .05f, .05f, 0xFFFFFFFFu, 0xFF000000u, .75f, .5f },
+                          { x + w, 204, .05f, .05f, 0xFFFFFFFFu, 0xFF000000u, .75f, .5f },
+                          { x + w, 206, .05f, .05f, 0xFFFFFFFFu, 0xFF000000u, .75f, .5f },
+                          { x, 206, .05f, .05f, 0xFFFFFFFFu, 0xFF000000u, .75f, .5f } };
+        CHECK(w > 0 && SUCCEEDED(ops->draw(&G.dev, D3DT_PT_TRIANGLEFAN, FVF, v, 4, NULL, 0)), "small cutout");
+    }
+    for (unsigned i = 0; i < sizeof leaf_boxes / sizeof leaf_boxes[0]; ++i) {
+        float x = leaf_origin(leaf_boxes[i].x), y = leaf_origin(leaf_boxes[i].y), n = (float)leaf_boxes[i].size;
+        CHECK(SUCCEEDED(quad(x, y, x + n, y + n, 2, 2, 0xFFFFFFFFu, 255, 255)), "cutout draw at %.0f pixels", n);
+    }
+    set(D3DRENDERSTATE_ALPHATESTENABLE, 0);
+    G.dev.texture = NULL;
+    CHECK(SUCCEEDED(quad(0, 0, W, H, 4, 4, 0xFF00FF00u, 255, 255)), "background behind cutout");
+}
+
+static void leaf_depth_scene(unsigned unused) {
+    (void)unused;
+    G.dev.texture = &G.leaf;
+    G.dev.stage[0][D3DTSS_MAGFILTER] = G.dev.stage[0][D3DTSS_MINFILTER] = 2;
+    set(D3DRENDERSTATE_ALPHABLENDENABLE, 1);
+    CHECK(SUCCEEDED(quad(144, 144, 272, 224, 2, 2, 0xFFFFFFFFu, 255, 255)), "blended depth draw");
+    G.dev.texture = NULL;
+    set(D3DRENDERSTATE_ALPHABLENDENABLE, 0);
+    CHECK(SUCCEEDED(quad(0, 0, W, H, 4, 4, 0xFF00FF00u, 255, 255)), "background behind blend");
+}
+
+static const uint8_t* ij_d3d11(void* context, const jpt_geometry_packet_t* p) {
+    (void)context;
+    if (!jpt_geometry_offer(p)) return NULL;
+    frame(geometry_background, 0);
+    return read_back(1) && P.w == W && P.h == H ? (const uint8_t*)g_picture[1] : NULL;
+}
+
+int main(int argc, char** argv) {
+    const int route_only = argc == 2 && !strcmp(argv[1], "--ij");
     g_stub_frames_allowed = 1;
     g_stub_ui = GUEST_UI_GAMEPLAY;
     gamma_ramp(1.0);
     make_leaf();
+    leaf_filter = route_only;
+    if (route_only)
+        for (unsigned i = 0; i < LEAF_TEXELS * LEAF_TEXELS; ++i)
+            G.leaf_texels[i] = i % LEAF_TEXELS < LEAF_TEXELS / 2 ? 0 : 0xFC00u;
     make_fades(0x0000);
     if (!make_device()) {
         printf("FAIL ao_fog_tests: no WARP device at feature level 11.0\n");
@@ -1788,6 +2093,26 @@ int main(void) {
     if (!ops->startup() || !open_game()) {
         printf("FAIL ao_fog_tests: the renderer did not start\n");
         return 1;
+    }
+    ops->configure_ao(JPT_AO_OFF);
+    test_material_fan();
+    test_material_mip_coverage();
+    test_stable_terrain();
+    CHECK(tf_terrain_activation(native_d3d11, NULL, 2, !leaf_filter, NULL), "D3D11 retail terrain activation and light");
+    ops->configure_ao(JPT_AO_OFF);
+    ij_route(W, H, jpt_session_world_generation(), ij_d3d11, NULL, route_only);
+
+    if (route_only) {
+        int ok = render(0, JPT_AO_OFF, leaf_coverage_scene, 0) && P.w == W && P.h == H;
+        CHECK(ok, "D3D11 foliage readback");
+        if (ok) check_leaf_pixels((const uint8_t*)g_picture[0], 2);
+        for (int i = 0; i < 2; ++i) {
+            int ao = i ? JPT_AO_MEDIUM : JPT_AO_OFF;
+            ok = render(0, ao, leaf_depth_scene, 0) && P.w == W && P.h == H;
+            CHECK(ok, "D3D11 depth readback (AO %d)", ao);
+            if (ok) check_leaf_depth((const uint8_t*)g_picture[0], 2, ao);
+        }
+        goto finish;
     }
     test_geometry_present();
     ops->configure_ao(JPT_AO_MEDIUM);
@@ -1810,6 +2135,7 @@ int main(void) {
     test_gpu_timing();
     test_shader_cache();
     test_textures_beside_workers();
+finish:
     CHECK(P.submits > 0, "frames were presented");
     close_game();
     ops->device_lost();

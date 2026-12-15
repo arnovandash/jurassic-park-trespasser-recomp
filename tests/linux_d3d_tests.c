@@ -6,6 +6,7 @@
 #include <time.h>
 
 #include "ce_effects.h"
+#include "ddraw/d3d_translate.h"
 #include "ddraw/target_sync.h"
 #include "ddraw/texture_park.h"
 #include "frame_metrics.h"
@@ -27,6 +28,7 @@
 #include "linux_win32_harness.h"
 #include "resource_workers.h"
 #include "temp_tree.h"
+#include "terrain_fixture.h"
 #include "test_profile.h"
 #include "texhw_fixture.h"
 #include "vertex_shade.h"
@@ -249,13 +251,14 @@ static int g_poly_draw(const gpu_texture_polygon_t* p) {
 
 static const lx_gpu_ops_t k_ops = { "Recorder", g_available, g_begin, g_size, g_mips, g_create, g_update, g_alive, g_destroy, g_scissor, g_draw,
                                     g_clear, g_select, g_water, g_sky, g_ao, g_read, g_read_last, g_overlay, g_generation,
-                                    g_poly_prepare, g_poly_draw, NULL, NULL, NULL, NULL, NULL, NULL };
+                                    g_poly_prepare, g_poly_draw, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL };
 static const lx_gpu_ops_t k_guest_ops = { "Guest vertices", g_available, g_begin, g_size, g_mips, g_create, g_update, g_alive, g_destroy,
                                           g_scissor, g_draw, g_clear, g_select, g_water, g_sky, g_ao, g_read, g_read_last, g_overlay,
-                                          g_generation, g_poly_prepare, g_poly_draw, NULL, g_draw_guest, NULL, NULL, NULL, NULL };
+                                          g_generation, g_poly_prepare, g_poly_draw, NULL, g_draw_guest, NULL, NULL, NULL, NULL, NULL,
+                                          NULL };
 static const lx_gpu_ops_t k_tl_ops = { "Guest D3DTLVERTEX", g_available, g_begin, g_size, g_mips, g_create, g_update, g_alive, g_destroy,
                                        g_scissor, g_draw, g_clear, g_select, g_water, g_sky, g_ao, g_read, g_read_last, g_overlay,
-                                       g_generation, g_poly_prepare, g_poly_draw, NULL, NULL, g_draw_tl, NULL, NULL, NULL };
+                                       g_generation, g_poly_prepare, g_poly_draw, NULL, NULL, g_draw_tl, NULL, NULL, NULL, NULL, NULL };
 
 /* ---- helpers ---- */
 
@@ -1644,6 +1647,116 @@ static void test_shaded_draws(void) {
     lx_d3d_set_gpu(&k_ops);
 }
 
+/* ---- the ground drawn again over a software polygon ---- */
+
+static unsigned g_terrain_draws, g_terrain_seq;
+static jpt_terrain_draw_t g_terrain;
+static jpt_render_state_t g_terrain_state;
+static int g_terrain_mesh(const jpt_terrain_mesh_t* mesh) { return mesh != NULL; }
+static int g_terrain_draw(const jpt_render_state_t* s, const jpt_terrain_draw_t* d) {
+    g_terrain_draws++;
+    g_terrain_seq = ++G.seq;
+    g_terrain = *d;
+    g_terrain_state = *s;
+    return 1;
+}
+
+static void restore_draws(const terrain_fixture_t* f, const jpt_terrain_materials_t* m, jpt_terrain_draw_t* whole,
+                          jpt_terrain_draw_t* again) {
+    *whole = f->draw;
+    whole->materials = m;
+    whole->fog_slot = JPT_TERRAIN_NO_FOG;
+    *again = *whole;
+    again->keep_depth = 1;
+    again->depth_scale = 1.0025f;
+    again->clip_count = 1;
+    again->clip[0][0] = -1.0f;
+}
+
+/* As stable_terrain_polygon_drawn draws it: inside the run of the software polygon the game holds locked, after the
+ * polygon's spans reach the target and before the spans that follow, with the states of the frame's whole mesh, as
+ * lx_d3d_texture_polygon_prepare orders a GPU polygon. */
+static void test_terrain_restore(void) {
+    static terrain_fixture_t f;
+    static tf_material_fan_t m;
+    static const uint32_t k_states[] = { RS_ZWRITE, RS_ALPHABLEND, RS_SRCBLEND, RS_DESTBLEND };
+    const long box[4] = { 200, 150, 240, 190 };
+    const uint32_t at = polygon(4, 10, 20, 0.5f, 0x80FF0000u);
+    lx_gpu_ops_t ops = k_guest_ops;
+    jpt_terrain_draw_t whole, again;
+    jpt_render_state_t whole_state;
+    uint32_t saved[4], pitch = 0, va;
+    unsigned before;
+    tf_init(&f, 0x7E44u);
+    tf_material_fan(&m, 4);
+    restore_draws(&f, &m.material, &whole, &again);
+    for (int i = 0; i < 4; i++) {
+        com(s_dev, DV_GETRS, 3, k_states[i], s_out);
+        gp_copy_in(&saved[i], s_out, 4);
+    }
+    ops.shade_fog = g_shade_fog;
+    ops.terrain_mesh = g_terrain_mesh;
+    ops.terrain_draw = g_terrain_draw;
+    lx_d3d_set_gpu(&ops);
+    lx_d3d_set_draw_batching(1);
+    com(s_dev, DV_END, 1);
+    CHECK(!lx_d3d_scene_surface(s_dev, s_back), "outside a scene the target is no scene's");
+    com(s_dev, DV_BEGIN, 1);
+    CHECK(lx_d3d_scene_surface(s_dev, s_back) && !lx_d3d_scene_surface(s_dev, s_front) && !lx_d3d_scene_surface(s_dev, 0),
+          "inside one it is the scene's, and no other surface is");
+    CHECK(!lx_d3d_draw_terrain(s_dev, &f.mesh, &again) && !g_terrain_draws, "ground drawn again needs the frame's whole mesh first");
+
+    state(RS_ZWRITE, 1);
+    blend(0);
+    before = G.guest_draws;
+    com(s_dev, DV_DRAW, 6, FAN, FVF_TLVERTEX, at, 4u, 0x1Cu);
+    CHECK(G.guest_draws == before, "a draw before the ground is recorded");
+    CHECK(lx_d3d_draw_terrain(s_dev, &f.mesh, &whole) && g_terrain_draws == 1 && G.guest_draws == before + 1 &&
+              G.guest_seq < g_terrain_seq,
+          "the whole mesh is drawn after the draws recorded before it");
+    whole_state = g_terrain_state;
+    state(RS_ZWRITE, 0);
+    blend(1);
+    lx_d3d_cpu_polygon(s_back, box, 0, 0);
+    va = lock(s_back, &pitch);
+    CHECK(va != 0, "the software polygon's raster is locked");
+    if (!va) return;
+    *pixels(va + 160 * pitch + 2 * 210, 2) = 0x07E0;
+    G.overlays = 0;
+    CHECK(lx_d3d_draw_terrain(s_dev, &f.mesh, &again) && g_terrain_draws == 2 && G.overlays == 1 && G.overlay_seq < g_terrain_seq,
+          "drawn again over a software polygon, the polygon's spans reach the target first (%u overlays)", G.overlays);
+    CHECK(g_terrain.keep_depth && g_terrain.clip_count == 1 && g_terrain.depth_scale == 1.0025f && whole_state.z_write &&
+              !whole_state.alpha_blend && g_terrain_state.z_write == whole_state.z_write &&
+              g_terrain_state.alpha_blend == whole_state.alpha_blend,
+          "with the whole mesh's states, not the software polygon's");
+    *pixels(va + 180 * pitch + 2 * 230, 2) = 0xF800;
+    com(s_back, S_UNLOCK, 2, 0u);
+    lx_d3d_cpu_polygon_done();
+    G.overlays = 0;
+    draw();
+    lx_target_flush_draws();
+    CHECK(G.overlays >= 1 && G.overlay_seq > g_terrain_seq && G.overlay.x <= 230 && G.overlay.x + (int32_t)G.overlay.w > 230 &&
+              G.overlay.y <= 180 && G.overlay.y + (int32_t)G.overlay.h > 180,
+          "the run goes on after it: spans written later reach the target later (%d,%d %ux%u)", G.overlay.x, G.overlay.y,
+          G.overlay.w, G.overlay.h);
+
+    before = g_terrain_draws;
+    va = lock(s_back, &pitch);
+    CHECK(!lx_d3d_draw_terrain(s_dev, &f.mesh, &again) && g_terrain_draws == before, "a screen another Lock holds refuses it");
+    com(s_back, S_UNLOCK, 2, 0u);
+    again.materials = NULL;
+    CHECK(!lx_d3d_draw_terrain(s_dev, &f.mesh, &again) && g_terrain_draws == before, "so does ground without its materials");
+    again.materials = &m.material;
+    again.fan = m.fan;
+    again.count = 4;
+    CHECK(!lx_d3d_draw_terrain(s_dev, &f.mesh, &again) && g_terrain_draws == before, "and a fan instead of the mesh");
+    com(s_dev, DV_END, 1);
+    com(s_dev, DV_BEGIN, 1);
+    for (int i = 0; i < 4; i++) state(k_states[i], saved[i]);
+    lx_d3d_set_draw_batching(0);
+    lx_d3d_set_gpu(&k_ops);
+}
+
 /* ---- the replay thread: a renderer that notices two threads inside it ---- */
 
 static struct {
@@ -1891,6 +2004,61 @@ static void real_frame(const real_scene_t* s, uint64_t out[2]) {
     fill_texture(s->tex[0], 0xF0F0, 0xFFFF);
 }
 
+/* Batched draws, the whole mesh, a software polygon's spans, the ground in front of it drawn again inside its run, and
+ * spans written after that. */
+static uint64_t restore_frame(const real_scene_t* s, const terrain_fixture_t* f, const jpt_terrain_materials_t* m, int restore,
+                              int* drawn) {
+    const long box[4] = { 60, 40, 260, 200 };
+    jpt_terrain_draw_t whole, again;
+    uint32_t pitch = 0, va;
+    restore_draws(f, m, &whole, &again);
+    clear_all(0x00000000u);
+    com(s_dev, DV_BEGIN, 1);
+    real_draws(s, 40, 100000, 0);
+    *drawn = lx_d3d_draw_terrain(s_dev, &f->mesh, &whole);
+    real_draws(s, 20, 100000, 0);
+    lx_d3d_cpu_polygon(s_back, box, 0, 0);
+    va = lock(s_back, &pitch);
+    for (uint32_t y = 50; va && y < 190; y++)
+        for (uint32_t x = 70; x < 250; x++) *pixels(va + y * pitch + 2 * x, 2) = 0x07E0;
+    if (restore) *drawn = *drawn && lx_d3d_draw_terrain(s_dev, &f->mesh, &again);
+    for (uint32_t y = 120; va && y < 130; y++)
+        for (uint32_t x = 70; x < 250; x++) *pixels(va + y * pitch + 2 * x, 2) = 0xF800;
+    com(s_back, S_UNLOCK, 2, 0u);
+    lx_d3d_cpu_polygon_done();
+    real_draws(s, 20, 100000, 0);
+    com(s_dev, DV_END, 1);
+    lx_target_flush_draws();
+    return back_hash();
+}
+
+/* The same frame drawn directly and recorded, batched and replayed on the replay thread. */
+static void test_terrain_restore_real(const char* name, const lx_gpu_ops_t* ops, const real_scene_t* s) {
+    static terrain_fixture_t f;
+    static tf_material_fan_t m;
+    uint64_t without, direct, replayed;
+    int drawn[3];
+    tf_init(&f, 0x7E45u);
+    tf_material_fan(&m, 4);
+    lx_d3d_set_draw_batching(0);
+    lx_replay_enable(0);
+    lx_d3d_set_gpu(ops);
+    without = restore_frame(s, &f, &m.material, 0, &drawn[0]);
+    direct = restore_frame(s, &f, &m.material, 1, &drawn[1]);
+    lx_d3d_set_draw_batching(1);
+    lx_replay_enable(1);
+    lx_d3d_set_gpu(ops);
+    lx_d3d_set_replay_chunk(32);
+    replayed = restore_frame(s, &f, &m.material, 1, &drawn[2]);
+    lx_d3d_set_replay_chunk(0);
+    if (!drawn[0]) {
+        printf("linux_d3d_tests: %s draws no terrain mesh here; its ground drawn again is not checked\n", name);
+        return;
+    }
+    CHECK(drawn[1] && drawn[2] && direct && direct != without, "%s: the ground is drawn again over the software polygon", name);
+    CHECK(replayed == direct, "%s: recorded, batched and replayed, the same pixels as drawn directly", name);
+}
+
 static void real_bench(const real_gpu_t* r, const real_scene_t* s) {
     static const unsigned chunks[] = { 32, 64, 128, 256 }, flush_groups[] = { 75, 600 };
     enum { DRAWS = 600, REPS = 7 };
@@ -2054,6 +2222,7 @@ static void test_replay_real(void) {
             CHECK(after.worker_groups > before.worker_groups, "%s, parts of %u groups: the thread drew some", r->name, 32u << c);
         }
         lx_d3d_set_replay_chunk(0);
+        test_terrain_restore_real(r->name, ops, &s);
         /* The renderer is replaced while a part is in flight. */
         com(s_dev, DV_BEGIN, 1);
         real_draws(&s, 90, 100000, 0);
@@ -2629,6 +2798,7 @@ int main(void) {
     test_batched_equals_direct(&k_guest_ops);
     test_batched_equals_direct(&k_tl_ops);
     test_shaded_draws();
+    test_terrain_restore();
     test_replay_thread();
     test_replay_real();
     test_batched_ordering();

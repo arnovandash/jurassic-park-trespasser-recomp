@@ -14,6 +14,8 @@
 #include "overlay_fixture.h"
 #include "vertex_shade_cases.h"
 #include "jpt_blob_cache.h"
+#include "ddraw/d3d_translate.h"
+#include "terrain_fixture.h"
 #include "jpt_config.h"
 #include "jpt_fs.h"
 #include "jpt_present_policy.h"
@@ -23,6 +25,8 @@
 
 static int g_checks = 0;
 static int g_failures = 0;
+
+void host_log(const char* tag, const char* format, ...) { (void)tag; (void)format; }
 
 #define CHECK(cond, ...)                                                                         \
     do {                                                                                         \
@@ -347,7 +351,7 @@ static void run_offscreen_parity_fixtures(void) {
     }
 }
 
-static jpt_vk_renderer_t* open_renderer_config(uint32_t w, uint32_t h, uint32_t msaa, int timings, int water) {
+static jpt_vk_renderer_t* open_renderer_config(uint32_t w, uint32_t h, uint32_t msaa, int timings, int water, int filter) {
     jpt_vk_renderer_desc_t desc;
     char err[256] = { 0 };
     jpt_vk_renderer_t* r;
@@ -362,7 +366,7 @@ static jpt_vk_renderer_t* open_renderer_config(uint32_t w, uint32_t h, uint32_t 
     desc.cfg.window_w = w;
     desc.cfg.window_h = h;
     desc.cfg.msaa = msaa;
-    desc.cfg.texture_filter = JPT_FILTER_ORIGINAL;
+    desc.cfg.texture_filter = filter;
     desc.cfg.vsync = 1;
     desc.cfg.ao_level = JPT_AO_OFF;
     desc.cfg.water_refraction = water;
@@ -373,7 +377,7 @@ static jpt_vk_renderer_t* open_renderer_config(uint32_t w, uint32_t h, uint32_t 
 }
 
 static jpt_vk_renderer_t* open_renderer_timed(uint32_t w, uint32_t h, uint32_t msaa, int timings) {
-    return open_renderer_config(w, h, msaa, timings, 1);
+    return open_renderer_config(w, h, msaa, timings, 1, JPT_FILTER_ORIGINAL);
 }
 
 static jpt_vk_renderer_t* open_renderer(uint32_t w, uint32_t h, uint32_t msaa) { return open_renderer_timed(w, h, msaa, 1); }
@@ -1231,7 +1235,7 @@ static void test_water_launcher_setting(void) {
     uint32_t rw, rh;
     for (int enabled = 0; enabled <= 1; enabled++) {
         jpt_vk_renderer_stats_t before, after;
-        jpt_vk_renderer_t* r = open_renderer_config(64, 64, 1, 1, enabled);
+        jpt_vk_renderer_t* r = open_renderer_config(64, 64, 1, 1, enabled, JPT_FILTER_ORIGINAL);
         if (!r) return;
         water_waves(r, 1.0f);
         jpt_vk_renderer_get_stats(r, &before);
@@ -1404,7 +1408,7 @@ static void test_water_resource_lifetime(void) {
         jpt_vk_renderer_destroy(r);
     }
     {
-        jpt_vk_renderer_t* r = open_renderer_config(64, 64, 1, 1, 0);
+        jpt_vk_renderer_t* r = open_renderer_config(64, 64, 1, 1, 0, JPT_FILTER_ORIGINAL);
         if (!r) return;
         CHECK(jpt_vk_renderer_begin_frame(r), "water lifetime: begin after destroy");
         jpt_vk_renderer_clear(r, 1, 0xFF000000u, 1, 0.0f, 1, 0);
@@ -2325,13 +2329,15 @@ static void open_gate(void) {
 #endif
 }
 
-/* Opaque, blended and alpha-tested quads: three world pipelines. */
+/* Opaque, blended, alpha-tested and terrain material pipelines. */
 static void pc_render(const char* cache, jpt_worker_pool_t* workers, uint8_t* out, int* status, size_t* bytes,
-                      jpt_vk_renderer_stats_t* st) {
+                      jpt_vk_renderer_stats_t* st, int* expected_prewarmed) {
     jpt_vk_renderer_desc_t desc;
     char err[256] = { 0 };
     uint32_t rw = 0, rh = 0;
     jpt_vk_renderer_t* r;
+    tf_material_fan_t fan;
+    terrain_fixture_t terrain;
     memset(&desc, 0, sizeof desc);
     desc.enable_validation = 1;
     desc.log_fn = test_vk_log;
@@ -2346,6 +2352,14 @@ static void pc_render(const char* cache, jpt_worker_pool_t* workers, uint8_t* ou
     CHECK(r != NULL, "pipeline cache fixture: renderer (%s)", err);
     if (!r) return;
     jpt_vk_renderer_pipeline_cache_state(r, status, bytes);
+    tf_material_fan(&fan, 5);
+    tf_init(&terrain, 1);
+    int mesh_material = 0;
+    if (jpt_vk_renderer_context(r)->gpu.has_clip_distance && jpt_vk_renderer_shade_ready(r)) {
+        jpt_vk_renderer_shade_fog(r, terrain.fog_table, terrain.fog_params, 1);
+        mesh_material = jpt_vk_renderer_terrain_mesh(r, &terrain.mesh);
+        CHECK(mesh_material, "pipeline cache fixture: terrain mesh");
+    }
     CHECK(jpt_vk_renderer_begin_frame(r), "pipeline cache fixture: begin_frame");
     jpt_vk_renderer_clear(r, 1, 0xFF203040u, 1, 0.0f, 1, 0);
     for (int k = 0; k < 3; k++) {
@@ -2366,9 +2380,36 @@ static void pc_render(const char* cache, jpt_worker_pool_t* workers, uint8_t* ou
         CHECK(jpt_vk_renderer_draw(r, &s, JPT_PRIM_TRIANGLEFAN, q, 4, NULL, NULL, 0) == JPT_VK_DRAW_SUBMITTED,
               "pipeline cache fixture: draw %d", k);
     }
+    {
+        jpt_render_state_t s = default_state();
+        jpt_terrain_draw_t d = {0};
+        s.cull_mode = 3;
+        s.fog_enable = 1;
+        s.fog_color = 0xFFC8D2DCu;
+        d.materials = &fan.material;
+        d.scale_x = d.scale_y = 1.0f;
+        d.fog_slot = JPT_TERRAIN_NO_FOG;
+        d.count = 5;
+        d.fan = fan.fan;
+        CHECK(jpt_vk_renderer_terrain_draw(r, &s, &d) == JPT_VK_DRAW_SUBMITTED,
+              "pipeline cache fixture: terrain material fan");
+    }
+    if (mesh_material) {
+        jpt_render_state_t s = default_state();
+        jpt_terrain_draw_t d = terrain.draw;
+        s.fog_enable = 1;
+        s.fog_color = 0xFFC8D2DCu;
+        d.materials = &fan.material;
+        d.page = NULL;
+        d.fan = NULL;
+        d.scale_x = d.scale_y = 1.0f;
+        CHECK(jpt_vk_renderer_terrain_draw(r, &s, &d) == JPT_VK_DRAW_SUBMITTED,
+              "pipeline cache fixture: terrain material mesh");
+    }
     CHECK(jpt_vk_renderer_end_and_present(r), "pipeline cache fixture: present");
     CHECK(jpt_vk_renderer_readback_rgba(r, out, &rw, &rh, 64u * 64u * 4u) && rw == 64, "pipeline cache fixture: readback");
     jpt_vk_renderer_get_stats(r, st);
+    if (expected_prewarmed) *expected_prewarmed = 4 + mesh_material;
     CHECK(!jpt_vk_renderer_validation_enabled(r) || jpt_vk_renderer_validation_errors(r) == 0,
           "pipeline cache fixture: no validation errors (%ld)", jpt_vk_renderer_validation_errors(r));
     jpt_vk_renderer_destroy(r);
@@ -2379,6 +2420,7 @@ static void run_pipeline_cache_fixture(void) {
     char dir[600], cache[700], keys[720], partial[720];
     const char* base;
     jpt_vk_renderer_stats_t st;
+    int expected_prewarmed = 0;
     jpt_wp_config_t one = { 1, 0 };
     jpt_worker_pool_t* pool;
     jpt_wp_job_t* gate;
@@ -2405,7 +2447,7 @@ static void run_pipeline_cache_fixture(void) {
         return;
     }
 
-    pc_render(cache, NULL, cold, &status, &bytes, &st);
+    pc_render(cache, NULL, cold, &status, &bytes, &st, &expected_prewarmed);
     CHECK(status == JPT_BLOB_CACHE_MISSING && bytes == 0, "a first session starts with a cold pipeline cache");
     CHECK(jpt_fs_exists(cache) && jpt_fs_exists(keys) && !jpt_fs_exists(partial),
           "the pipeline cache and its key list are saved whole at shutdown");
@@ -2414,11 +2456,12 @@ static void run_pipeline_cache_fixture(void) {
     CHECK(pool != NULL, "a worker for the prewarm");
     s_gate = 0;
     gate = pool ? jpt_wp_submit(pool, 0, gate_job, NULL) : NULL;
-    pc_render(cache, pool, warm, &status, &bytes, &st);
+    pc_render(cache, pool, warm, &status, &bytes, &st, NULL);
     CHECK(status == JPT_BLOB_CACHE_OK && bytes > 0, "the next session loads it warm (%zu bytes)", bytes);
-    CHECK(st.pipelines_prewarmed >= 3 && st.pipelines_first_use == 0,
-          "pipelines still queued for the busy worker were built when first drawn, none created anew (%llu, %llu)",
-          (unsigned long long)st.pipelines_prewarmed, (unsigned long long)st.pipelines_first_use);
+    CHECK(expected_prewarmed >= 4 && st.pipelines_prewarmed >= (unsigned)expected_prewarmed &&
+              st.pipelines_first_use == 0,
+          "all %d world and terrain material pipelines were built when first drawn, none created anew (%llu, %llu)",
+          expected_prewarmed, (unsigned long long)st.pipelines_prewarmed, (unsigned long long)st.pipelines_first_use);
     CHECK(!memcmp(cold, warm, sizeof warm), "the prewarmed pipelines draw the same pixels");
     open_gate();
     if (gate) {
@@ -2436,13 +2479,13 @@ static void run_pipeline_cache_fixture(void) {
         fputc(0x5A ^ byte, fp);
         fclose(fp);
     }
-    pc_render(cache, NULL, damaged, &status, &bytes, &st);
+    pc_render(cache, NULL, damaged, &status, &bytes, &st, NULL);
     CHECK(status == JPT_BLOB_CACHE_DAMAGED && bytes == 0 && !memcmp(cold, damaged, sizeof damaged),
           "a damaged pipeline cache is rejected; the pipelines are built again, the same pixels (status %d)", status);
 
     jpt_fs_remove(cache);
     jpt_fs_remove(keys);
-    pc_render(NULL, NULL, off, &status, &bytes, &st);
+    pc_render(NULL, NULL, off, &status, &bytes, &st, NULL);
     CHECK(!jpt_fs_exists(cache) && !jpt_fs_exists(keys) && !memcmp(cold, off, sizeof off),
           "with the shader cache off nothing is read or written");
 
@@ -2524,7 +2567,406 @@ static void geometry_fixture(uint32_t w, uint32_t h, unsigned msaa) {
     jpt_vk_renderer_destroy(r);
 }
 
+#include "ij_route.h"
+
+static void leaf_quad(jpt_vk_renderer_t* r, jpt_render_state_t* st, float x, float y, float w, float h) {
+    jpt_render_vertex_t q[4];
+    const float depth = .1f / (st->has_texture ? 2.0f : 4.0f);
+    set_quad(q, x, y, x + w, y + h, depth, st->has_texture ? 0xFFFFFFFFu : 0xFF00FF00u);
+    for (unsigned i = 0; i < 4; ++i) {
+        q[i].tu *= 8;
+        q[i].tv *= 8;
+    }
+    CHECK(jpt_vk_renderer_draw(r, st, JPT_PRIM_TRIANGLEFAN, q, 4, NULL, NULL, 0) == JPT_VK_DRAW_SUBMITTED,
+          "foliage depth draw");
+}
+
+static void leaf_depth_scene(jpt_vk_renderer_t* r) {
+    static uint8_t pixels[320 * 240 * 4];
+    uint32_t chain[256 + 64 + 16 + 4 + 1], w = 0, h = 0;
+    jpt_render_tex_desc_t td = { 0 };
+    td.format = JPT_TEXFMT_BGRA8888_PREPARED;
+    td.width = td.height = 16;
+    td.has_alpha = 1;
+    td.mip_levels = 5;
+    for (unsigned i = 0; i < 256; ++i) chain[i] = i % 16 < 8 ? 0 : 0xFFFF0000u;
+    d3dt_build_mips(chain, 16, 16, 5, D3DT_ALPHA_BINARY);
+    for (unsigned offset = 0, n = 16; n >= 2; n /= 2) {
+        unsigned covered = 0;
+        for (unsigned j = 0; j < n * n; ++j) covered += (chain[offset + j] >> 24) > 127;
+        CHECK(covered * 2 == n * n, "half coverage in %ux%u stripe mip", n, n);
+        offset += n * n;
+    }
+    uint64_t texture = jpt_vk_renderer_create_texture(r, &td, chain);
+    CHECK(texture != 0, "foliage chain");
+    if (!texture) return;
+    jpt_render_state_t st = default_state();
+    st.has_texture = st.alpha_test = 1;
+    st.tex_addr_u = st.tex_addr_v = 1;
+    st.tex_mag_filter = st.tex_min_filter = 2;
+    st.texture_id = texture;
+    st.alpha_func = 5;
+    st.alpha_ref = 127;
+    int ok = jpt_vk_renderer_begin_frame(r);
+    CHECK(ok, "foliage frame");
+    if (!ok) {
+        jpt_vk_renderer_destroy_texture(r, texture);
+        return;
+    }
+    jpt_vk_renderer_clear(r, 1, 0xFF000000u, 1, 0, 0, 0);
+    for (unsigned i = 0; i < 3; ++i) {
+        jpt_render_vertex_t q[4];
+        float x = 16.0f + 8.0f * (float)i, width = small_leaf_width(i);
+        set_quad(q, x, 204, x + width, 206, .05f, 0xFFFFFFFFu);
+        for (unsigned j = 0; j < 4; ++j) {
+            q[j].tu = .75f;
+            q[j].tv = .5f;
+        }
+        CHECK(width > 0 && jpt_vk_renderer_draw(r, &st, JPT_PRIM_TRIANGLEFAN, q, 4, NULL, NULL, 0) == JPT_VK_DRAW_SUBMITTED,
+              "small cutout");
+    }
+    for (unsigned i = 0; i < sizeof leaf_boxes / sizeof leaf_boxes[0]; ++i) {
+        float n = (float)leaf_boxes[i].size;
+        leaf_quad(r, &st, leaf_origin(leaf_boxes[i].x), leaf_origin(leaf_boxes[i].y), n, n);
+    }
+    td.mip_levels = 1;
+    CHECK(!jpt_vk_renderer_update_texture(r, texture, &td, chain, NULL), "no partial replacement of a mip chain");
+    jpt_render_state_t behind = default_state();
+    leaf_quad(r, &behind, 0, 0, 320, 240);
+    ok = jpt_vk_renderer_end_and_present(r) && jpt_vk_renderer_readback_rgba(r, pixels, &w, &h, sizeof pixels) &&
+         w == 320 && h == 240;
+    CHECK(ok, "Vulkan foliage readback");
+    if (ok) check_leaf_pixels(pixels, 0);
+    st.alpha_test = 0;
+    st.alpha_blend = 1;
+    st.src_blend = 5;
+    st.dst_blend = 6;
+    for (int i = 0; i < 2; ++i) {
+        int ao = i ? JPT_AO_MEDIUM : JPT_AO_OFF;
+        jpt_vk_renderer_set_ao_params(r, ao, .577f, 1);
+        ok = jpt_vk_renderer_begin_frame(r);
+        CHECK(ok, "foliage depth frame (AO %d)", ao);
+        if (!ok) break;
+        jpt_vk_renderer_clear(r, 1, 0xFF000000u, 1, 0, 0, 0);
+        leaf_quad(r, &st, 144, 144, 128, 80);
+        leaf_quad(r, &behind, 0, 0, 320, 240);
+        ok = jpt_vk_renderer_end_and_present(r) && jpt_vk_renderer_readback_rgba(r, pixels, &w, &h, sizeof pixels) &&
+             w == 320 && h == 240;
+        CHECK(ok, "Vulkan depth readback (AO %d)", ao);
+        if (ok) check_leaf_depth(pixels, 0, ao);
+    }
+    jpt_vk_renderer_set_ao_params(r, JPT_AO_OFF, .577f, 1);
+    jpt_vk_renderer_destroy_texture(r, texture);
+}
+
+
+enum { TERRAIN_GUEST, TERRAIN_MESH, TERRAIN_OTHER_SERIAL, TERRAIN_PAST_END, TERRAIN_NONE };
+
+/* STABLE-WORLD-E7B4C9: the patch and an opaque wall crossing it, the patch from the mesh buffers or as the guest's
+ * pre-transformed polygons; 0 when the frame could not be read. */
+static int terrain_frame(jpt_vk_renderer_t* r, const terrain_fixture_t* f, uint64_t texture, unsigned how, int* drawn,
+                         uint8_t* rgba) {
+    static jpt_render_vertex_t v[TF_POINTS];
+    jpt_render_vertex_t wall[4];
+    jpt_render_state_t st = default_state();
+    jpt_terrain_draw_t d = f->draw;
+    uint32_t w = 0, h = 0;
+    st.has_texture = 1;
+    st.texture_id = texture;
+    st.fog_enable = 1;
+    st.fog_color = 0xFFC8D2DCu;
+    if (!jpt_vk_renderer_begin_frame(r)) return 0;
+    jpt_vk_renderer_clear(r, 1, 0xFFC8D2DCu, 1, 0.0f, 1, 0);
+    if (d.fan && how != TERRAIN_NONE) {
+        *drawn = d.page && jpt_vk_renderer_terrain_draw(r, &st, &d) == JPT_VK_DRAW_SUBMITTED;
+        if (!*drawn)
+            CHECK(jpt_vk_renderer_draw(r, &st, JPT_PRIM_TRIANGLEFAN, d.fan, d.count, NULL, NULL, 0) == JPT_VK_DRAW_SUBMITTED,
+                  "retail terrain fan");
+    } else if (how == TERRAIN_GUEST && d.page) {
+        jpt_render_vertex_t fan[3];
+        d.count = 3;
+        d.fan = fan;
+        *drawn = 1;
+        for (unsigned i = 0; i < TF_INDICES; i += 3) {
+            tf_triangle(f, i, fan);
+            if (jpt_vk_renderer_terrain_draw(r, &st, &d) != JPT_VK_DRAW_SUBMITTED) *drawn = 0;
+        }
+    } else if (how == TERRAIN_GUEST) {
+        for (uint32_t i = 0; i < TF_POINTS; i++) {
+            const tf_vertex_t t = tf_vertex(f, i);
+            v[i] = make_v(t.sx, t.sy, t.sz, t.diffuse, t.specular, t.tu, t.tv);
+            v[i].rhw = t.rhw;
+        }
+        jpt_vk_renderer_draw(r, &st, JPT_PRIM_TRIANGLELIST, v, TF_POINTS, NULL, f->indices, TF_INDICES);
+    } else if (how != TERRAIN_NONE) {
+        if (how == TERRAIN_OTHER_SERIAL) d.serial++;
+        if (how == TERRAIN_PAST_END) d.first = 3;
+        *drawn = jpt_vk_renderer_terrain_draw(r, &st, &d) == JPT_VK_DRAW_SUBMITTED;
+    }
+    st.has_texture = 0;
+    set_quad(wall, 100, 110, 220, 200, .1f / .45f, 0xFF203018u);
+    for (unsigned i = 0; i < 4; i++) wall[i].rhw = .1f / .45f;
+    jpt_vk_renderer_draw(r, &st, JPT_PRIM_TRIANGLEFAN, wall, 4, NULL, NULL, 0);
+    return jpt_vk_renderer_end_and_present(r) && jpt_vk_renderer_readback_rgba(r, rgba, &w, &h, 320u * 240u * 4u) && w == 320 &&
+           h == 240;
+}
+
+typedef struct {
+    jpt_vk_renderer_t* renderer;
+    terrain_fixture_t* fixture;
+    uint64_t texture;
+} terrain_fan_ctx_t;
+
+static int terrain_fan_frame(void* ctx, const jpt_render_vertex_t* fan, const jpt_terrain_page_t* page, uint8_t* pixels) {
+    const terrain_fan_ctx_t* c = (const terrain_fan_ctx_t*)ctx;
+    const jpt_terrain_draw_t saved = c->fixture->draw;
+    int drawn = 0;
+    c->fixture->draw.fan = fan;
+    c->fixture->draw.count = 4;
+    c->fixture->draw.page = page;
+    const int ok = terrain_frame(c->renderer, c->fixture, c->texture, fan ? TERRAIN_GUEST : TERRAIN_NONE, &drawn, pixels);
+    c->fixture->draw = saved;
+    return ok && drawn == jpt_terrain_page_valid(page);
+}
+
+static void run_stable_terrain_fixture(uint32_t msaa) {
+    static terrain_fixture_t f;
+    static uint8_t guest[320 * 240 * 4], mesh[320 * 240 * 4], wall[320 * 240 * 4];
+    const uint32_t pixels = 320u * 240u;
+    uint32_t full = 0, walled = 0, clipped = 0, different = 0, covered_guest = 0, covered_mesh = 0;
+    jpt_render_tex_desc_t td;
+    uint64_t texture;
+    int drawn = 0;
+    jpt_vk_renderer_t* r = open_renderer_config(320, 240, msaa, 1, 1, msaa > 1 ? JPT_FILTER_BILINEAR : JPT_FILTER_ORIGINAL);
+    CHECK(r, "terrain Vulkan target (MSAA %u)", msaa);
+    if (!r) return;
+    tf_init(&f, 1);
+    memset(&td, 0, sizeof td);
+    td.width = td.height = TF_TEXELS;
+    td.format = JPT_TEXFMT_RGB565;
+    texture = jpt_vk_renderer_create_texture(r, &td, f.texels);
+    CHECK(texture != 0, "terrain texture");
+    if (!jpt_vk_renderer_context(r)->gpu.has_clip_distance) {
+        CHECK(!jpt_vk_renderer_terrain_mesh(r, &f.mesh), "without clip distances the mesh is refused");
+        terrain_fan_ctx_t ctx = { r, &f, texture };
+        for (int beach = 0; texture && beach < 2; ++beach) {
+            const int available = tf_materials(beach);
+            CHECK(available != 0, "terrain materials");
+            if (available > 0) CHECK(tf_fan_pixels(terrain_fan_frame, &ctx), "retail coverage without clip distances");
+        }
+        if (texture) jpt_vk_renderer_destroy_texture(r, texture);
+        jpt_vk_renderer_destroy(r);
+        return;
+    }
+    CHECK(jpt_vk_renderer_shade_ready(r), "terrain fog tables need the shade buffer");
+    jpt_vk_renderer_shade_fog(r, f.fog_table, f.fog_params, 1);
+    for (uint32_t serial = 1; texture && serial <= 2; serial++) {
+        tf_init(&f, serial);
+        CHECK(jpt_vk_renderer_terrain_mesh(r, &f.mesh), "terrain mesh of serial %u in GPU buffers", serial);
+        for (int i = 0; i < 2; i++) {
+            const int ao = i ? JPT_AO_MEDIUM : JPT_AO_OFF;
+            jpt_vk_renderer_set_ao_params(r, ao, .577f, 1);
+            drawn = 0;
+            CHECK(terrain_frame(r, &f, texture, TERRAIN_GUEST, &drawn, guest) &&
+                      terrain_frame(r, &f, texture, TERRAIN_MESH, &drawn, mesh) && drawn,
+                  "terrain of serial %u drawn (MSAA %u, AO %d)", serial, msaa, ao);
+            tf_compare(guest, mesh, pixels, (uint32_t)guest[0] | (uint32_t)guest[1] << 8 | (uint32_t)guest[2] << 16, 24,
+                       &different, &covered_guest, &covered_mesh);
+            printf("vulkan_render_tests: terrain serial %u MSAA %u AO %d: %u of %u guest pixels covered, %u differ\n", serial,
+                   msaa, ao, covered_mesh, covered_guest, different);
+            CHECK(covered_guest > pixels / 8u, "the guest's terrain polygons cover only %u pixels", covered_guest);
+            CHECK(different * 100u <= covered_guest, "terrain serial %u (MSAA %u, AO %d): %u pixels differ from the guest's",
+                  serial, msaa, ao, different);
+            CHECK((covered_mesh > covered_guest ? covered_mesh - covered_guest : covered_guest - covered_mesh) * 100u <=
+                      covered_guest,
+                  "terrain coverage %u against %u", covered_mesh, covered_guest);
+            if (!i) full = covered_mesh;
+        }
+    }
+    jpt_vk_renderer_set_ao_params(r, JPT_AO_OFF, .577f, 1);
+    if (texture) {
+        terrain_fan_ctx_t ctx = { r, &f, texture };
+        for (int beach = 0; beach < 2; ++beach) {
+            const int available = tf_materials(beach);
+            CHECK(available != 0, "%s materials and subdivision", beach ? "Beach" : "Industrial Jungle");
+            if (available <= 0) continue;
+            CHECK(tf_fan_pixels(terrain_fan_frame, &ctx), "Vulkan clipped ground pixels, depth and coverage (%d)", beach);
+            for (unsigned step = 0; step <= 4; ++step) {
+                jpt_terrain_page_t page = tf_page(step);
+                f.draw.page = &page;
+                const int ok = terrain_frame(r, &f, step ? 0 : texture, TERRAIN_MESH, &drawn, step ? mesh : guest);
+                CHECK(ok && drawn == (step != 4), "Vulkan terrain page step %u", step);
+                if (ok && !step) {
+                    CHECK(terrain_frame(r, &f, texture, TERRAIN_GUEST, &drawn, mesh) && drawn, "retail fans with world page");
+                    tf_compare(guest, mesh, pixels, (uint32_t)guest[0] | (uint32_t)guest[1] << 8 | (uint32_t)guest[2] << 16,
+                               24, &different, &covered_mesh, &covered_guest);
+                    CHECK(covered_guest > pixels / 8u && different * 100u <= covered_guest,
+                          "Vulkan world page over both geometries: %u pixels differ", different);
+                }
+                f.draw.page = NULL;
+                if (ok && step && step != 4)
+                    CHECK((memcmp(guest, mesh, sizeof guest) != 0) == (step == 2), "Vulkan terrain world pixels at step %u", step);
+            }
+        }
+        CHECK(terrain_frame(r, &f, texture, TERRAIN_NONE, &drawn, wall), "the wall alone");
+        f.draw.far_y = .3f;
+        CHECK(terrain_frame(r, &f, texture, TERRAIN_MESH, &drawn, mesh) && drawn, "terrain against a nearer far plane");
+        tf_compare(wall, mesh, pixels, (uint32_t)wall[0] | (uint32_t)wall[1] << 8 | (uint32_t)wall[2] << 16, 0, &different,
+                   &walled, &clipped);
+        CHECK(clipped < full && clipped > walled, "the far plane clips the mesh: %u pixels, %u unclipped, %u of the wall",
+              clipped, full, walled);
+        f.draw.far_y = 2.0f;
+        for (unsigned how = TERRAIN_OTHER_SERIAL; how <= TERRAIN_PAST_END; how++) {
+            drawn = 1;
+            CHECK(terrain_frame(r, &f, texture, how, &drawn, mesh) && !drawn, "a range the mesh does not hold is refused (%u)",
+                  how);
+            tf_compare(wall, mesh, pixels, 0, 0, &different, &walled, &clipped);
+            CHECK(different == 0, "a refused range draws nothing: %u pixels differ from the wall alone", different);
+        }
+        jpt_vk_renderer_destroy_texture(r, texture);
+    }
+    CHECK(!jpt_vk_renderer_validation_errors(r) && !jpt_vk_renderer_validation_warnings(r), "terrain Vulkan validation");
+    jpt_vk_renderer_destroy(r);
+}
+
+static int material_fan_frame(jpt_vk_renderer_t* r, const jpt_terrain_materials_t* material,
+                              const jpt_render_vertex_t* fan, unsigned count, int separate, uint8_t* pixels) {
+    jpt_render_state_t st = default_state();
+    jpt_terrain_draw_t d = {0};
+    uint32_t w, h;
+    int ok = 1;
+    d.materials = material;
+    d.scale_x = d.scale_y = 1.0f;
+    d.fog_slot = JPT_TERRAIN_NO_FOG;
+    d.count = count;
+    d.fan = fan;
+    st.cull_mode = 3;
+    st.fog_enable = 1;
+    st.fog_color = 0xFFC8D2DCu;
+    if (!jpt_vk_renderer_begin_frame(r)) return 0;
+    jpt_vk_renderer_clear(r, 1, st.fog_color, 1, 0.0f, 0, 0);
+    {
+        jpt_render_vertex_t marker[4];
+        set_quad(marker, 12, 70, 24, 90, .25f, 0xFF203018u);
+        if (jpt_vk_renderer_draw(r, &st, JPT_PRIM_TRIANGLEFAN, marker, 4, NULL, NULL, 0) != JPT_VK_DRAW_SUBMITTED) ok = 0;
+    }
+    if (separate) {
+        jpt_render_vertex_t triangle[3];
+        d.count = 3;
+        d.fan = triangle;
+        for (unsigned i = 1; i + 1 < count; ++i) {
+            triangle[0] = fan[0];
+            triangle[1] = fan[i];
+            triangle[2] = fan[i + 1];
+            if (jpt_vk_renderer_terrain_draw(r, &st, &d) != JPT_VK_DRAW_SUBMITTED) ok = 0;
+        }
+    } else {
+        ok = jpt_vk_renderer_terrain_draw(r, &st, &d) == JPT_VK_DRAW_SUBMITTED;
+    }
+    {
+        jpt_render_vertex_t wall[4];
+        st.cull_mode = 1;
+        set_quad(wall, 118, 90, 186, 152, .1f / .23f, 0xFF203018u);
+        if (jpt_vk_renderer_draw(r, &st, JPT_PRIM_TRIANGLEFAN, wall, 4, NULL, NULL, 0) != JPT_VK_DRAW_SUBMITTED) ok = 0;
+    }
+    return jpt_vk_renderer_end_and_present(r) && ok &&
+           jpt_vk_renderer_readback_rgba(r, pixels, &w, &h, 320u * 240u * 4u) && w == 320 && h == 240;
+}
+
+static void run_material_fan_fixture(void) {
+    static const unsigned counts[] = { 5, 128 };
+    static uint8_t fan[320 * 240 * 4], triangles[sizeof fan];
+    jpt_vk_renderer_t* r = open_renderer_config(320, 240, 4, 1, 1, JPT_FILTER_BILINEAR);
+    CHECK(r != NULL, "native fan Vulkan target");
+    if (!r) return;
+    for (unsigned i = 0; i < sizeof counts / sizeof *counts; ++i) {
+        tf_material_fan_t fixture;
+        jpt_vk_renderer_set_ao_params(r, i ? JPT_AO_OFF : JPT_AO_MEDIUM, .577f, 1);
+        tf_material_fan(&fixture, counts[i]);
+        CHECK(material_fan_frame(r, &fixture.material, fixture.fan, counts[i], 0, fan) &&
+              material_fan_frame(r, &fixture.material, fixture.fan, counts[i], 1, triangles) &&
+              tf_same_fan_pixels(fan, triangles),
+              "Vulkan native fan (%u vertices) matches the individual triangles", counts[i]);
+    }
+    {
+        tf_mip_fixture_t mip;
+        static uint8_t big[320 * 240 * 4], small_frame[sizeof big];
+        tf_mip_fixture_init(&mip);
+        jpt_vk_renderer_set_ao_params(r, JPT_AO_OFF, .577f, 1);
+        for (int is_small = 0; is_small < 2; ++is_small) {
+            uint8_t* out = is_small ? small_frame : big;
+            tf_mip_fixture_fan(&mip, is_small);
+            CHECK(material_fan_frame(r, &mip.material, mip.fan, 4, 0, out),
+                  "Vulkan terrain material mip frame (%d)", is_small);
+            const uint8_t* p = out + 4u * (100u * 320u + 100u);
+            CHECK(p[0] > 200 && p[1] < 32 && p[2] < 32,
+                  "Vulkan terrain top layer stays opaque at mip (%d): %u,%u,%u", is_small, p[0], p[1], p[2]);
+        }
+    }
+    CHECK(!jpt_vk_renderer_validation_errors(r), "Vulkan native fan validation");
+    jpt_vk_renderer_destroy(r);
+}
+
+static int native_vulkan(void* context, const jpt_terrain_mesh_t* mesh, jpt_terrain_draw_t* draw,
+                         jpt_terrain_draw_t* redraw, uint8_t* pixels) {
+    jpt_render_vertex_t fan[4];
+    jpt_vk_renderer_t* r = *(jpt_vk_renderer_t**)context;
+    jpt_render_state_t state = default_state();
+    uint32_t w = 0, h = 0;
+    jpt_vk_renderer_set_ao_params(r, draw->fan ? JPT_AO_OFF : JPT_AO_MEDIUM, .577f, 1);
+    if (!draw->fan) {
+        if (!jpt_vk_renderer_context(r)->gpu.has_clip_distance) {
+            CHECK(!jpt_vk_renderer_terrain_mesh(r, mesh), "IJ mesh must require clip distances");
+            return TF_NO_CLIP_DISTANCE;
+        }
+        if (!jpt_vk_renderer_terrain_mesh(r, mesh)) return 0;
+        state.fog_enable = 1;
+        state.fog_color = 0xFFC8D2DCu;
+        jpt_vk_renderer_shade_fog(r, &vertex_shade_fog.tables[0][0], &vertex_shade_fog.params[0].base, vertex_shade_fog.count);
+        tf_ij_crop(draw, redraw, fan);
+        if (redraw) redraw->scale_x = redraw->scale_y = 1.0f;
+    }
+    draw->scale_x = draw->scale_y = 1.0f;
+    if (!jpt_vk_renderer_begin_frame(r)) return 0;
+    jpt_vk_renderer_clear(r, 1, 0xFF000000u, 1, 0, 0, 0);
+    const int drawn = jpt_vk_renderer_terrain_draw(r, &state, draw) == JPT_VK_DRAW_SUBMITTED &&
+                      (!redraw || jpt_vk_renderer_terrain_draw(r, &state, redraw) == JPT_VK_DRAW_SUBMITTED);
+    return jpt_vk_renderer_end_and_present(r) && drawn &&
+           jpt_vk_renderer_readback_rgba(r, pixels, &w, &h, 320 * 240 * 4) && w == 320 && h == 240;
+}
+
+static int recreate_ground_device(void* context) {
+    jpt_vk_renderer_t** renderer = context;
+    CHECK(!jpt_vk_renderer_validation_errors(*renderer) && !jpt_vk_renderer_validation_warnings(*renderer),
+          "terrain validation before device recreation");
+    jpt_vk_renderer_destroy(*renderer);
+    *renderer = open_renderer_config(320, 240, 1, 1, 1, JPT_FILTER_ANISO4);
+    return *renderer != NULL;
+}
+
+static void run_terrain_native_fixture(void) {
+    jpt_vk_renderer_t* r = open_renderer_config(320, 240, 1, 1, 1, JPT_FILTER_ANISO4);
+    CHECK(r != NULL, "native material Vulkan target");
+    if (!r) return;
+    CHECK(tf_terrain_activation(native_vulkan, &r, 0, 0, recreate_ground_device), "Vulkan retail terrain activation and light");
+    if (!r) return;
+    CHECK(!jpt_vk_renderer_validation_errors(r) && !jpt_vk_renderer_validation_warnings(r), "retail terrain validation");
+    jpt_vk_renderer_destroy(r);
+}
+
+static const uint8_t* ij_vulkan(void* context, const jpt_geometry_packet_t* p) {    static uint8_t pixels[320 * 240 * 4];
+    jpt_vk_renderer_t* r = context;
+    uint32_t w, h;
+    if (!jpt_vk_renderer_begin_frame(r)) return NULL;
+    jpt_vk_renderer_clear(r, 1, 0xFF000000u, 1, 0, 0, 0);
+    int status = jpt_vk_renderer_geometry(r, p, p->world, 1);
+    if (!jpt_vk_renderer_end_and_present(r) || !status ||
+        !jpt_vk_renderer_readback_rgba(r, pixels, &w, &h, sizeof pixels) || w != 320 || h != 240) return NULL;
+    return pixels;
+}
+
 int main(int argc, char** argv) {
+    const int route_only = argc == 2 && !strcmp(argv[1], "--ij");
     const int geometry_only = (argc == 2 && !strcmp(argv[1], "--geometry")) || getenv("JPT_VK_TEST_GEOMETRY_ONLY") != NULL;
     jpt_vk_probe_result_t probe;
     int avail = jpt_vk_probe_headless("", &probe);
@@ -2532,10 +2974,29 @@ int main(int argc, char** argv) {
     if (!avail) {
         CHECK(probe.summary[0] != 0, "unavailable probe reports readable reason");
         printf("vulkan_render_tests: %d checks, 0 failures (GPU fixtures skipped: %s)\n", g_checks, probe.summary);
-        return geometry_only || g_failures ? 1 : 0;
+        return geometry_only || route_only || g_failures ? 1 : 0;
     }
     printf("vulkan_render_tests: running offscreen fixtures on '%s' (%s)\n", probe.gpus[probe.selected_index].label,
            probe.summary);
+    if (route_only || !geometry_only) {
+        jpt_vk_renderer_t* route = open_renderer_config(320, 240, 1, 1, 1, JPT_FILTER_BILINEAR);
+        CHECK(route, "IJ Vulkan target");
+        if (route) {
+            ij_route(320, 240, 1, ij_vulkan, route, route_only);
+            leaf_depth_scene(route);
+            CHECK(!jpt_vk_renderer_validation_errors(route) && !jpt_vk_renderer_validation_warnings(route),
+                  "IJ Vulkan validation");
+            jpt_vk_renderer_destroy(route);
+        }
+        run_stable_terrain_fixture(1);
+        run_stable_terrain_fixture(4);
+        run_material_fan_fixture();
+        run_terrain_native_fixture();
+        if (route_only) {
+            printf("IJ Vulkan: %d checks, %d failures\n", g_checks, g_failures);
+            return g_failures != 0;
+        }
+    }
     geometry_fixture(96, 72, 1);
     geometry_fixture(96, 54, 4);
     if (geometry_only) {

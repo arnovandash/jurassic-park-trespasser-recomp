@@ -22,6 +22,7 @@
 #include "jpt_vpath.h"
 #include "level_actions.h"
 #include "minimap_terrain.h"
+#include "stable_terrain.h"
 #include "jpt_level_session.h"
 #include "linux_advapi32.h"
 #include "linux_dsound.h"
@@ -62,6 +63,7 @@ typedef struct {
 /* A world file the game is about to read: its terrain for the minimap, its scripted actions. */
 static void world_loaded(const char* path, const jpt_groff_t* world, const uint8_t* bytes, size_t size) {
     minimap_terrain_world_loaded(path, world, bytes, size);
+    stable_terrain_world_loaded(path, world);
     level_actions_world_loaded(world);
 }
 
@@ -156,6 +158,7 @@ const char* lx_boot_status_name(lx_boot_status_t status) {
 static lx_boot_status_t finish(lx_boot_result_t* r, lx_boot_status_t status, const char* detail) {
     r->status = status;
     jpt_level_scripts_end();
+    stable_terrain_shutdown();
     jpt_session_end();
     if (status == LX_BOOT_SETUP_FAILED || status == LX_BOOT_DATA_UNAVAILABLE) jpt_custom_level_deactivate();
     if (detail) snprintf(r->detail, sizeof r->detail, "%.*s", (int)sizeof r->detail - 1, detail);

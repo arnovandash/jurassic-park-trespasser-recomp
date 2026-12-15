@@ -10,6 +10,11 @@
 #include <immintrin.h>
 #endif
 
+/* MSVC cannot give one function an AVX target: its x86 host keeps the SSE2 kernel. */
+#if defined(GK_X86) && (defined(__clang__) || defined(__GNUC__))
+#define GK_AVX 1
+#endif
+
 #if defined(__clang__)
 #pragma clang fp contract(off)
 #endif
@@ -33,8 +38,10 @@ void geometry_kernels_stats(geometry_stats_t* out) { *out = s_stats; }
 void geometry_kernels_reset_stats(void) { memset(&s_stats, 0, sizeof s_stats); }
 
 int geometry_kernels_best_level(void) {
-#ifdef GK_X86
+#if defined(GK_AVX)
     return polygon_partition_best_level() == POLYGON_PARTITION_AVX2 ? GEOMETRY_AVX : GEOMETRY_SSE2;
+#elif defined(GK_X86)
+    return GEOMETRY_SSE2;
 #else
     return GEOMETRY_SCALAR;
 #endif
@@ -163,6 +170,7 @@ static inline __m128 not_finite(__m128 x, __m128 y, __m128 z) {
         _mm_storeu_ps((float*)(void*)((out) + 16u * (i) + 48), r3);                     \
     } while (0)
 
+#ifdef GK_AVX
 __attribute__((target("avx"))) static int points_avx(const view_t* v, int clipping, const uint8_t* in, uint8_t* out,
                                                      uint32_t n) {
     __m256d m[12];
@@ -218,6 +226,7 @@ __attribute__((target("avx"))) static int points_avx(const view_t* v, int clippi
     const int ordinary = !_mm_movemask_ps(unordered);
     return points_scalar(v, clipping, in + 12u * i, out + 16u * i, n - i) && ordinary;
 }
+#endif
 
 static int points_sse2(const view_t* v, int clipping, const uint8_t* in, uint8_t* out, uint32_t n) {
     __m128d m[12];
@@ -286,7 +295,9 @@ static int points_sse2(const view_t* v, int clipping, const uint8_t* in, uint8_t
 static int points(const view_t* v, int clipping, const uint8_t* in, uint8_t* out, uint32_t n) {
 #ifdef GK_X86
     switch (level()) {
+#ifdef GK_AVX
     case GEOMETRY_AVX: return points_avx(v, clipping, in, out, n);
+#endif
     case GEOMETRY_SSE2: return points_sse2(v, clipping, in, out, n);
     }
 #else
@@ -433,6 +444,7 @@ static inline int reaches(uint32_t vertex, uint32_t at, uint32_t bytes) { return
  * the list whose output vertex is still marked 0x40 is moved to camera space and given the perspective camera's outcode.
  * Stopping at a triangle's head and returning 0 is exact: the lifted loop resumes there and skips the vertices done. */
 int lift_region_0049FD3E(void) {
+    if (lift_region_terrain_transform_hook) lift_region_terrain_transform_hook();
     if (!lift_regions_enabled()) return terrain_declined();
     uint8_t* const m = (uint8_t*)ADDR(0);
     const uint32_t E = g_esp, out = g_ebx;
@@ -548,5 +560,8 @@ int lift_region_0049FD3E(void) {
     return 1;
 }
 #else
-int lift_region_0049FD3E(void) { return terrain_declined(); }
+int lift_region_0049FD3E(void) {
+    if (lift_region_terrain_transform_hook) lift_region_terrain_transform_hook();
+    return terrain_declined();
+}
 #endif

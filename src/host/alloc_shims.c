@@ -27,6 +27,12 @@ int guest_reservation_fits(uint32_t bytes) {
     return p != NULL;
 }
 
+int guest_reservation_holds(uint32_t base, uint32_t va, uint32_t bytes) {
+    MEMORY_BASIC_INFORMATION mi;
+    return base && bytes && va >= base && in_one_reservation(va, bytes) && VirtualQuery((const void*)(uintptr_t)va, &mi, sizeof mi) &&
+           (uint32_t)(uintptr_t)mi.AllocationBase == base;
+}
+
 void shim_VirtualAlloc(void) {
     const uint32_t va = GUEST_ARG(0), type = GUEST_ARG(2), protect = GUEST_ARG(3);
     const uint32_t asked = GUEST_ARG(1);

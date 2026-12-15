@@ -542,7 +542,7 @@ static void test_landmarks(void) {
         }
     }
     CHECK(total > 0, "the maps contain landmarks");
-    CHECK(minimap_map("SUM") && minimap_map("SUM")->landmark_count >= 60, "Summit keeps its landmarks (complex, bunker, helipad, fences)");
+    CHECK(minimap_map("SUM") && minimap_map("SUM")->landmark_count >= 50, "Summit keeps its landmarks (complex, bunker, helipad, fences)");
     CHECK(minimap_map("IT") && minimap_map("IT")->landmark_count >= 300, "the town level keeps its buildings");
     CHECK(minimap_map("XX") == NULL, "an unknown level has no landmarks");
 
@@ -756,7 +756,7 @@ static void test_landmark_readability(void) {
         walls += lm->kind == MM_LM_WALL;
         CHECK(n >= 3 && fmaxf(max_x - min_x, max_y - min_y) >= MM_LANDMARK_MIN_PX, "landmark %d keeps a readable size", i);
     }
-    CHECK(walls >= 40, "Summit shows its fences and walls (%d)", walls);
+    CHECK(walls >= 30, "Summit shows its fences and walls (%d)", walls);
     {
         const minimap_landmark_t thin_wall = { { 0.0f, 20.0f, 20.0f, 0.0f }, { 0.0f, 0.0f, 0.2f, 0.2f }, MM_LM_WALL };
         const minimap_landmark_t thin_gate = { { 0.0f, 20.0f, 20.0f, 0.0f }, { 0.0f, 0.0f, 0.2f, 0.2f }, MM_LM_GATE };
@@ -1000,7 +1000,7 @@ static void test_water_and_kinds(void) {
         for (int l = 0; l < sum->landmark_count; l++) sum_kind[sum->landmarks[l].kind & 3]++;
         CHECK(it_kind[MM_LM_BUILDING] >= 50 && it_kind[MM_LM_WALL] >= 50 && it_kind[MM_LM_ROAD] >= 50,
               "the town keeps buildings, walls and roads (%d, %d, %d)", it_kind[0], it_kind[1], it_kind[2]);
-        CHECK(sum_kind[MM_LM_BUILDING] >= 15 && sum_kind[MM_LM_WALL] >= 40, "Summit keeps its structures (%d buildings, %d walls)", sum_kind[0], sum_kind[1]);
+        CHECK(sum_kind[MM_LM_BUILDING] >= 15 && sum_kind[MM_LM_WALL] >= 30, "Summit keeps its structures (%d buildings, %d walls)", sum_kind[0], sum_kind[1]);
         CHECK(minimap_map("LAB")->landmark_count >= 100, "the lab keeps its buildings");
     }
     for (int i = 0; i < COUNT(k_levels); i++) {

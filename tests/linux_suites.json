@@ -1,6 +1,17 @@
 {
   "comment": "Classification of the project's suites for the Linux gate (tools/linux_gate.py, run by tools/test-linux.sh and, from Windows, by tools/test.ps1 through WSL). portable: the same source runs on Windows and Linux. linux_specific: only meaningful on Linux. python and tools: the same scripts the Windows gate runs, under the Linux Python. windows_specific: needs a Windows header, DLL or device and is covered only by the Windows half of tools/test.ps1; a pass there proves nothing about Linux. runtime_only: no headless suite can prove it; it is tested by running the program.",
   "filters": {
+    "POPIN-ISOLATION-C7E4B9": ["geometry_bridge_tests", "linux_overrides_tests", "frame_metrics_tests", "vulkan_render_tests"],
+    "POPIN-RENDER-C6A94E": ["geometry_bridge_tests", "linux_overrides_tests", "texture_simd_tests", "vulkan_render_tests"],
+    "CONTINUOUS-3D-R6E9C4": ["gamepad_tests", "linux_gamepad_tests", "linux_mouse_tests", "linux_user32_tests", "geometry_bridge_tests", "linux_overrides_tests", "frame_metrics_tests"],
+    "CONTINUOUS-3D-B8F4D7": ["geometry_bridge_tests", "linux_overrides_tests", "frame_metrics_tests"],
+    "STABLE-WORLD-E7B4C9": ["geometry_bridge_tests", "vulkan_render_tests"],
+    "STABLE-TERRAIN-TEXTURES-F9C2B7": ["geometry_bridge_tests", "vulkan_render_tests", "test_terrain_retail.py"],
+    "TERRAIN-VISUAL-FIX-A8D3C6": ["geometry_bridge_tests", "vulkan_render_tests", "test_terrain_retail.py"],
+    "TERRAIN-FIXED-ATLAS-E8C4B2": ["geometry_bridge_tests", "vulkan_render_tests", "test_terrain_retail.py"],
+    "TERRAIN-ATLAS-QUALITY-C7F2A9": ["geometry_bridge_tests", "vulkan_render_tests", "test_terrain_retail.py"],
+    "TERRAIN-NATIVE-MATERIALS-D8F3A6": ["geometry_bridge_tests", "vulkan_render_tests", "texhw_tests", "test_terrain_retail.py"],
+    "REMOVE-TERRAIN-POPIN-E8C4B9": ["geometry_bridge_tests", "vulkan_render_tests", "linux_d3d_tests", "test_terrain_retail.py"],
     "CE-ACTIONS-CONSOLE-A8F4D2": ["ai_activities_tests", "custom_level_tests", "hotkey_tests", "menu_nav_tests", "original_cheats_tests", "linux_features_tests", "linux_hotkey_tests", "linux_user32_tests", "linux_sdl_window_tests"],
     "JPT-QDXC43": ["linux_hle_tests", "linux_mouse_tests", "linux_frontend_tests", "linux_user32_tests"],
     "CUSTOM-UI-GUIDE-D8F4A7": ["custom_level_session_tests", "linux_frontend_tests", "menu_nav_tests"]
@@ -124,6 +135,7 @@
     "test_objectives_retail.py",
     "test_minimap_bounds.py",
     "test_minimap_map.py",
+    "test_terrain_retail.py",
     "test_language_parity.py",
     "test_video_timelines.py",
     "test_caption_counts.py",

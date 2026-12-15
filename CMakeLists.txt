@@ -24,6 +24,9 @@ foreach(pair repository:REPOSITORY asset_prefix:ASSET_PREFIX windows_suffix:WIND
 endforeach()
 file(CONFIGURE OUTPUT ${CMAKE_BINARY_DIR}/generated/jpt_release.h CONTENT "${JPT_RELEASE_DEFINES}" @ONLY)
 
+set_property(SOURCE tests/terrain_activation.c APPEND PROPERTY COMPILE_DEFINITIONS
+  "$<$<CONFIG:Release>:JPT_TEST_RELEASE>")
+
 if(UNIX AND NOT APPLE)
   include(cmake/JptLinux.cmake)
   return()
@@ -200,6 +203,7 @@ set(HOST_SOURCES
   src/host/guest_regs.c
   src/host/save_preview.c
   src/host/engine_limits.c
+  src/host/continuous_3d.c
   src/host/engine_heaps.c
   src/host/level_abort.c
   src/host/alloc_shims.c
@@ -211,6 +215,8 @@ set(HOST_SOURCES
   src/host/texture_streaming.c
   src/host/texhw_guest.c
   src/host/terrain_quality.c
+  src/host/stable_terrain.c
+  src/host/terrain_native.c
   src/host/cpu_polygons.c
   src/host/gpu_polygons.c
   src/host/planar_gradient.c
@@ -267,6 +273,7 @@ set(HOST_SOURCES
   src/common/jpt_sync.c
 )
 set(PCRECOMP_SOURCES
+
   ${PCRECOMP}/runtime/native32/native32.c
   ${PCRECOMP}/runtime/recomp32/image_loader.c
   ${PCRECOMP}/runtime/recomp32/recomp_trace.c
@@ -277,7 +284,7 @@ add_library(jpt_common STATIC src/common/jpt_hash.c src/common/jpt_game_version.
   src/common/jpt_render_queue.c src/common/jpt_worker_pool.c src/common/jpt_blob_cache.c src/common/jpt_frame_pacer.c src/common/jpt_perf_policy.c src/common/jpt_prompt_text.c src/common/jpt_monitors.c src/common/jpt_user_data.c src/common/jpt_port.c src/common/jpt_l10n.c src/common/jpt_tr.c src/common/jpt_fs_win.c
   src/common/jpt_custom_level.c src/common/jpt_endgame.c src/common/jpt_sky.c src/common/jpt_picture.c src/common/jpt_lit.c src/common/jpt_texhw.c src/common/jpt_szdd.c src/common/jpt_scene.c src/common/jpt_level_features.c src/common/jpt_level_compat.c src/common/jpt_content_exclusion.c src/common/jpt_alloc.c src/common/jpt_groff.c src/common/jpt_level_world.c src/common/jpt_save.c src/common/jpt_level_gate.c src/common/jpt_video_subtitles.c src/common/jpt_level_session.c src/common/jpt_launch_handoff.c)
 target_include_directories(jpt_common PUBLIC src/common)
-target_sources(jpt_common PRIVATE src/common/jpt_geometry_bridge.c src/common/jpt_guest_dep.c)
+target_sources(jpt_common PRIVATE src/common/jpt_geometry_bridge.c src/common/jpt_guest_dep.c src/common/jpt_wtd.c)
 target_link_libraries(jpt_common PUBLIC d3d11 dxgi dxguid)
 target_compile_options(jpt_common PRIVATE /W4)
 target_compile_definitions(jpt_common PRIVATE _CRT_SECURE_NO_WARNINGS)
@@ -608,6 +615,10 @@ list(FILTER HOST_C_SOURCES EXCLUDE REGEX "[.]cpp$")
 set_source_files_properties(${HOST_C_SOURCES} PROPERTIES COMPILE_OPTIONS "/W3;${CONFIG_OPT}")
 set_source_files_properties(${HOST_CXX_SOURCES} PROPERTIES COMPILE_OPTIONS "/W3")
 set_source_files_properties(${HOST_SOURCES} PROPERTIES COMPILE_DEFINITIONS "_CRT_SECURE_NO_WARNINGS")
+# The stable terrain is on in development builds; Release keeps the original terrain until it is validated in runtime.
+# This must follow the HOST_SOURCES definitions above, which replace a source's COMPILE_DEFINITIONS property.
+set_property(SOURCE src/host/stable_terrain.c APPEND PROPERTY COMPILE_DEFINITIONS
+  "$<$<NOT:$<CONFIG:Release>>:JPT_STABLE_TERRAIN_DEFAULT=1>")
 # Windows Release (clang-cl): ThinLTO across the host and the project libraries it links, the LTO backend at the
 # compile's /O2, as in the other ports' Release programs. The lifted C (/Ob1) and the pcrecomp runtime (bridges that
 # change ebp) keep their own per-file code generation. No /Brepro: its hash time stamp reads as a false build date (2003).
@@ -942,8 +953,10 @@ target_compile_definitions(menu_nav_tests PRIVATE _CRT_SECURE_NO_WARNINGS RECOMP
 # The [session], [level] and [restart] lines and the restart mode (headless): ninja -C <build dir> level_session_tests
 add_executable(level_session_tests EXCLUDE_FROM_ALL tests/level_session_tests.c)
 add_executable(geometry_bridge_tests EXCLUDE_FROM_ALL tests/geometry_bridge_tests.c)
-target_sources(geometry_bridge_tests PRIVATE src/host/geometry_guest.c src/host/host_policy.c src/host/override_registry.c)
-target_include_directories(geometry_bridge_tests PRIVATE src/host ${PCRECOMP}/runtime/native32 ${PCRECOMP}/runtime/recomp32)
+target_sources(geometry_bridge_tests PRIVATE src/host/geometry_guest.c src/host/continuous_3d.c src/host/host_policy.c src/host/override_registry.c
+  src/host/stable_terrain.c src/host/terrain_native.c src/host/vertex_shade.c src/host/minimap_terrain.c src/host/minimap.c
+  src/host/ddraw/d3d_translate.c src/host/resource_workers.c)
+target_include_directories(geometry_bridge_tests PRIVATE src/host src/vulkan ${PCRECOMP}/runtime/native32 ${PCRECOMP}/runtime/recomp32)
 target_compile_definitions(geometry_bridge_tests PRIVATE _CRT_SECURE_NO_WARNINGS)
 set_source_files_properties(tests/geometry_bridge_tests.c PROPERTIES COMPILE_OPTIONS "/W4")
 target_link_libraries(geometry_bridge_tests PRIVATE jpt_profile jpt_common)
@@ -1121,9 +1134,11 @@ add_executable(ao_fog_tests EXCLUDE_FROM_ALL tests/ao_fog_tests.c tests/renderer
   src/host/ddraw/page_guard.c src/host/ddraw/page_arena.c src/host/text_layer.c src/host/host_policy.c src/host/ddraw/dd_common.c)
 target_include_directories(ao_fog_tests PRIVATE src/host src/host/ddraw src/common src/vulkan third_party/vulkan launcher tests
   ${PCRECOMP}/runtime/native32 ${PCRECOMP}/runtime/recomp32)
-target_link_libraries(ao_fog_tests PRIVATE assao jpt_common user32 gdi32 d3d11 dxgi d3dcompiler dxguid)
+target_sources(ao_fog_tests PRIVATE src/host/minimap.c src/host/minimap_terrain.c src/host/vertex_shade.c
+  tests/terrain_activation.c src/host/stable_terrain.c src/host/terrain_native.c)
+target_link_libraries(ao_fog_tests PRIVATE assao jpt_profile jpt_common user32 gdi32 d3d11 dxgi d3dcompiler dxguid)
 target_compile_options(ao_fog_tests PRIVATE /W3)
-target_compile_definitions(ao_fog_tests PRIVATE _CRT_SECURE_NO_WARNINGS)
+target_compile_definitions(ao_fog_tests PRIVATE _CRT_SECURE_NO_WARNINGS JPT_TEST_TERRAIN_ACTIVATION)
 add_executable(com_tests EXCLUDE_FROM_ALL tests/com_tests.c src/host/ce_effects.c src/host/ddraw/dd_common.c src/host/ddraw/dd_device.c
   src/host/ddraw/dd_surface.c src/host/ddraw/dd_objects.c src/host/ddraw/d3d_objects.c src/host/ddraw/d3d_translate.c
   src/host/ddraw/page_guard.c src/host/ddraw/page_arena.c src/host/text_layer.c src/host/frame_metrics.c src/host/perf_sections.c)
@@ -1210,13 +1225,13 @@ target_link_options(input_tests PRIVATE /BASE:0x00400000 /DYNAMICBASE:NO /FIXED)
 set(HEAPS_LIFTED "${CMAKE_BINARY_DIR}/heaps_lifted.c")
 set(HEAPS_USERS "${CMAKE_BINARY_DIR}/heaps_users.c")
 add_custom_command(OUTPUT ${HEAPS_LIFTED}
-  COMMAND ${CMAKE_COMMAND} "-DGEN_DIR=${CMAKE_SOURCE_DIR}/src/recomp/gen" "-DLIFT_PREFIX=lift116_" "-DFUNCS=sub_005F8A20;sub_005F8B10"
+  COMMAND ${CMAKE_COMMAND} "-DGEN_DIR=${CMAKE_SOURCE_DIR}/src/recomp/gen" "-DLIFT_PREFIX=lift116_" "-DFUNCS=sub_005F8A20;sub_005F8B10;sub_005FA530;sub_005FA870"
     "-DPREFIX=lifted_" "-DOUT=${HEAPS_LIFTED}" -P "${CMAKE_SOURCE_DIR}/tools/extract_lifted.cmake"
   DEPENDS ${GEN_SOURCES_116} tools/extract_lifted.cmake
   COMMENT "Copying the lifted heap functions for engine_heaps_tests")
 add_custom_command(OUTPUT ${HEAPS_USERS}
   COMMAND ${CMAKE_COMMAND} "-DGEN_DIR=${CMAKE_SOURCE_DIR}/src/recomp/gen" "-DLIFT_PREFIX=lift116_"
-    "-DFUNCS=sub_004B7390;sub_004B73E0;sub_004D6820;sub_004912D0;sub_0051D820;sub_0047E470;sub_004A3320;sub_00490FF0;sub_0048A3D0;sub_005FA870"
+    "-DFUNCS=sub_004B7390;sub_004B73E0;sub_004D6820;sub_004912D0;sub_0051D820;sub_0047E470;sub_004A3320;sub_00490FF0;sub_0048A3D0;sub_005FAB50"
     "-DPREFIX=" "-DOUT=${HEAPS_USERS}" -P "${CMAKE_SOURCE_DIR}/tools/extract_lifted.cmake"
   DEPENDS ${GEN_SOURCES_116} tools/extract_lifted.cmake
   COMMENT "Copying the lifted arrays for engine_heaps_tests")
@@ -1256,16 +1271,19 @@ endforeach()
 
 add_executable(vulkan_policy_tests EXCLUDE_FROM_ALL tests/vulkan_policy_tests.c)
 target_link_libraries(vulkan_policy_tests PRIVATE jpt_vulkan)
-target_compile_options(vulkan_policy_tests PRIVATE /W4)
+set_source_files_properties(tests/vulkan_policy_tests.c PROPERTIES COMPILE_OPTIONS "/W4")
 target_compile_definitions(vulkan_policy_tests PRIVATE _CRT_SECURE_NO_WARNINGS)
 
-add_executable(vulkan_render_tests EXCLUDE_FROM_ALL tests/vulkan_render_tests.c src/host/vertex_shade.c)
-target_include_directories(vulkan_render_tests PRIVATE src/host tests)
-target_link_libraries(vulkan_render_tests PRIVATE jpt_vulkan)
-target_compile_options(vulkan_render_tests PRIVATE /W4)
+add_executable(vulkan_render_tests EXCLUDE_FROM_ALL tests/vulkan_render_tests.c src/host/vertex_shade.c src/host/ddraw/d3d_translate.c)
+target_include_directories(vulkan_render_tests PRIVATE src/host tests ${PCRECOMP}/runtime/native32 ${PCRECOMP}/runtime/recomp32)
+target_sources(vulkan_render_tests PRIVATE src/host/minimap.c src/host/minimap_terrain.c
+  tests/terrain_activation.c src/host/stable_terrain.c src/host/terrain_native.c)
+target_link_libraries(vulkan_render_tests PRIVATE jpt_vulkan jpt_profile)
+set_source_files_properties(tests/vulkan_render_tests.c PROPERTIES COMPILE_OPTIONS "/W4")
 target_compile_definitions(vulkan_render_tests PRIVATE _CRT_SECURE_NO_WARNINGS)
 
-add_executable(video_vulkan_tests EXCLUDE_FROM_ALL tests/video_vulkan_tests.c src/host/video_layout.c)
+add_executable(video_vulkan_tests EXCLUDE_FROM_ALL tests/video_vulkan_tests.c src/host/video_layout.c
+  src/host/vertex_shade.c)
 target_include_directories(video_vulkan_tests PRIVATE src/host src/common tests)
 target_link_libraries(video_vulkan_tests PRIVATE jpt_vulkan)
 target_compile_options(video_vulkan_tests PRIVATE /W3)
@@ -1274,7 +1292,8 @@ target_compile_definitions(video_vulkan_tests PRIVATE _CRT_SECURE_NO_WARNINGS "J
 add_executable(renderer_benchmark_vulkan_tests EXCLUDE_FROM_ALL tests/renderer_benchmark.c tests/renderer_benchmark_vk_stubs.c
   src/host/ddraw/page_guard.c src/host/frame_metrics.c src/host/resource_workers.c src/host/frame_pacing.c src/host/perf_sections.c
   src/host/ddraw/vk_win_renderer.c src/host/ddraw/vk_win_account.c src/host/texture_gpu_policy.c
-  src/host/ddraw/d3d_translate.c src/host/ddraw/target_sync.c src/host/ce_effects.c src/host/ao_policy.c src/host/text_layer.c)
+  src/host/ddraw/d3d_translate.c src/host/ddraw/target_sync.c src/host/ce_effects.c src/host/ao_policy.c src/host/text_layer.c
+  src/host/vertex_shade.c)
 target_include_directories(renderer_benchmark_vulkan_tests PRIVATE src/host src/host/ddraw src/common src/vulkan tests
   ${PCRECOMP}/runtime/native32 ${PCRECOMP}/runtime/recomp32)
 target_link_libraries(renderer_benchmark_vulkan_tests PRIVATE jpt_vulkan jpt_common user32 gdi32)
@@ -1286,7 +1305,8 @@ add_executable(renderer_benchmark_d3d11_tests EXCLUDE_FROM_ALL tests/renderer_be
   src/host/ddraw/d3d11_render_thread.c src/host/ddraw/d3d11_shaders.c
   src/host/ddraw/assao_host.cpp src/host/ddraw/assao_shader.cpp ${JPT_ASSAO_SHADER_SOURCE} src/host/ao_policy.c src/host/ce_effects.c
   src/host/texture_gpu_policy.c src/host/ddraw/d3d_translate.c src/host/ddraw/target_sync.c
-  src/host/ddraw/page_guard.c src/host/ddraw/page_arena.c src/host/text_layer.c src/host/host_policy.c src/host/ddraw/dd_common.c)
+  src/host/ddraw/page_guard.c src/host/ddraw/page_arena.c src/host/text_layer.c src/host/host_policy.c src/host/ddraw/dd_common.c
+  src/host/vertex_shade.c)
 target_include_directories(renderer_benchmark_d3d11_tests PRIVATE src/host src/host/ddraw src/common src/vulkan third_party/vulkan launcher tests
   ${PCRECOMP}/runtime/native32 ${PCRECOMP}/runtime/recomp32)
 target_link_libraries(renderer_benchmark_d3d11_tests PRIVATE assao jpt_common user32 gdi32 d3d11 dxgi d3dcompiler dxguid)
@@ -1307,7 +1327,8 @@ add_executable(vulkan_dispatch_tests EXCLUDE_FROM_ALL
   src/host/ddraw/target_sync.c
   src/host/ce_effects.c
   src/host/ao_policy.c
-  src/host/text_layer.c)
+  src/host/text_layer.c
+  src/host/vertex_shade.c)
 target_include_directories(vulkan_dispatch_tests PRIVATE src/host src/host/ddraw src/common src/vulkan
   ${PCRECOMP}/runtime/native32 ${PCRECOMP}/runtime/recomp32)
 target_link_libraries(vulkan_dispatch_tests PRIVATE jpt_vulkan jpt_common user32 gdi32)
@@ -1327,7 +1348,8 @@ add_executable(vulkan_runtime_tests EXCLUDE_FROM_ALL
   src/host/ddraw/target_sync.c
   src/host/ce_effects.c
   src/host/ao_policy.c
-  src/host/text_layer.c)
+  src/host/text_layer.c
+  src/host/vertex_shade.c)
 target_include_directories(vulkan_runtime_tests PRIVATE src/host src/host/ddraw src/common src/vulkan
   ${PCRECOMP}/runtime/native32 ${PCRECOMP}/runtime/recomp32)
 target_link_libraries(vulkan_runtime_tests PRIVATE jpt_vulkan jpt_common user32 gdi32)

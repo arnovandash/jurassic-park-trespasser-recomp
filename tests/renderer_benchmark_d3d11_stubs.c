@@ -21,14 +21,16 @@ uint32_t g_cur_func;
 uint32_t g_icall_trace[128];
 uint32_t g_icall_from[128];
 uint32_t g_icall_trace_idx;
+#ifndef JPT_TEST_TERRAIN_ACTIVATION
 uint32_t jpt_gva[JPT_GVA_COUNT];
+jpt_lift_t jpt_active_lift(void) { return (jpt_lift_t)0; }
+#endif
 int g_stub_frames_allowed;
 guest_ui_t g_stub_ui;
 
 void host_log(const char* tag, const char* fmt, ...) { (void)tag; (void)fmt; }
 void host_log_perf(const char* tag, const char* fmt, ...) { (void)tag; (void)fmt; }
 int host_perf_logging(void) { return 0; }
-jpt_lift_t jpt_active_lift(void) { return (jpt_lift_t)0; }
 
 HWND window_host_surface(HWND window) { return window; }
 int window_host_frames_allowed(void) { return g_stub_frames_allowed; }

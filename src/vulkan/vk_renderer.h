@@ -247,7 +247,13 @@ jpt_vk_draw_result_t jpt_vk_renderer_draw_scaled(jpt_vk_renderer_t* r, const jpt
                                                  const jpt_render_vertex_t* verts, uint32_t vert_count, const uint16_t* indices16,
                                                  uint32_t index_count, float scale_x, float scale_y);
 
+/* The level's terrain mesh in GPU buffers, kept until a mesh of another serial replaces it; then ranges of it, each
+ * transformed and projected by the vertex shader with the range's camera. */
+int jpt_vk_renderer_terrain_mesh(jpt_vk_renderer_t* r, const jpt_terrain_mesh_t* mesh);
+jpt_vk_draw_result_t jpt_vk_renderer_terrain_draw(jpt_vk_renderer_t* r, const jpt_render_state_t* state, const jpt_terrain_draw_t* draw);
+
 /* 2D / Overlay / Frontend HD / Loading HD / Video RGBA layer submission */
+
 void jpt_vk_renderer_submit_layer_rgba(jpt_vk_renderer_t* r, jpt_render_layer_t layer, const uint8_t* rgba,
                                        uint32_t src_w, uint32_t src_h, int native_res, int alpha_blend);
 void jpt_vk_renderer_submit_layer_rect_rgba(jpt_vk_renderer_t* r, jpt_render_layer_t layer, const uint8_t* rgba,

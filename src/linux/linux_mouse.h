@@ -41,6 +41,8 @@ void lx_mouse_set_cursor_count(int count);
 void lx_mouse_update(void);
 /* Relative motion for the virtual cursor: 1 when the cursor moved (only while gameplay holds the pointer). */
 int lx_mouse_motion(long dx, long dy, long* x, long* y);
+void lx_mouse_pad_motion(int dx, int dy);
+int lx_mouse_travel(int x, int y, int* dx, int* dy);
 /* The game reads a cursor it re-centres itself (gameplay, or focus lost in it): the real pointer's position is not its cursor. */
 int lx_mouse_cursor_virtual(void);
 void lx_mouse_snapshot(lx_mouse_snapshot_t* out);

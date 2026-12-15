@@ -608,7 +608,7 @@ def merge_vehicles(markers):
     return kept
 
 
-def build_level(data_dir, level, report=None):
+def build_level(data_dir, level, report=None, raw_out=None):
     folder = minimap_bounds.level_data(data_dir, level)
     grf_path = next(p for p in folder.iterdir() if p.name.lower() == (level + ".grf").lower())
     groff = Groff(grf_path)
@@ -664,7 +664,11 @@ def build_level(data_dir, level, report=None):
     for o in objects:
         kind = landmark_kind(o)
         if kind is not None:
-            pieces.extend(landmark_pieces(o, kind, groff, note_for(o)))
+            made = landmark_pieces(o, kind, groff, note_for(o))
+            if raw_out is not None:
+                for piece_kind, quad in made:
+                    raw_out.append((o["name"], piece_kind, quad))
+            pieces.extend(made)
     merged = [(WALL if min(rect_sides(q)) <= WALL_MAX_WIDTH_M else BUILDING, q)
               for q in merge_walls([q for k, q in pieces if k == WALL])]
     unique = {(k, tuple((round(x, 1), round(y, 1)) for x, y in q)) for k, q in merged + [p for p in pieces if p[0] != WALL]}

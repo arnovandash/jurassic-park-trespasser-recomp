@@ -31,8 +31,6 @@ int lx_user32_post(uint32_t hwnd, uint32_t msg, uint32_t wparam, uint32_t lparam
 uint32_t lx_user32_queue_length(void);
 /* An input event from outside the window backend (the gamepad layer), translated as the backend's own events are. */
 void lx_user32_inject_event(const lx_event_t* ev);
-/* Moves the cursor the guest reads by a count of device pixels (the right stick as mouse motion). */
-void lx_user32_cursor_nudge(int dx, int dy);
 /* Whether a key (virtual-key code) is held now, as the guest's GetKeyState sees it. */
 int lx_user32_key_held(unsigned vk);
 /* Called from GetCursorPos when the game's UI loop reads its cursor. */

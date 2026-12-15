@@ -171,6 +171,8 @@ static struct {
     uint32_t rt_w, rt_h;
     int frame_open;
     int drew_3d;
+    const d3d_device_t* terrain_dev; /* the device whose states the frame's whole terrain mesh was drawn with */
+    jpt_render_state_t terrain_state;
     int first_frame_logged;
     int swapchain_logged;
     int ao_logged;
@@ -799,7 +801,7 @@ static int upload_surface_pixels(dd_surface_t* s, int fmt, const jpt_render_rect
         fm_time(FM_T_TEX_MIPS, (double)(jpt_rq_now_ns() - mark) / 1e6);
         fm_time(FM_T_TEX_PREP_GUEST, (double)(jpt_rq_now_ns() - start) / 1e6);
     } else if (desc.has_alpha || desc.has_colorkey) {
-        d3dt_fill_transparent(rows + (size_t)y0 * s->width + x0, s->width, w, h, 0, NULL);
+        d3dt_fill_transparent_graded(rows + (size_t)y0 * s->width + x0, s->width, w, h, 0, NULL);
     }
     return send_texture(e, &desc, rows, rect) != 0;
 }
@@ -2825,6 +2827,119 @@ static unsigned wave_slot_for(const void* drawn) {
     return at;
 }
 
+/* The device's viewport in render-target pixels, set as the renderer's scissor; the largest depth-tested one is the
+ * scene's frame. */
+static void device_viewport(const d3d_device_t* dev, const vk_win_target_t* t, int32_t* x, int32_t* y, uint32_t* w, uint32_t* h) {
+    *x = *y = 0;
+    *w = V.rt_w;
+    *h = V.rt_h;
+    if (dev->current && dev->current->data_set) {
+        const D3DVIEWPORT2* vp = &dev->current->data;
+        d3dt_rect_t scaled = d3dt_scale_rect((long)vp->dwX, (long)vp->dwY, (long)vp->dwWidth, (long)vp->dwHeight,
+                                             t->legacy_w, t->legacy_h, V.rt_w, V.rt_h);
+        if (!d3dt_rect_empty(&scaled)) {
+            *x = (int32_t)scaled.left;
+            *y = (int32_t)scaled.top;
+            *w = (uint32_t)(scaled.right - scaled.left);
+            *h = (uint32_t)(scaled.bottom - scaled.top);
+            if (dev->render[D3DRENDERSTATE_ZENABLE]) {
+                uint64_t area = (uint64_t)*w * (uint64_t)*h;
+                if (area >= V.scene_frame_area) {
+                    V.scene_frame_area = area;
+                    V.scene_frame[0] = (float)scaled.left / (float)V.rt_w;
+                    V.scene_frame[1] = (float)scaled.top / (float)V.rt_h;
+                    V.scene_frame[2] = (float)*w / (float)V.rt_w;
+                    V.scene_frame[3] = (float)*h / (float)V.rt_h;
+                }
+            }
+        }
+    }
+    jpt_vk_renderer_set_viewport(V.vk, 0, 0, V.rt_w, V.rt_h);
+    jpt_vk_renderer_set_scissor(V.vk, 1, *x, *y, *w, *h);
+}
+
+static void device_state(const d3d_device_t* dev, jpt_render_state_t* st) {
+    const DWORD* r = dev->render;
+    const DWORD* s0 = dev->stage[0];
+    memset(st, 0, sizeof *st);
+    st->z_enable = r[D3DRENDERSTATE_ZENABLE];
+    st->z_write = r[D3DRENDERSTATE_ZWRITEENABLE];
+    st->z_func = r[D3DRENDERSTATE_ZFUNC];
+    st->z_bias = r[D3DRENDERSTATE_ZBIAS];
+    st->alpha_blend = r[D3DRENDERSTATE_ALPHABLENDENABLE];
+    st->src_blend = r[D3DRENDERSTATE_SRCBLEND];
+    st->dst_blend = r[D3DRENDERSTATE_DESTBLEND];
+    st->alpha_test = r[D3DRENDERSTATE_ALPHATESTENABLE];
+    st->alpha_func = r[D3DRENDERSTATE_ALPHAFUNC];
+    st->alpha_ref = d3dt_alpha_ref(r[D3DRENDERSTATE_ALPHAREF]);
+    st->fog_enable = r[D3DRENDERSTATE_FOGENABLE];
+    st->fog_color = r[D3DRENDERSTATE_FOGCOLOR];
+    st->specular_enable = r[D3DRENDERSTATE_SPECULARENABLE];
+    st->shade_mode = r[D3DRENDERSTATE_SHADEMODE];
+    st->cull_mode = r[D3DRENDERSTATE_CULLMODE];
+    st->fill_mode = r[D3DRENDERSTATE_FILLMODE];
+    st->colorkey_enable = r[D3DRENDERSTATE_COLORKEYENABLE];
+    st->tex_map_blend = r[D3DRENDERSTATE_TEXTUREMAPBLEND];
+    st->tex_addr_u = s0[D3DTSS_ADDRESSU] ? s0[D3DTSS_ADDRESSU] : r[D3DRENDERSTATE_TEXTUREADDRESSU];
+    st->tex_addr_v = s0[D3DTSS_ADDRESSV] ? s0[D3DTSS_ADDRESSV] : r[D3DRENDERSTATE_TEXTUREADDRESSV];
+    st->tex_mag_filter = s0[D3DTSS_MAGFILTER];
+    st->tex_min_filter = s0[D3DTSS_MINFILTER];
+    st->tex_mip_filter = s0[D3DTSS_MIPFILTER];
+}
+
+/* A range of the stable terrain mesh (stable_terrain.c); 0 leaves it to the guest's own polygons. */
+static int vk_win_draw_terrain(d3d_device_t* dev, const jpt_terrain_mesh_t* mesh, jpt_terrain_draw_t* d, const jpt_terrain_fog_t* fog) {
+    vk_win_target_t* t = dev ? (vk_win_target_t*)dev->backend : NULL;
+    jpt_render_state_t st;
+    tgpu_run_t action = TGPU_RUN_FRESH;
+    const char* why = NULL;
+    int32_t vpx, vpy;
+    uint32_t vpw, vph;
+    if (!t || !dev->dd || (!dev->dd->window && !V.test_headless) || !dev->in_scene || !mesh || !d || !fog || V.sky_drawing)
+        return 0;
+    if (d->fog_slot != JPT_TERRAIN_NO_FOG && d->fog_slot >= fog->count) return 0;
+    if (!renderer_ready(dev->dd->window, t->legacy_w, t->legacy_h) || !ensure_frame_begun()) return 0;
+    if (!d->fan && !jpt_vk_renderer_terrain_mesh(V.vk, mesh)) return 0;
+    t->internal_w = V.rt_w;
+    t->internal_h = V.rt_h;
+    device_viewport(dev, t, &vpx, &vpy, &vpw, &vph);
+    if (d->keep_depth) {
+        /* The ground again over a software polygon: the frame mesh's states, ordered as a GPU polygon in a locked run. */
+        if (V.terrain_dev != dev || !d->materials || d->fan) return 0;
+        st = V.terrain_state;
+        action = tgpu_run_action(t->surface && t->surface->locked, V.polys.target == t, 0, V.polys.captured, 1);
+        if (action == TGPU_RUN_BUSY || action == TGPU_RUN_ADOPT) return 0;
+        if (action == TGPU_RUN_SPLIT) flush_polygon_run(t);
+    } else {
+        device_state(dev, &st);
+    }
+    if (!d->keep_depth && !d->materials && !d->page && dev->texture) {
+        if (!(st.texture_id = ensure_surface_vk_texture(dev->texture, &why))) return 0;
+        st.has_texture = 1;
+    }
+    if (!d->fan && fog->count) jpt_vk_renderer_shade_fog(V.vk, fog->tables, fog->params, fog->count);
+
+    d->scale_x = (float)V.rt_w / (float)(t->legacy_w ? t->legacy_w : 1u);
+    d->scale_y = (float)V.rt_h / (float)(t->legacy_h ? t->legacy_h : 1u);
+    gpu_write(t);
+    const int drawn = jpt_vk_renderer_terrain_draw(V.vk, &st, d) == JPT_VK_DRAW_SUBMITTED;
+    if (action != TGPU_RUN_FRESH) begin_polygon_run(t);
+    if (!drawn) return 0;
+    if (!d->keep_depth && !d->fan && !d->first && d->count == mesh->index_count) {
+        V.terrain_dev = dev;
+        V.terrain_state = st;
+    }
+    if (t->gpu_box_known) {
+        const d3dt_rect_t whole = { 0, 0, (long)t->legacy_w, (long)t->legacy_h };
+        gpu_box_add(t, &whole);
+    }
+    V.drew_3d = 1;
+    if (st.z_write) t->ao_scene = 1;
+    V.draw_calls++;
+    V.triangles += d->fan ? d->count - 2u : d->count / 3u;
+    return 1;
+}
+
 static HRESULT vk_win_draw_untimed(d3d_device_t* dev, int type, DWORD fvf, const void* vertices, DWORD count, const WORD* indices,
                            DWORD index_count);
 static HRESULT vk_win_draw(d3d_device_t* dev, int type, DWORD fvf, const void* vertices, DWORD count, const WORD* indices,
@@ -2842,8 +2957,6 @@ static HRESULT vk_win_draw_untimed(d3d_device_t* dev, int type, DWORD fvf, const
     unsigned stride = 0, off_diff = 0, off_spec = 0, off_uv = 0;
     jpt_render_state_t st;
     float sx_scale, sy_scale;
-    const DWORD* r = dev ? dev->render : NULL;
-    const DWORD* s0 = dev ? dev->stage[0] : NULL;
     jpt_vk_draw_result_t result;
     const char* why = NULL;
 
@@ -2867,56 +2980,10 @@ static HRESULT vk_win_draw_untimed(d3d_device_t* dev, int type, DWORD fvf, const
     sx_scale = (float)V.rt_w / (float)(t->legacy_w ? t->legacy_w : 1u);
     sy_scale = (float)V.rt_h / (float)(t->legacy_h ? t->legacy_h : 1u);
 
-    int32_t vpx = 0, vpy = 0;
-    uint32_t vpw = V.rt_w, vph = V.rt_h;
-    if (dev->current && dev->current->data_set) {
-        const D3DVIEWPORT2* vp = &dev->current->data;
-        d3dt_rect_t scaled = d3dt_scale_rect((long)vp->dwX, (long)vp->dwY, (long)vp->dwWidth, (long)vp->dwHeight,
-                                             t->legacy_w, t->legacy_h, V.rt_w, V.rt_h);
-        if (!d3dt_rect_empty(&scaled)) {
-            vpx = (int32_t)scaled.left;
-            vpy = (int32_t)scaled.top;
-            vpw = (uint32_t)(scaled.right - scaled.left);
-            vph = (uint32_t)(scaled.bottom - scaled.top);
-            if (r[D3DRENDERSTATE_ZENABLE]) {
-                uint64_t area = (uint64_t)vpw * (uint64_t)vph;
-                if (area >= V.scene_frame_area) {
-                    V.scene_frame_area = area;
-                    V.scene_frame[0] = (float)scaled.left / (float)V.rt_w;
-                    V.scene_frame[1] = (float)scaled.top / (float)V.rt_h;
-                    V.scene_frame[2] = (float)vpw / (float)V.rt_w;
-                    V.scene_frame[3] = (float)vph / (float)V.rt_h;
-                }
-            }
-        }
-    }
-    jpt_vk_renderer_set_viewport(V.vk, 0, 0, V.rt_w, V.rt_h);
-    jpt_vk_renderer_set_scissor(V.vk, 1, vpx, vpy, vpw, vph);
-
-    memset(&st, 0, sizeof st);
-    st.z_enable = r[D3DRENDERSTATE_ZENABLE];
-    st.z_write = r[D3DRENDERSTATE_ZWRITEENABLE];
-    st.z_func = r[D3DRENDERSTATE_ZFUNC];
-    st.z_bias = r[D3DRENDERSTATE_ZBIAS];
-    st.alpha_blend = r[D3DRENDERSTATE_ALPHABLENDENABLE];
-    st.src_blend = r[D3DRENDERSTATE_SRCBLEND];
-    st.dst_blend = r[D3DRENDERSTATE_DESTBLEND];
-    st.alpha_test = r[D3DRENDERSTATE_ALPHATESTENABLE];
-    st.alpha_func = r[D3DRENDERSTATE_ALPHAFUNC];
-    st.alpha_ref = d3dt_alpha_ref(r[D3DRENDERSTATE_ALPHAREF]);
-    st.fog_enable = r[D3DRENDERSTATE_FOGENABLE];
-    st.fog_color = r[D3DRENDERSTATE_FOGCOLOR];
-    st.specular_enable = r[D3DRENDERSTATE_SPECULARENABLE];
-    st.shade_mode = r[D3DRENDERSTATE_SHADEMODE];
-    st.cull_mode = r[D3DRENDERSTATE_CULLMODE];
-    st.fill_mode = r[D3DRENDERSTATE_FILLMODE];
-    st.colorkey_enable = r[D3DRENDERSTATE_COLORKEYENABLE];
-    st.tex_map_blend = r[D3DRENDERSTATE_TEXTUREMAPBLEND];
-    st.tex_addr_u = s0[D3DTSS_ADDRESSU] ? s0[D3DTSS_ADDRESSU] : r[D3DRENDERSTATE_TEXTUREADDRESSU];
-    st.tex_addr_v = s0[D3DTSS_ADDRESSV] ? s0[D3DTSS_ADDRESSV] : r[D3DRENDERSTATE_TEXTUREADDRESSV];
-    st.tex_mag_filter = s0[D3DTSS_MAGFILTER];
-    st.tex_min_filter = s0[D3DTSS_MINFILTER];
-    st.tex_mip_filter = s0[D3DTSS_MIPFILTER];
+    int32_t vpx, vpy;
+    uint32_t vpw, vph;
+    device_viewport(dev, t, &vpx, &vpy, &vpw, &vph);
+    device_state(dev, &st);
 
     if (dev->texture) {
         uint64_t tid = ensure_surface_vk_texture(dev->texture, &why);
@@ -4053,4 +4120,6 @@ const jpt_win_backend_ops_t jpt_vulkan_backend_ops = {
     .present_set_fullscreen = vk_win_present_set_fullscreen,
     .present_video_hd = vk_win_present_video_hd,
     .present_video_frame = vk_win_present_video_frame,
+    .draw_terrain = vk_win_draw_terrain,
+
 };

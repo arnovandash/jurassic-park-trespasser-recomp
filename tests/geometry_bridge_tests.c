@@ -1,4 +1,5 @@
 #include "guest_abi.h"
+#include "continuous_3d.h"
 #include "guest_features.h"
 #include "host_policy.h"
 #include "jpt_game_version.h"
@@ -6,6 +7,7 @@
 #include "jpt_groff.h"
 #include "jpt_level_session.h"
 #include "jpt_szdd.h"
+#include "jpt_wtd.h"
 #include "override_registry.h"
 
 #include <math.h>
@@ -46,7 +48,9 @@ static int read_memory(void* ctx, uint32_t address, void* out, uint32_t size) {
     return 1;
 }
 
+static int s_terrain_memory;
 int guest_readable(uint32_t address, uint32_t size) {
+    if (s_terrain_memory) return address >= 0x00600000u && address < 0x00900000u && size <= 0x00900000u - address;
     return address >= s_guest.base && size <= sizeof s_guest.bytes &&
            address - s_guest.base <= sizeof s_guest.bytes - size;
 }
@@ -72,7 +76,14 @@ static void original_mesh_render(void) {
     g_eax = 0xFACEu;
 }
 
+static recomp_func_t s_terrain_texture;
+static void st_texture_lifted(void);
 int guest_override_install(uint32_t address, recomp_func_t replacement, recomp_func_t* original) {
+    if (jpt_active_profile() && address == GVA(0x0049FB30)) {
+        s_terrain_texture = replacement;
+        *original = st_texture_lifted;
+        return 1;
+    }
     return override_registry_install(&s_registry, address, replacement, original);
 }
 
@@ -194,6 +205,273 @@ static void invoke_mesh(uint32_t caller, int captured) {
     if (packet) CHECK(packet->mesh == s_mesh && packet->lod == s_mesh && packet->frame == 9 && packet->triangle_count == 2);
 }
 
+#define LIFT_HOOK(va) void lift_hook_##va(void);
+#include "lift_hook_list.h"
+#undef LIFT_HOOK
+
+static unsigned releases;
+float widescreen_pixels_per_metre(void) { return 320.0f; }
+int guest_call_keep(uint32_t va, uint32_t self, const uint32_t* args, int count, uint32_t* result) {
+    CHECK(va == GVA(0x00477B30) && !args && !count && !result && MEM32(self + 24u));
+    ++releases;
+    MEM32(self + 24u) = 0;
+    return 1;
+}
+
+void host_stop_level(const char* message) {
+    fprintf(stderr, "%s\n", message);
+    abort();
+}
+
+static int visit(uint32_t partition, uint32_t mesh) {
+    g_ebx = partition;
+    g_edi = mesh;
+    MEM32(g_ebp + 16u) = mesh;
+    GHOOK(0x0051A343)();
+    g_esp = s_stack;
+    int refused = continuous_refuse(partition, GVA(0x00477B30));
+    CHECK(g_esp == s_stack + (refused ? 4u : 0u));
+    if (refused) CHECK(g_eax == 0);
+    g_ecx = 0xABCD0001u;
+    GHOOK(0x0051A516)();
+    CHECK((g_ecx & ~255u) == 0xABCD0000u);
+    return refused;
+}
+
+static uint32_t float_bits(float f) {
+    uint32_t v;
+    memcpy(&v, &f, sizeof v);
+    return v;
+}
+
+static int traversal(uint32_t p, float distance, int shadow) {
+    g_ebx = p;
+    g_eax = 0;
+    MEM32(g_ebp - 36u) = float_bits(distance * distance);
+    if (shadow) GHOOK(0x00519B8C)();
+    else GHOOK(0x00519B77)();
+    return (g_eax & 255u) != 0;
+}
+
+static int admit_proxy(uint32_t p) {
+    g_esi = p;
+    g_eax = s_mesh;
+    g_ecx = 2;
+    GHOOK(0x006309D7)();
+    CHECK(g_eax == s_mesh && g_esi == p && (g_ecx == 0 || g_ecx == 2));
+    return g_ecx != 0;
+}
+
+static void test_render_ranges(void) {
+    uint32_t b = s_guest.base, p = b + 0x80, group = b + 0x500, parent = b + 0x590;
+    uint32_t scale = b + 0x620, camera = b + 0x640, poly = b + 0x680;
+    uint32_t saved[] = { GVA(0x006D2224), GVA(0x006634EC), GVA(0x0066FBB8), MEM32(s_mesh) };
+    s_guest = fixture(b);
+    MEM32(s_mesh) = saved[3];
+    GVA(0x006D2224) = b + 0x610;
+    GVA(0x006634EC) = scale;
+    GVA(0x0066FBB8) = camera;
+    g_ebp = b + 0x750;
+    MEM32(g_ebp - 40u) = MEM32(b + 0x610) = s_renderer;
+    MEM32(s_renderer) = b + 0x190;
+    MEM32(scale) = float_bits(4);
+    MEM32(scale + 4u) = float_bits(1);
+    MEM32(group) = VTABLE_PARTITION_SPACE;
+    MEM32(parent) = MEM32(p) = VTABLE_INSTANCE;
+    MEM32(group + 16u) = 16;
+    MEM32(p + 16u) = MEM32(parent + 16u) = PARTITION_USES_MESH | 16u;
+    MEM32(group + 32u) = parent;
+    MEM32(parent + 36u) = group;
+    MEM32(parent + 32u) = p;
+    MEM32(p + 36u) = parent;
+    MEM32(p + 40u) = MEM32(parent + 40u) = b + 0x800;
+    MEM32(b + 0x808) = s_mesh;
+    MEM16(parent + 6u) = (uint16_t)(float_bits(4) >> 16);
+    MEM16(p + 6u) = (uint16_t)(float_bits(1024) >> 16);
+    MEM16(p + 8u) = (uint16_t)(float_bits(64) >> 16);
+    MEM16(p + 12u) = (uint16_t)(float_bits(4) >> 16);
+    MEM32(parent + 48u) = float_bits(10);
+    MEM32(p + 48u) = float_bits(30);
+    MEM32(p + 56u) = float_bits(900);
+    MEM32(p + 60u) = MEM32(p + 76u) = float_bits(1);
+    continuous_configure(1, "1", 0);
+    g_eax = p;
+    g_ecx = group;
+    GHOOK(0x00478D10)();
+    CHECK(g_ecx == p);
+    g_ecx = parent;
+    GHOOK(0x00478DC0)();
+    CHECK(g_ecx == p);
+    CHECK(traversal(group, 93.99f, 0) && !traversal(group, 102, 0));
+    CHECK(traversal(group, 37.99f, 1) && !traversal(group, 38.1f, 1));
+    CHECK(traversal(parent, 83.99f, 0) && visit(parent, s_mesh));
+    GHOOK(0x0051A4B9)();
+    CHECK(g_edi == GVA(0x00669B90) && MEM32(g_ebp + 16u) == s_mesh &&
+          MEM16(parent + 6u) == (float_bits(4) >> 16));
+    GHOOK(0x0051A5E3)();
+    CHECK(g_edi == s_mesh);
+    CHECK(!traversal(p, 66, 0));
+    g_eax = 1;
+    GHOOK(0x00519B77)();
+    CHECK(visit(p, s_mesh));
+    GHOOK(0x0051A4B9)();
+    CHECK(g_edi == s_mesh);
+    MEM32(p + 48u) = float_bits(50);
+    continuous_bounds_changed(p);
+    CHECK(traversal(group, 113.99f, 0));
+    CHECK(admit_proxy(p));
+    MEM32(b + 0x808) = b + SURFACE;
+    CHECK(!admit_proxy(p));
+    MEM32(b + 0x808) = s_mesh;
+    MEM32(camera) = float_bits(114);
+    CHECK(!admit_proxy(p));
+    MEM32(camera) = float_bits(113);
+    CHECK(admit_proxy(p));
+    MEM32(parent + 16u) |= 1;
+    CHECK(!admit_proxy(p));
+    MEM32(parent + 16u) = 0;
+    CHECK(!admit_proxy(p));
+    MEM32(parent + 16u) = 16;
+    MEM32(b + TEXTURE + 40u) = 8;
+    CHECK(!admit_proxy(p));
+    MEM32(b + TEXTURE + 40u) = 64;
+    CHECK(!admit_proxy(p));
+    MEM32(b + TEXTURE + 40u) = 0;
+    MEM32(p + 16u) |= PARTITION_ALWAYS_FACE;
+    CHECK(!admit_proxy(p));
+    MEM32(p + 16u) &= ~PARTITION_ALWAYS_FACE;
+    CHECK(admit_proxy(p));
+    MEM32(p + 60u) = 0;
+    CHECK(!admit_proxy(p));
+    MEM32(p + 60u) = float_bits(1);
+    continuous_configure(1, "1", 0);
+    CHECK(admit_proxy(p));
+    for (int delta = -1; delta <= 1; ++delta) {
+        g_esi = poly;
+        g_eax = MEM32(poly + 8u) = 0x10Cu;
+        g_ecx = MEM32(poly + 52u) = float_bits(4.0f + 0.25f * (float)delta);
+        GHOOK(0x0053A76D)();
+        CHECK(g_ecx > float_bits(4) && MEM32(poly + 8u) == 0x10Cu &&
+              MEM32(poly + 52u) == float_bits(4.0f + 0.25f * (float)delta));
+    }
+    g_eax = 4;
+    g_ecx = float_bits(1);
+    GHOOK(0x0053A76D)();
+    CHECK(g_ecx == float_bits(1));
+    continuous_configure(1, "1", 1);
+    g_esp = s_stack;
+    g_ebp = g_edi = poly;
+    MEM8(g_esp + 40u) = MEM8(poly + 114u) = 1;
+    MEM32(poly + 12u) = b + TEXTURE;
+    MEM32(b + TEXTURE + 32u) = 4;
+    MEM32(b + TEXTURE + 8u) = b + 0x810;
+    MEM32(b + 0x818) = MEM32(b + 0x81C) = 64;
+    GHOOK(0x0053A8E6)();
+    CHECK(g_ecx > float_bits(4));
+    g_ebx = 1;
+    for (unsigned level = 0; level < 4; ++level) {
+        g_eax = level;
+        GHOOK(0x0053A985)();
+        CHECK(g_eax == 0);
+    }
+    g_eax = 2;
+    MEM32(poly + 8u) |= 64;
+    GHOOK(0x0053A985)();
+    CHECK(g_eax == 2);
+    MEM32(poly + 8u) = 12;
+    g_ebx = 0;
+    GHOOK(0x0053A985)();
+    CHECK(g_eax == 2);
+    g_ebx = 1;
+    continuous_configure(1, "1", 0);
+    GHOOK(0x0053A985)();
+    CHECK(g_eax == 2);
+    continuous_configure(1, "1", 1);
+    MEM32(b + TEXTURE + 8u) = GVA(0x00669B90);
+    GHOOK(0x0053A985)();
+    CHECK(g_eax == 2);
+    continuous_configure(0, "1", 0);
+    g_eax = 12;
+    g_ecx = float_bits(3);
+    GHOOK(0x0053A76D)();
+    CHECK(g_ecx == float_bits(3));
+    GVA(0x006D2224) = saved[0];
+    GVA(0x006634EC) = saved[1];
+    GVA(0x0066FBB8) = saved[2];
+}
+
+static void test_continuous(unsigned lift) {
+    static const uint32_t planted[] = { 0x0064C818u, 0x0064DA84u, 0x0064FA84u };
+    static const uint32_t animated[] = { 0x0064C78Cu, 0x0064D9F4u, 0x0064F9F4u };
+    const uint32_t b = s_guest.base, p = b + 0x80, group = b + 0x460, inner = b + 0x490;
+    const uint32_t saved = GVA(0x006D2224);
+    GVA(0x006D2224) = b + 0x504;
+    g_ebp = b + 0x600;
+    MEM32(g_ebp - 40u) = MEM32(b + 0x504) = s_renderer;
+    MEM32(p + 16u) = PARTITION_USES_MESH | PARTITION_CACHE_NEVER;
+    MEM32(group) = MEM32(inner) = VTABLE_PARTITION_SPACE;
+    MEM32(group + 32u) = inner;
+    MEM32(inner + 32u) = p;
+    MEM32(p + 36u) = inner;
+    MEM32(p + 24u) = b + 0x400;
+    continuous_configure(1, NULL, 1);
+    CHECK(!continuous_active() && !visit(p, s_mesh) && (g_ecx & 1u));
+    continuous_configure(1, "cache", 1);
+    CHECK(!continuous_active() && !visit(p, s_mesh) && MEM32(p + 24u) == b + 0x400);
+    continuous_configure(0, "1", 1);
+    CHECK(!visit(p, s_mesh) && (g_ecx & 1u));
+    continuous_configure(1, "0", 0);
+    CHECK(!visit(group, 0) && (g_ecx & 1u));
+    continuous_configure(1, "1", 1);
+    releases = 0;
+    const float distances[] = { 400, 50, 10, 50, 400 };
+    for (unsigned i = 0; i < 5; ++i) {
+        float d = distances[i] * distances[i];
+        memcpy((void*)ADDR(g_ebp - 36u), &d, 4);
+        MEM32(b + CORNERS + 24u) = 0x3F000000u + i;
+        MEM32(p + 4u) = i % 2 ? 0x4000u : 0x3F80u;
+        CHECK(visit(group, 0) && (g_ecx & 1u));
+        GHOOK(0x0051A5E3)();
+        CHECK(visit(inner, 0) && (g_ecx & 1u));
+        GHOOK(0x0051A5E3)();
+        CHECK(visit(p, s_mesh) && !(g_ecx & 1u));
+        CHECK(!MEM32(p + 24u) && releases == 1);
+        GHOOK(0x0051A5E3)();
+        CHECK(!continuous_refuse(p, GVA(0x00477B30)));
+    }
+    g_ecx = p;
+    GHOOK(0x00475AC0)();
+    jpt_session_level_begin(JPT_REASON_TRANSITION, "ij.scn", JPT_SOURCE_RETAIL);
+    jpt_session_level_end(1, 0);
+    CHECK(visit(p, s_mesh) && !(g_ecx & 1u));
+    jpt_session_level_begin(JPT_REASON_LOAD_SAVE, "ij.scn", JPT_SOURCE_RETAIL);
+    jpt_session_level_end(1, 0);
+    CHECK(visit(p, s_mesh) && !(g_ecx & 1u));
+    s_guest.bytes[0x838] = 2;
+    CHECK(!visit(p, s_mesh) && (g_ecx & 1u));
+    s_guest.bytes[0x838] = 0;
+    CHECK(!visit(p, b + SURFACE) && (g_ecx & 1u));
+    MEM32(b + SURFACE) = animated[lift];
+    CHECK(!visit(p, b + SURFACE) && (g_ecx & 1u));
+    MEM32(p + 16u) |= PARTITION_ALWAYS_FACE;
+    CHECK(!visit(p, s_mesh) && (g_ecx & 1u));
+    MEM32(p + 16u) &= ~PARTITION_ALWAYS_FACE;
+    s_guest.bytes[0x838] = 2;
+    MEM32(p + 16u) |= PARTITION_HARDWARE_ABLE;
+    CHECK(visit(p, s_mesh) && !(g_ecx & 1u));
+    MEM32(p + 16u) &= ~PARTITION_HARDWARE_ABLE;
+    s_guest.bytes[0x838] = 0;
+    MEM32(b + SURFACE) = planted[lift];
+    CHECK(visit(p, b + SURFACE) && !(g_ecx & 1u));
+    s_guest.bytes[0x680 + 0x39] = 1;
+    CHECK(!visit(p, s_mesh) && (g_ecx & 1u));
+    s_guest.bytes[0x680 + 0x39] = 0;
+    continuous_configure(1, "0", 1);
+    CHECK(!visit(p, s_mesh) && (g_ecx & 1u));
+    CHECK(!continuous_active());
+    GVA(0x006D2224) = saved;
+}
+
 static void test_guest_hook(const jpt_game_version_t* version, unsigned lift) {
     static const uint32_t mesh_types[] = { 0x0064C540u, 0x0064D7A8u, 0x0064F7A8u };
     static const uint32_t instance_types[] = { 0x0064B22Cu, 0x0064C490u, 0x0064E490u };
@@ -274,6 +552,8 @@ static void test_guest_hook(const jpt_game_version_t* version, unsigned lift) {
     CHECK(jpt_geometry_target(jpt_session_world_generation()) == base + 0x80u);
     press(1, 1);
     CHECK(!jpt_geometry_status(status, sizeof status, "test"));
+    test_continuous(lift);
+    test_render_ranges();
 }
 
 static void test_aim(void) {
@@ -320,9 +600,9 @@ static void test_aim(void) {
     s_now += 2000u;
 }
 
-static void test_retail_picker(const jpt_game_version_t* version) {
+static void test_retail_picker(const jpt_game_version_t* version, const char* level, const char* name) {
     char path[180];
-    snprintf(path, sizeof path, "game/versions/%s/data/be.GRF", version->id);
+    snprintf(path, sizeof path, "game/versions/%s/data/%s", version->id, level);
     FILE* fp = fopen(path, "rb");
     if (!fp) {
         printf("Retail geometry fixture unavailable for %s\n", version->id);
@@ -345,14 +625,64 @@ static void test_retail_picker(const jpt_game_version_t* version) {
         bytes = expanded;
     }
     char reason[200];
-    jpt_groff_t* grf = bytes ? jpt_groff_open("be.GRF", bytes, size, reason, sizeof reason) : NULL;
+    jpt_groff_t* grf = bytes ? jpt_groff_open(level, bytes, size, reason, sizeof reason) : NULL;
     CHECK(grf != NULL);
     int found = 0;
     if (grf) {
+        if (!strcmp(name, "Vcanopy03-72")) {
+            static const char* const movable[] = {
+                "TPV_RockMR_A-75", "TPV_RockMR_B-46", "TPVtoniarock00-84", "TRocB_16InchDia-93",
+                "TPV_RockMR_A-76", "TPV_RockMR_B-47", "Vstickj00-03", "Vmossylog00-05"
+            };
+            static const struct { const char* name; unsigned points, triangles; } models[] = {
+                { "Vcanopy03-72", 148, 199 }, { "$Vcanopy50~JR11-00", 80, 59 },
+                { "$Vcanopy50~JR12-00", 62, 44 }, { "Vbillboard_IJ19-09", 4, 2 }
+            };
+            unsigned seen = 0, physical = 0;
+            for (unsigned index = 0; index < jpt_groff_object_count(grf); ++index) {
+                jpt_groff_object_t obj;
+                jpt_groff_object(grf, index, &obj);
+                for (unsigned j = 0; j < sizeof movable / sizeof movable[0]; ++j) {
+                    if (!obj.name || strcmp(obj.name, movable[j])) continue;
+                    jpt_groff_value_t field;
+                    float* points = NULL;
+                    uint32_t* triangles = NULL;
+                    unsigned n, faces;
+                    CHECK(obj.type && !strcmp(obj.type, "CInstance"));
+                    CHECK(jpt_groff_value_named(grf, obj.values, "Moveable", &field) && field.number);
+                    CHECK(jpt_groff_value_named(grf, obj.values, "Tangible", &field) && field.number);
+                    CHECK(jpt_groff_object_mesh(grf, index, &points, &n, &triangles, &faces) && n && faces);
+                    free(points);
+                    free(triangles);
+                    physical |= 1u << j;
+                }
+                for (unsigned j = 0; j < sizeof models / sizeof models[0]; ++j) {
+                    if (!obj.name || strcmp(obj.name, models[j].name)) continue;
+                    float* points;
+                    uint32_t* triangles;
+                    unsigned n, faces;
+                    jpt_groff_value_t field;
+                    CHECK(jpt_groff_object_mesh(grf, index, &points, &n, &triangles, &faces));
+                    CHECK(n == models[j].points && faces == models[j].triangles);
+                    free(points);
+                    free(triangles);
+                    if (j == 3) {
+                        CHECK(jpt_groff_value_named(grf, obj.values, "AlwaysFace", &field) && field.number);
+                        CHECK(!jpt_groff_value_named(grf, obj.values, "Detail1", &field));
+                    } else if (!j) {
+                        CHECK(jpt_groff_value_named(grf, obj.values, "Detail1", &field) && field.text && !strcmp(field.text, models[1].name));
+                        CHECK(jpt_groff_value_named(grf, obj.values, "Detail2", &field) && field.text && !strcmp(field.text, models[2].name));
+                    }
+                    seen |= 1u << j;
+                }
+            }
+            CHECK(seen == 15);
+            CHECK(physical == 255);
+        }
         for (unsigned index = 0; index < jpt_groff_object_count(grf); ++index) {
             jpt_groff_object_t object;
             jpt_groff_object(grf, index, &object);
-            if (!object.name || strcmp(object.name, "TRckPlainsA-01")) continue;
+            if (!object.name || strcmp(object.name, name)) continue;
             float* points = NULL;
             uint32_t* indices = NULL;
             unsigned n_points = 0, n_triangles = 0;
@@ -376,6 +706,15 @@ static void test_retail_picker(const jpt_game_version_t* version) {
                 for (unsigned i = 0; i < 3; ++i)
                     p.object_to_camera[9 + i] = -.01f * (p.points[indices[0]][i] + p.points[indices[1]][i] + p.points[indices[2]][i]) / 3;
                 p.object_to_camera[10] += .6f;
+                float offset = p.object_to_camera[9];
+                p.object_to_camera[0] = p.object_to_camera[4] = -.01f;
+                p.object_to_camera[9] = -offset;
+                p.object_to_camera[10] = 1.2f - p.object_to_camera[10];
+                float gap, depth;
+                CHECK(jpt_geometry_aim(&p, &gap, &depth) && depth > 0);
+                p.object_to_camera[0] = p.object_to_camera[4] = .01f;
+                p.object_to_camera[9] = offset;
+                p.object_to_camera[10] = 1.2f - p.object_to_camera[10];
                 press(1, 1);
                 CHECK(jpt_geometry_offer(&p));
                 p.instance++;
@@ -397,6 +736,111 @@ static void test_retail_picker(const jpt_game_version_t* version) {
     CHECK(found);
     free(bytes);
 }
+
+static int edge_key_less(const void* a, const void* b) {
+    const uint64_t x = *(const uint64_t*)a, y = *(const uint64_t*)b;
+    return (x > y) - (x < y);
+}
+
+/* STABLE-WORLD-E7B4C9: the full-detail terrain mesh is camera independent, covers the quad once and has no T-junctions. */
+static void test_stable_terrain(const jpt_game_version_t* version) {
+    char path[180], problem[160];
+    snprintf(path, sizeof path, "game/versions/%s/data/ij.wtd", version->id);
+    FILE* fp = fopen(path, "rb");
+    if (!fp) {
+        printf("Retail terrain fixture unavailable for %s\n", version->id);
+        return;
+    }
+    CHECK(fseek(fp, 0, SEEK_END) == 0);
+    const long length = ftell(fp);
+    uint8_t* bytes = length > 0 && length < 64 * 1024 * 1024 ? malloc((size_t)length) : NULL;
+    const int loaded = bytes && fseek(fp, 0, SEEK_SET) == 0 && fread(bytes, 1, (size_t)length, fp) == (size_t)length;
+    fclose(fp);
+    CHECK(loaded);
+    jpt_wtd_t* wtd = loaded ? jpt_wtd_open(bytes, (size_t)length, problem, sizeof problem) : NULL;
+    free(bytes);
+    CHECK(wtd != NULL);
+    if (!wtd) return;
+    jpt_wtd_info_t info;
+    jpt_wtd_describe(wtd, &info);
+    CHECK(info.decoded_nodes == info.nodes && info.nodes == 60817u);
+    CHECK(info.decoded_vertices == info.vertices && info.vertices == 52122u);
+    jpt_wtd_mesh_t m;
+    CHECK(jpt_wtd_mesh(wtd, &m));
+    CHECK(m.index_count == 3u * 121159u && m.point_count == 60637u && m.node_count == info.nodes);
+    CHECK(m.nodes && m.nodes[0].first == 0 && m.nodes[0].count == m.index_count);
+    const uint32_t tris = m.index_count / 3u;
+    uint64_t* edges = m.indices ? malloc((size_t)m.index_count * sizeof *edges) : NULL;
+    CHECK(edges != NULL);
+    if (!edges) {
+        jpt_wtd_mesh_free(&m);
+        jpt_wtd_close(wtd);
+        return;
+    }
+    const float qx0 = (float)info.quad_x0 * info.quad_to_world[0] + info.quad_to_world[1];
+    const float qy0 = (float)info.quad_y0 * info.quad_to_world[2] + info.quad_to_world[3];
+    const float qx1 = (float)(info.quad_x0 + info.quad_size) * info.quad_to_world[0] + info.quad_to_world[1];
+    const float qy1 = (float)(info.quad_y0 + info.quad_size) * info.quad_to_world[2] + info.quad_to_world[3];
+    double area = 0;
+    unsigned flat = 0, bad_index = 0, height_off = 0;
+    for (uint32_t t = 0; t < tris; ++t) {
+        const uint32_t* i = &m.indices[3u * t];
+        if (i[0] >= m.point_count || i[1] >= m.point_count || i[2] >= m.point_count) {
+            ++bad_index;
+            continue;
+        }
+        const jpt_wtd_point_t *a = &m.points[i[0]], *b = &m.points[i[1]], *c = &m.points[i[2]];
+        const double a2 = ((double)b->x - a->x) * ((double)c->y - a->y) - ((double)b->y - a->y) * ((double)c->x - a->x);
+        flat += !(a2 > 0);
+        area += a2 * .5;
+        for (int k = 0; k < 3; ++k) {
+            const uint32_t p = i[k], q = i[(k + 1) % 3];
+            edges[3u * t + (uint32_t)k] = ((uint64_t)(p < q ? p : q) << 32) | (p < q ? q : p);
+        }
+    }
+    CHECK(!bad_index && !flat);
+    CHECK(fabs(area - ((double)qx1 - qx0) * ((double)qy1 - qy0)) < 1e-6 * fabs(((double)qx1 - qx0) * ((double)qy1 - qy0)));
+    qsort(edges, m.index_count, sizeof *edges, edge_key_less);
+    unsigned shared_by_more = 0, open_inside = 0;
+    for (uint32_t e = 0; e < m.index_count;) {
+        uint32_t run = 1;
+        while (e + run < m.index_count && edges[e + run] == edges[e]) ++run;
+        if (run > 2) ++shared_by_more;
+        if (run == 1) {
+            const jpt_wtd_point_t *a = &m.points[edges[e] >> 32], *b = &m.points[edges[e] & 0xFFFFFFFFu];
+            const int border = (a->x == qx0 && b->x == qx0) || (a->x == qx1 && b->x == qx1) ||
+                               (a->y == qy0 && b->y == qy0) || (a->y == qy1 && b->y == qy1);
+            open_inside += !border;
+        }
+        e += run;
+    }
+    CHECK(!shared_by_more && !open_inside);
+    for (uint32_t p = 0; p < m.point_count; p += 7u) {
+        float z;
+        if (!jpt_wtd_height(wtd, m.points[p].x, m.points[p].y, &z) || fabsf(z - m.points[p].z) > 1e-3f) ++height_off;
+    }
+    CHECK(!height_off);
+    unsigned ranges_off = 0;
+    for (uint32_t n = 0; n < m.node_count; ++n) {
+        const jpt_wtd_mesh_node_t* node = &m.nodes[n];
+        if (node->child < 0) continue;
+        uint32_t sum = 0;
+        for (int k = 0; k < 4; ++k) sum += m.nodes[node->child + k].count;
+        ranges_off += m.nodes[node->child].first != node->first || sum != node->count;
+    }
+    CHECK(!ranges_off);
+    jpt_wtd_mesh_t again;
+    CHECK(jpt_wtd_mesh(wtd, &again));
+    CHECK(again.index_count == m.index_count && !memcmp(again.indices, m.indices, (size_t)m.index_count * sizeof *m.indices) &&
+          !memcmp(again.points, m.points, (size_t)m.point_count * sizeof *m.points));
+    printf("Stable terrain %s: %u points, %u triangles, %u nodes\n", version->id, m.point_count, tris, m.node_count);
+    jpt_wtd_mesh_free(&again);
+    jpt_wtd_mesh_free(&m);
+    free(edges);
+    jpt_wtd_close(wtd);
+}
+
+#include "stable_terrain_cases.h"
 
 static void test_player_build_keeps_lifted_render(const jpt_game_version_t* version) {
     char error[250];
@@ -423,7 +867,12 @@ int main(void) {
         decode_layout(layout, 0x00400000u);
         decode_layout(layout, 0x72340000u);
         test_guest_hook(&jpt_game_versions[i], profile);
-        test_retail_picker(&jpt_game_versions[i]);
+        test_retail_picker(&jpt_game_versions[i], "be.GRF", "TRckPlainsA-01");
+        test_retail_picker(&jpt_game_versions[i], "ij.GRF", "V_CubanPalmA-12");
+        test_retail_picker(&jpt_game_versions[i], "ij.GRF", "Vcanopy03-72");
+        test_retail_picker(&jpt_game_versions[i], "ij.GRF", "V_CubanPalmA-120");
+        test_stable_terrain(&jpt_game_versions[i]);
+        test_stable_terrain_hooks(&jpt_game_versions[i]);
     }
     CHECK(!jpt_geometry_layout(3));
     test_projection(640);

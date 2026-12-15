@@ -2,12 +2,12 @@
 """Development only: Unicorn runs the game's own x86 water, occlusion, polygon-submission, span, polygon sort, geometry functions and
 lift regions from the cases
 `water_tests --export FILE` writes, and compares what they leave with the lifted code, which that run compared byte for
-byte with the host kernels. Needs unicorn and pefile; reads the game image, writes nothing."""
+byte with the host kernels. Needs unicorn; reads the game image, writes nothing."""
 import argparse
 import struct
 import sys
 
-import pefile
+from guest_map import read_pe
 from unicorn import UC_ARCH_X86, UC_HOOK_CODE, UC_MODE_32, Uc, UcError
 from unicorn import x86_const as X
 
@@ -43,13 +43,16 @@ def ftol_code():
 
 class Machine:
     def __init__(self, image):
-        pe = pefile.PE(image, fast_load=True)
-        if pe.OPTIONAL_HEADER.ImageBase != IMAGE:
+        data, base, _, sections = read_pe(image, initialized_only=True)
+        if base != IMAGE:
             raise SystemExit(f"{image}: unexpected image base")
         self.uc = uc = Uc(UC_ARCH_X86, UC_MODE_32)
         uc.mem_map(IMAGE, WINDOW_END - IMAGE)
-        for section in pe.sections:
-            uc.mem_write(IMAGE + section.VirtualAddress, section.get_data()[:section.Misc_VirtualSize])
+        for _, address, length, raw in sections:
+            if length:
+                if address < IMAGE or address + length > WINDOW_END or raw + length > len(data):
+                    raise ValueError(f"{image}: invalid initialized section at {address:#x}")
+                uc.mem_write(address, data[raw:raw + length])
         uc.mem_map(FAKE, 0x2000)
         uc.mem_write(FTOL, ftol_code())
         self.log_at = self.log_end = 0

@@ -50,7 +50,7 @@ struct MeshShape {
     bool curved = false, model = false, curved_property = false;
     float size = 1.0f; // of its points
     float x = 0, y = 0, z = 0; // of its instance
-    float depth = -1, rz = 0, scale = 1;
+    float depth = -1, rx = 0, ry = 0, rz = 0, scale = 1;
     bool second_surface = false, triangle_only = false;
     bool visible = true;
     int height = -1;    // its Height property, when it has one
@@ -227,9 +227,9 @@ private:
     }
 
     void Object(const std::string& name, uint32_t section, const std::vector<std::pair<std::string, Value>>& values, float x = 0, float y = 0, float z = 0,
-                float rz = 0, float scale = 1) {
+                float rz = 0, float scale = 1, float rx = 0, float ry = 0) {
         const uint32_t attributes = Record(name, Group(values));
-        objects_ += U32(section) + U32(Symbol(name)) + F32(x) + F32(y) + F32(z) + F32(0) + F32(0) + F32(rz) + F32(scale) + Handle(attributes);
+        objects_ += U32(section) + U32(Symbol(name)) + F32(x) + F32(y) + F32(z) + F32(rx) + F32(ry) + F32(rz) + F32(scale) + Handle(attributes);
     }
 
     // Points, vertices, pointers and polygons, one triangle after another.
@@ -297,7 +297,7 @@ private:
         if (m.dinosaur >= 0) values.push_back({"Dinosaur", Whole(m.dinosaur)});
         if (m.curved_property) values.push_back({"Curved", Flag(true)});
         if (m.animated >= 0) values.push_back({"AnimSubMaterial", Whole(m.animated)});
-        Object(m.name, m.model || plain ? ModelObject(m) : MeshObject(m), values, m.x, m.y, m.z, m.rz, m.scale);
+        Object(m.name, m.model || plain ? ModelObject(m) : MeshObject(m), values, m.x, m.y, m.z, m.rz, m.scale, m.rx, m.ry);
     }
 
     std::string ValueTable() const {

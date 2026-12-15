@@ -46,6 +46,8 @@ void lx_d3d_set_gpu(const lx_gpu_ops_t* ops) {
 }
 void lx_d3d_set_draw_batching(int on) { lx_target_set_batching(on); }
 const lx_gpu_ops_t* lx_d3d_gpu(void) { return s_gpu; }
+static int (*s_draw_skip)(uint32_t type, uint32_t fvf, uint32_t vertices_va, uint32_t count);
+void lx_d3d_set_draw_skip(int (*skip)(uint32_t type, uint32_t fvf, uint32_t vertices_va, uint32_t count)) { s_draw_skip = skip; }
 int lx_d3d_hardware(void) { return s_gpu && s_gpu->available(); }
 const char* d3dr_name(void) { return s_gpu ? s_gpu->name : "Software"; }
 void lx_d3d_set_fog_sync(int (*sync)(uint32_t* color)) { s_fog_sync = sync; }
@@ -263,6 +265,16 @@ static void* object_of(uint32_t iface) { return iface && gm_ptr_checked(iface, 8
 static lx_device_t* device_of(uint32_t iface) {
     lx_device_t* d = (lx_device_t*)object_of(iface);
     return d && d->kind == KIND_DEVICE ? d : NULL;
+}
+
+int lx_d3d_draw_terrain(uint32_t device, const jpt_terrain_mesh_t* mesh, jpt_terrain_draw_t* draw) {
+    lx_device_t* dev = device_of(device);
+    return dev && lx_target_draw_terrain(dev, mesh, draw);
+}
+
+int lx_d3d_scene_surface(uint32_t device, uint32_t surface) {
+    const lx_device_t* dev = device_of(device);
+    return dev && dev->in_scene && surface && lx_ddraw_surface_from(surface) == dev->target;
 }
 
 static lx_viewport_t* viewport_of(uint32_t iface) {
@@ -895,6 +907,7 @@ static uint64_t dv_MultiplyTransform(const uint32_t* a, void* u) {
 static uint64_t dv_DrawPrimitive(const uint32_t* a, void* u) {
     DEVICE("DrawPrimitive");
     if (!a[3]) RET(LX_DDERR_INVALIDPARAMS);
+    if (s_draw_skip && s_draw_skip(a[1], a[2], a[3], a[4])) RET(LX_D3D_OK);
     RET(lx_target_draw(dev, a[1], a[2], a[3], a[4], NULL, 0));
 }
 

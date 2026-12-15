@@ -33,6 +33,9 @@ typedef struct {
     float to_byte;
 } vertex_shade_fog_params_t;
 
+/* The terrain shader's fog alpha for a camera-space depth and a selected table. */
+uint8_t vertex_shade_fog_alpha(float depth, uint32_t slot);
+
 /* Fog tables in use and their constants; entries below `count` never change. */
 typedef struct {
     uint32_t count;

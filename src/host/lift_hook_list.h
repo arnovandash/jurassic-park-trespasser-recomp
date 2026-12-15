@@ -24,6 +24,11 @@ LIFT_HOOK(0045B916) /* hand reach, empty hand (patch117_player.c) */
 LIFT_HOOK(0045B91C) /* hand reach, empty hand (patch117_player.c) */
 LIFT_HOOK(00460CF5) /* player impulse, jump lifetime (patch117_player.c) */
 LIFT_HOOK(00461491) /* stow handler, empty-hand reach (patch117_player.c) */
+LIFT_HOOK(00475AC0) /* partition lifetime */
+LIFT_HOOK(00478D10) /* shape range receiver */
+LIFT_HOOK(00478DC0) /* shadow range receiver */
+LIFT_HOOK(00492730) /* terrain texture request */
+LIFT_HOOK(00495292) /* locked terrain raster before palette conversion */
 LIFT_HOOK(004DDEFD) /* broad phase, ignore-collision pair wake (patch117_physics.c) */
 LIFT_HOOK(004E78D2) /* Foot_IDOF, failed jump ground check (patch117_player.c) */
 LIFT_HOOK(004EB46B) /* box-box +z velocity kill normal (patch117_physics.c) */
@@ -35,3 +40,13 @@ LIFT_HOOK(004EC386) /* box-box -y velocity kill normal (patch117_physics.c) */
 LIFT_HOOK(004EC586) /* box-box, a corner already inside (patch117_physics.c) */
 LIFT_HOOK(004EC5A2) /* box-box edge-edge gate (patch117_physics.c) */
 LIFT_HOOK(004F0C00) /* jump hand-off, impulse armed, CE jump factor (script_engine.c) */
+LIFT_HOOK(00519B77) /* object range result */
+LIFT_HOOK(00519B8C) /* shadow range result */
+LIFT_HOOK(0051A343) /* visible partition */
+LIFT_HOOK(0051A4B9) /* skip only the parent's shape */
+LIFT_HOOK(0051A516) /* main view LOD gate */
+LIFT_HOOK(0051A5E3) /* child traversal */
+LIFT_HOOK(0053A76D) /* software texture reduction */
+LIFT_HOOK(0053A8E6) /* smallest mip shortcut */
+LIFT_HOOK(0053A985) /* requested mip before residency checks */
+LIFT_HOOK(006309D7) /* authored occluder list */

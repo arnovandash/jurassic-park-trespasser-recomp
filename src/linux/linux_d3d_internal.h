@@ -111,6 +111,8 @@ void lx_target_end_scene(const lx_device_t* dev);
 uint32_t lx_target_draw(lx_device_t* dev, uint32_t type, uint32_t fvf, uint32_t vertices_va, uint32_t count, const uint16_t* indices,
                         uint32_t index_count);
 uint32_t lx_target_clear(int target_slot, uint32_t count, const int32_t* rects, uint32_t flags, uint32_t color, float z);
+/* A range of the terrain mesh with the device's current states and texture; 0 when the guest's own draw must be made. */
+int lx_target_draw_terrain(lx_device_t* dev, const jpt_terrain_mesh_t* mesh, jpt_terrain_draw_t* draw);
 extern unsigned lx_draw_epoch;
 void lx_target_flush_draws(void);
 void lx_target_flush_draws_for(lx_batch_flush_t why);

@@ -1136,7 +1136,7 @@ static int upload(const lx_gpu_ops_t* gpu, texture_t* e, const lx_surface_view_t
         fm_time(FM_T_TEX_MIPS, (double)(jpt_rq_now_ns() - mark) / 1e6);
         fm_time(FM_T_TEX_PREP_GUEST, (double)(jpt_rq_now_ns() - start) / 1e6);
     } else if (desc.has_alpha || desc.has_colorkey) {
-        d3dt_fill_transparent(rows + (size_t)y0 * v->width + x0, v->width, w, h, 0, rw_split_rows);
+        d3dt_fill_transparent_graded(rows + (size_t)y0 * v->width + x0, v->width, w, h, 0, rw_split_rows);
     }
     return send(gpu, e, &desc, rows, rect);
 }
@@ -2111,6 +2111,74 @@ uint32_t lx_target_draw(lx_device_t* dev, uint32_t type, uint32_t fvf, uint32_t 
     if (shaded) unshade(vertices_va, count);
     flush_draws_for(LX_BATCH_FLUSH_DIRECT);
     return draw_now(dev, type, fvf, vertices_va, count, indices, index_count);
+}
+
+int lx_target_draw_terrain(lx_device_t* dev, const jpt_terrain_mesh_t* mesh, jpt_terrain_draw_t* d) {
+    static struct {
+        const lx_gpu_ops_t* gpu;
+        unsigned generation;
+        uint32_t serial;
+    } held;
+    /* The states the frame's whole mesh was drawn with: a range drawn again over a software polygon takes them. */
+    static struct {
+        const lx_device_t* dev;
+        jpt_render_state_t st;
+    } frame;
+    target_t* t = dev ? target_of(dev->target) : NULL;
+    const lx_gpu_ops_t* gpu;
+    jpt_render_state_t st;
+    tgpu_run_t action = TGPU_RUN_FRESH;
+    lx_surface_view_t v;
+    uint32_t rt_w = 0, rt_h = 0;
+    int32_t vp[4];
+    memset(&v, 0, sizeof v);
+    if (!t || !dev->in_scene || !mesh || !d || s_sky_layers || s_sky_drawing) return 0;
+    if (d->keep_depth && (frame.dev != dev || !d->materials || d->fan || !copy_of(t, &v))) return 0;
+    flush_draws_for(LX_BATCH_FLUSH_DIRECT);
+    gpu = begin(t);
+    if (!gpu || !gpu->terrain_mesh || !gpu->terrain_draw || !gpu->shade_fog) return 0;
+    gpu->target_size(&rt_w, &rt_h);
+    if (!rt_w || !rt_h) return 0;
+    if (d->fog_slot != JPT_TERRAIN_NO_FOG && d->fog_slot >= vertex_shade_fog.count) return 0;
+    if (!d->fan && (held.gpu != gpu || held.generation != gpu->generation() || held.serial != mesh->serial)) {
+        held.gpu = NULL;
+        if (!gpu->terrain_mesh(mesh)) return 0;
+        held.gpu = gpu;
+        held.generation = gpu->generation();
+        held.serial = mesh->serial;
+    }
+    viewport_box(dev, t, rt_w, rt_h, vp);
+    gpu->scissor(1, vp[0], vp[1], (uint32_t)(vp[2] - vp[0]), (uint32_t)(vp[3] - vp[1]));
+    if (d->keep_depth) st = frame.st;
+    else state_of(dev, &st);
+    if (!d->keep_depth && !d->materials && !d->page && dev->texture[0] >= 0) {
+        st.texture_id = texture_for(gpu, dev->texture[0]);
+        if (!st.texture_id) return 0;
+        st.has_texture = 1;
+    }
+    if (!d->fan && vertex_shade_fog.count)
+        gpu->shade_fog(&vertex_shade_fog.tables[0][0], &vertex_shade_fog.params[0].base, vertex_shade_fog.count);
+    d->scale_x = (float)rt_w / (float)t->w;
+    d->scale_y = (float)rt_h / (float)t->h;
+    /* As lx_d3d_texture_polygon_prepare: the CPU polygons of the run the game holds locked reach the target first. */
+    if (d->keep_depth) {
+        action = tgpu_run_action(v.locked, s_polys.target == t, t->inert_lock, s_polys.captured, 1);
+        if (action == TGPU_RUN_BUSY) return 0;
+        if (action == TGPU_RUN_ADOPT) t->inert_lock = 0;
+        if (action == TGPU_RUN_SPLIT) flush_polygon_run(t);
+    }
+    gpu_write(t);
+    const int drawn = gpu->terrain_draw(&st, d);
+    if (action != TGPU_RUN_FRESH) begin_polygon_run(t);
+    if (!drawn) return 0;
+    if (!d->keep_depth && !d->fan && !d->first && d->count == mesh->index_count) {
+        frame.dev = dev;
+        frame.st = st;
+    }
+    if (st.z_enable) note_scene_view(vp, rt_w, rt_h);
+    if (st.z_write) t->ao_scene = 1;
+    s_stats.draws++;
+    return 1;
 }
 
 uint32_t lx_target_clear(int target_slot, uint32_t count, const int32_t* rects, uint32_t flags, uint32_t color, float z) {

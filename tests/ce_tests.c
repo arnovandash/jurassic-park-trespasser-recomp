@@ -846,7 +846,7 @@ static void test_world_detail_levels(void) {
     CHECK(s->impostor_switch_px > h->impostor_switch_px && h->impostor_switch_px > m->impostor_switch_px);
     CHECK(h->impostor_return_px > h->impostor_switch_px && m->impostor_return_px > m->impostor_switch_px);
     CHECK(s->terrain_tol_far_480 > h->terrain_tol_far_480 && h->terrain_tol_far_480 > m->terrain_tol_far_480);
-    CHECK(h->lod_scale == 4.0f && m->top_lod && h->cull_hysteresis > 1.0f);
+    CHECK(h->lod_scale == 4.0f && h->top_lod && m->top_lod && h->cull_hysteresis > 1.0f);
     CHECK(s->scene_heap_scale <= h->scene_heap_scale && h->scene_heap_scale <= m->scene_heap_scale &&
           20000u * m->scene_heap_scale * 0x7Cu < (32u << 20));
     for (int level = 0; level < 3; level++) {

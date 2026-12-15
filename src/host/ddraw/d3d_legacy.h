@@ -52,6 +52,11 @@ void d3d_objects_load_counts(unsigned long long* loads, unsigned long long* unch
 
 /* The next draw is this instead; NULL for none. */
 void d3dr_replace_next_draw(void (*instead)(d3d_device_t* dev, const void* vertices, DWORD count));
+/* The device of the guest's IDirect3DDevice3; NULL for anything else. */
+d3d_device_t* d3d_device_of(const void* iface);
+/* DrawPrimitive calls the filter accepts are not drawn (stable_terrain.c draws them from its mesh). */
+void d3d_set_draw_skip(int (*skip)(uint32_t type, uint32_t fvf, uint32_t vertices_va, uint32_t count));
+
 
 /* d3d11_renderer.c */
 enum {

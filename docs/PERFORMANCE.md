@@ -6,6 +6,26 @@ low-latency presentation, frame rate limit) implements, Lot 3 (resource workers,
 Lot 4 (the Vulkan build and metric corrections, resource job accounting and admission, the geometry pipeline analysis),
 and Lot 4B (async texture preparation removed, Performance optimizations, World Detail).
 
+## Continuous 3D
+
+Development builds, the launcher and packaged runs use the usual image cache and detail selection by default.
+`JPT_CONTINUOUS_3D=1` enables experimental selection on modern hardware renderers. It keeps original meshes
+for eligible instances, including hardware-capable movable meshes, and traverses groups without using group
+images. Authored billboards keep their facing behavior. Software rendering keeps its usual path.
+
+The experiment checks descendant ranges separately for objects and shadows and limits occlusion proxies to
+static meshes with opaque coverage. Small colour-keyed faces retain their texture and can use generated
+mipmaps on compatible rasters. These changes can increase CPU time and have no confirmed effect on pop-in.
+
+`POPIN-RENDER-C6A94E` checks cutout coverage and blended depth in separate frames on Direct3D 11 and Vulkan.
+It checks both ambient occlusion states for depth. These synthetic pixel checks are separate from the level data.
+
+The `POPIN-ISOLATION-C7E4B9` test filter requires a local Industrial Jungle GRF for its offscreen checks.
+Direct3D 11 WARP and Vulkan read back 320 × 240 wireframes of the three trees and eight small props at
+recorded camera poses. The checks compare projected landmarks, report bounds and use a 12× crop for the
+small props. They exercise the host geometry path with a diagnostic projection. They do not replay retail
+visibility, cache generation, terrain, alpha-tested foliage or a complete gameplay frame.
+
 ## What is measured
 
 `src/host/frame_metrics.c` is shared by every backend (D3D11, Software, Windows Vulkan, Linux Vulkan). It runs on the
@@ -692,7 +712,7 @@ Values from the engine's own measures (1440 lines, about 1251 px per metre at 1 
 | a 4 m tree stays 3D to | 39 m | 78 m | 208 m |
 | 3D distance clamp | 25-150 m | 50-300 m | 133-800 m |
 | entities at rest | 15 m (1998) | as static objects | as static objects |
-| mesh LOD | the game's | finer levels twice as far | always the most detailed |
+| mesh LOD | the game's | always the most detailed | always the most detailed |
 | terrain mesh error at 480 lines (near / far) | 4 / 12 | 3 / 9 | 2 / 6 |
 | terrain own textures to | 750 m | 1000 m | 1000 m |
 | distance hysteresis once drawn | none | 10% | 10% |
@@ -1044,9 +1064,12 @@ uploads instead of 3051 and 1.9.
 - **Key-colour fringe.** Texels keyed out of foliage keep their colour (blue in the Industrial Jungle's palettes, the render
   cache's cyan background `0x2210` in impostors), and filtering showed it along leaf edges. `d3dt_fill_transparent` gives each
   alpha-0 texel the mean of the opaque texels around it, on every level of a binary-alpha chain and on the rows of a
-  single-level or dynamic upload (all three renderers); alpha and opaque texels never change. A 256x256 colour-keyed chain
+  single-level or dynamic upload (all three renderers); alpha and opaque texels never change. Graded-alpha mip chains and
+  region uploads use `d3dt_fill_transparent_graded`, which weights every visible (alpha > 0) neighbour by its alpha, so
+  soft edges leave no key colour either; binary-alpha fill stays byte-for-byte unchanged. A 256x256 colour-keyed chain
   costs about 0.1 ms more on one thread. `texture_simd_tests` measures it on the Industrial Jungle's 945 keyed textures when
-  `JPT_FRINGE_TEXTURES` names a dump of them.
+  `JPT_FRINGE_TEXTURES` names a dump of them, and its `test_blended_fringe` checks single-shade leaf clusters over three
+  key colours for binary and graded chains with zero contaminated samples.
 - **Log line.** `[perf] resources per frame` adds how many textures a frame prepared in row bands.
 - **DrawPrimitive, measured.** `linux_d3d_tests` times the device method with a recording renderer: 113-115 ns per call,
   40-46 ns of it the method call. `d3d11_seam_tests` times the Direct3D 11 side of a textured four-vertex fan on WARP:
@@ -1494,6 +1517,68 @@ already close to native, so rejection scans do not pay.
 
 Not built in this round: additional parallel geometry work, GPU geometry, geometry caches, terrain-specific code and
 changes for frame-time spikes. No game log has measured the mesh point transform.
+
+## Stable terrain
+
+Non-Release builds enable this experimental path on Direct3D 11 and Vulkan. Set `JPT_STABLE_TERRAIN=0` to disable it.
+Release builds keep it off by default; `JPT_STABLE_TERRAIN=1` enables the same runtime path explicitly for testing.
+The game still evaluates its adaptive terrain. At the first matching draw for each camera transform, the renderer
+tries to draw the full WTD mesh from persistent buffers. The vertex shader applies the game's camera transform,
+near and far clipping, projection and fog. Material coordinates come directly from the WTD vertices.
+Only a successful submission covers the remaining terrain fans for that transform. If the camera does not match
+or the renderer refuses the mesh (including Vulkan devices without clip distances), the renderer keeps the game's
+clipped fans and recovers their quad coordinates from camera space. The full mesh can increase GPU work.
+
+The game can split a terrain polygon during depth sorting and redraw both pieces to restore occlusion.
+The renderer matches these pieces by terrain flags and a texture already handled on the same device for
+the current camera transform. It checks the submitted vertices against each piece's current vertex list
+and keeps the game's depth bias when sampling the world-space materials.
+Any other draw of a terrain page that the game bound in the same frame, after the full mesh or a terrain fan was
+drawn on that device, is drawn from the materials at the fan's screen position. Terrain pages are used only by the
+terrain. If that draw fails, the game draws its own page, so the screen keeps its coverage and occlusion. The terrain
+summary in the log counts both cases. Whether this removes the texture changes seen while moving still needs
+in-game testing.
+
+After each software polygon is drawn into the scene, the renderer draws the full mesh again inside that polygon's
+screen edges, keeping only the ground in front of the polygon's plane. It uses the game's prerasterised terrain depth
+bias (1.0025), tests depth without writing it and keeps those pixels marked as ground for AO. The terrain fans the
+game accepts again for that overlap are left out, so where an object meets a slope the boundary follows the full mesh
+at every level of detail. An open batch of CPU spans is flushed before this draw and reopened after it, as for
+textured polygons. If the draw is refused, the rest of the frame uses the game's fans. The terrain summary counts
+these polygons, draws, fans left out and failures.
+
+At level load, a 256 by 256 grid indexes overlapping material triangles in height order. The GRF can contain
+objects outside the WTD square. Only triangles meeting the square enter its spatial index. The minimap clips
+to its own playable bounds. Each material has a texture array slice with alpha-weighted mipmaps within a 32 MB
+array budget. The placement picture also has a separate mip chain.
+
+Each pixel tests the candidate triangles at its perspective-correct position. The texture gradients come from
+the world position and each triangle's UV planes. Filtered colours are premultiplied so the palette key contributes
+no colour; their alpha is divided back out before applying coverage. Layer coverage is sampled at mip level 0, the
+original texels, so a layer that is opaque at a point stays opaque at every distance instead of fading into the
+layers below as averaged mips would make it do. Remaining coverage passes through to lower layers and finally to the
+placement picture. `ao_fog_tests` and `vulkan_render_tests` check a keyed top layer over a blue lower layer at two
+mip levels; `terrain_activation.c` checks that real Industrial Jungle points, including face 97061, keep their
+level-0 coverage across the mip chain.
+
+The game draws the first terrain frame while the port checks the polygon stream. The renderer then holds the initial
+static light fixed. Moving shadows are measured against the last full raster at each grid point, so restoring
+that raster clears the shadow even if its brightness differs from the fixed light. Only the dirty rectangles
+still contain light indices on a partial update. The renderer fills gaps from neighbouring texels. Static lighting
+in these areas can depend on which terrain pages the game generated first.
+
+The grid, triangles, material slices and light live in `terrain_native.c`. Each world load gives the GPU resources
+a new serial, including a Quick Load. A campaign Restart reloads the scene and keeps the current world.
+If the materials cannot be read, the grid has no usable triangles or the level has no terrain square, the game draws the ground. Collision
+and software rendering stay with the game. Vulkan's startup prewarm includes the terrain material pipelines: fans use
+`TL_VERT` + `TERRAIN_MATERIAL_FRAG` + `terrain_mat_pl`, the persistent mesh uses `TERRAIN_VERT` + `TERRAIN_MATERIAL_FRAG` +
+`terrain_mat_pl` when clip distances exist, and bindless or other material keys are refused. `vulkan_render_tests` requires
+those keys to start from the prewarm list with no first-use creation. `tests/terrain_activation.c::compare_patch` accepts
+patch differences geometrically: the inverse camera transform must keep each sampled world point within 1e-4, colour changes
+must sit within 0.02 world units of a triangle edge or 0.02 texel of the covering triangle's texel boundary, and triangle
+interiors allow two channel levels. Release tests keep the path off by default, check `JPT_STABLE_TERRAIN=0` disables it and
+`JPT_STABLE_TERRAIN=1` runs the full activation path; the Release Vulkan terrain fixture passes those checks and the offscreen
+parity cases. The visual results in Beach and Industrial Jungle still need verification in gameplay.
 
 ## Terrain vertices and polygon lighting (X64-K8D4F1)
 

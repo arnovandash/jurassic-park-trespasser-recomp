@@ -9,10 +9,11 @@ Statuses: **PASS** is proved by suites that exist and passed in the run. **WINDO
 (justified)** name a platform-specific implementation and say why. **MISSING (blocked)** is a gap with a reason; no global
 feature may have one.
 
-220 features. 168 PASS / PASS; 30 PASS / WINDOWS ONLY (justified); 22 LINUX ONLY (justified) / PASS.
+221 features. 169 PASS / PASS; 30 PASS / WINDOWS ONLY (justified); 22 LINUX ONLY (justified) / PASS.
 
 | Feature | Scope | Windows | Linux | Windows evidence | Linux evidence | Justification |
 | --- | --- | --- | --- | --- | --- | --- |
+| `continuous-3d` | global | PASS | PASS | `geometry_bridge_tests`, `win64:geometry_bridge_tests`, `win64:linux_overrides_tests`, `engine_heaps_tests` | `geometry_bridge_tests`, `linux_overrides_tests` | - |
 | `geometry-bridge` | global | PASS | PASS | `geometry_bridge_tests` | `geometry_bridge_tests`, `linux_features_tests` | - |
 | `boot-guest` | global | PASS | PASS | `profile_dispatch_tests`, `win64:linux_boot_tests` | `linux_boot_tests`, `linux_session_tests` | - |
 | `supported-builds` | global | PASS | PASS | `test_build_parity.py`, `test_profiles.py`, `test_layout.py`, `tools/check_profiles.py`, `tools/host_offsets.py`, `profile_dispatch_tests` | `test_build_parity.py`, `test_profiles.py`, `test_layout.py`, `tools/check_profiles.py`, `tools/host_offsets.py`, `profile_dispatch_tests` | - |
@@ -100,7 +101,7 @@ feature may have one.
 | `gpu-selection` | windows | PASS | WINDOWS ONLY (justified) | `launcher_tests` | - | a Direct3D 11 / DXGI effect: Windows only |
 | `render-resolution-aspect` | global | PASS | PASS | `launcher_tests`, `host_tests`, `win64:linux_present_tests` | `linux_present_tests` | - |
 | `gameplay-display-modes` | global | PASS | PASS | `win64:linux_display_tests` | `linux_display_tests` | - |
-| `terrain` | global | PASS | PASS | `host_tests`, `patch117_tests` | `linux_features_tests` | - |
+| `terrain` | global | PASS | PASS | `geometry_bridge_tests`, `vulkan_render_tests`, `host_tests`, `patch117_tests`, `ao_fog_tests`, `win64:d3d11_seam_tests` | `geometry_bridge_tests`, `vulkan_render_tests`, `linux_features_tests` | - |
 | `loading-screens` | global | PASS | PASS | `frontend_tests` | `linux_frontend_tests` | - |
 | `frontend-hd` | global | PASS | PASS | `frontend_tests`, `win64:linux_save_files_tests` | `linux_frontend_tests`, `linux_save_files_tests` | - |
 | `keyboard` | global | PASS | PASS | `platform_tests`, `win64:linux_user32_tests`, `win64:linux_sdl_window_tests` | `linux_sdl_window_tests`, `linux_user32_tests` | - |

@@ -11,6 +11,7 @@
 #include "guest_va.h"
 #include "gamepad.h"
 #include "gamepad_ui.h"
+#include "host_input.h"
 #include "jpt_sync.h"
 #include "linux_features.h"
 #include "minimap.h"
@@ -42,6 +43,7 @@ static struct {
     uint8_t triggers_held[2];
     uint64_t last_scan_ms, last_play;
     int frame_ready, frame_looked;
+    int blocked;
     lx_gamepad_stats_t stats;
     pad_chord_t chord;
     int chord_fire;
@@ -264,17 +266,25 @@ static int invert_mouse(void) {
     return p && *p;
 }
 
+static void discard_stale_input(void) {
+    int blocked = overlay_blocks_gameplay();
+    if (blocked != G.blocked || (G.ui.left_gameplay && !blocked)) pad_play_neutral(&G.play, buttons_now());
+    G.blocked = blocked;
+}
+
 static void play_before(void) {
     uint64_t now = jpt_counter();
     double dt = G.last_play ? seconds_between(G.last_play, now) : 0.0;
     pad_read_t kind;
     int dx, dy;
     lx_gamepad_poll();
-    kind = pad_read_kind(!G.last_play, 0, 1, dt);
+    discard_stale_input();
+    kind = pad_read_kind(!G.last_play, G.ui.left_gameplay, lx_mouse_focused(), dt);
+    G.ui.left_gameplay = 0;
     G.last_play = now;
     pad_play_before(&G.play, kind, &G.state, buttons_now(), &G.cfg, (float)dt, invert_mouse(), &dx, &dy);
     G.frame_looked = dx || dy;
-    if (G.frame_looked) lx_user32_cursor_nudge(dx, dy);
+    if (G.frame_looked && !G.blocked) lx_mouse_pad_motion(dx, dy);
     G.frame_ready = 1;
 }
 
@@ -308,7 +318,9 @@ void lx_gamepad_read_around(uint32_t self, void (*original)(void)) {
 }
 
 void lx_gamepad_overlay_changed(void) {
-    if (G.ready) gamepad_ui_overlay_changed(&G.ui, buttons_now());
+    if (!G.ready) return;
+    G.ui.left_gameplay = 1;
+    gamepad_ui_overlay_changed(&G.ui, buttons_now());
 }
 
 void lx_gamepad_ui_loop(void) {

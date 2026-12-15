@@ -1,4 +1,5 @@
 #include "guest_abi.h"
+#include "continuous_3d.h"
 #include "jpt_geometry_bridge.h"
 #include "jpt_level_session.h"
 
@@ -7,11 +8,11 @@
 #include <string.h>
 
 static const struct {
-    uint32_t mesh, instance, partition;
+    uint32_t mesh, instance, partition, planted;
 } k_profiles[JPT_LIFT_COUNT] = {
-    { 0x0064C540u, 0x0064B22Cu, 0x00519B20u },
-    { 0x0064D7A8u, 0x0064C490u, 0x004FFAB0u },
-    { 0x0064F7A8u, 0x0064E490u, 0x00500FA0u },
+    { 0x0064C540u, 0x0064B22Cu, 0x00519B20u, 0x0064C818u },
+    { 0x0064D7A8u, 0x0064C490u, 0x004FFAB0u, 0x0064DA84u },
+    { 0x0064F7A8u, 0x0064E490u, 0x00500FA0u, 0x0064FA84u },
 };
 
 static recomp_func_t s_render_lifted;
@@ -30,11 +31,23 @@ static int read_field(uint32_t base, uint32_t offset, void* out, uint32_t size) 
     return jpt_geometry_read(read_guest, NULL, base, offset, out, size);
 }
 
-static int static_instance(uint32_t instance) {
+static geometry_class_t instance_physics(uint32_t instance) {
     uint32_t info, physics;
-    uint8_t flags;
-    return read_field(instance, 0x28, &info, 4) && read_field(info, 0x0C, &physics, 4) &&
-           (!physics || (read_field(physics, 8, &flags, 1) && !(flags & 2u)));
+    uint8_t flags = 0;
+    if (!read_field(instance, 0x28, &info, 4) || !read_field(info, 0x0C, &physics, 4) ||
+        (physics && !read_field(physics, 8, &flags, 1))) return GEOMETRY_UNKNOWN_PHYSICS;
+    return physics && (flags & 2u) ? GEOMETRY_MOVABLE : GEOMETRY_STATIC;
+}
+
+geometry_class_t geometry_guest_class(uint32_t partition, uint32_t shape) {
+    const jpt_lift_t lift = jpt_active_lift();
+    uint32_t type;
+    if (lift == JPT_LIFT_NONE || engine_partition_kind(MEM32(partition)) != ENGINE_PART_STATIC)
+        return GEOMETRY_OTHER_PARTITION;
+    if (MEM32(partition + 0x10) & PARTITION_ALWAYS_FACE) return GEOMETRY_FACING;
+    if (!guest_read32(shape, &type) || (type != k_profiles[lift].mesh && type != k_profiles[lift].planted))
+        return GEOMETRY_OTHER_MESH;
+    return instance_physics(partition);
 }
 
 static unsigned main_scene(uint32_t context, unsigned lift, char* why, size_t size) {
@@ -120,7 +133,7 @@ static void capture_static_mesh(void) {
         reject_capture(JPT_GEOMETRY_REJECT_TYPE, mesh, why);
         return;
     }
-    if (!static_instance(args[0])) {
+    if (instance_physics(args[0]) != GEOMETRY_STATIC) {
         reject_capture(JPT_GEOMETRY_REJECT_MOVABLE, mesh, "movable or invalid physics instance");
         return;
     }

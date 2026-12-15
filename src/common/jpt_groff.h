@@ -105,7 +105,7 @@ void jpt_texture_set_close(jpt_texture_set_t* s);
 unsigned jpt_texture_set_count(const jpt_texture_set_t* s);
 /* One texture's first level, by the engine's key (the hash of texture, bump and diffuse). */
 typedef struct {
-    uint32_t width, height, pitch, depth, format, palette, transparent, offset;
+    uint32_t width, height, pitch, depth, bump, palette, transparent, offset; /* bump: the PID's iBumpMap flag */
 } jpt_texture_entry_t;
 int jpt_texture_set_entry(const jpt_texture_set_t* s, uint32_t hash, jpt_texture_entry_t* out);
 /* A palette block as 0x00RRGGBB colours; 0 for a block outside the set. */
@@ -150,6 +150,7 @@ typedef struct {
 
 unsigned jpt_groff_object_count(const jpt_groff_t* g);
 void jpt_groff_object(const jpt_groff_t* g, unsigned index, jpt_groff_object_t* out);
+void jpt_groff_rotation(const jpt_groff_object_t* obj, double m[3][3]);
 /* The index-th value of a group of properties, in stored order; 0 past the last. key is "" for a value without a name. */
 int jpt_groff_value_at(const jpt_groff_t* g, const void* group, unsigned index, jpt_groff_value_t* out);
 /* The first value of that name; 0 when the group has none. */

@@ -30,6 +30,11 @@ int guest_reservation_fits(uint32_t bytes) {
     return va != 0;
 }
 
+int guest_reservation_holds(uint32_t base, uint32_t va, uint32_t bytes) {
+    uint32_t lo = 0, size = 0;
+    return base && bytes && va >= base && gm_region(base, &lo, &size, NULL) && lo == base && va - base < size && bytes <= size - (va - base);
+}
+
 void host_stop_level(const char* message) {
     host_log("exit", "stopped by the host: %s", message);
     hle_exit_process(HLE_EXIT_LEVEL);

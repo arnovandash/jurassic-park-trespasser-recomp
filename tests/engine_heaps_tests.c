@@ -37,6 +37,8 @@ void shim_set_new_handler(void);
 void shim__set_new_mode(void);
 void lifted_sub_005F8A20(void);
 void lifted_sub_005F8B10(void);
+void lifted_sub_005FA530(void);
+void lifted_sub_005FA870(void);
 void sub_004B7390(void);
 void sub_004B73E0(void);
 void sub_004D6820(void);
@@ -45,7 +47,7 @@ void sub_0051D820(void);
 void sub_0047E470(void);
 void sub_004A3320(void);
 void sub_0048A3D0(void);
-void sub_005FA870(void);
+void sub_005FAB50(void);
 
 #define FAKE_VIRTUAL_ALLOC 0x7E000010u
 #define IAT_VIRTUAL_ALLOC 0x00645108u
@@ -60,7 +62,7 @@ static uint8_t g_window[0x600000];
 static unsigned long g_checks, g_failures;
 static jmp_buf g_stop;
 static char g_log[8192], g_message[128];
-static int g_custom, g_original;
+static int g_custom, g_original, g_continuous;
 static unsigned g_faults;
 
 #define CHECK(c)                                          \
@@ -108,18 +110,24 @@ int jpt_custom_level_requires(jpt_level_cap_t cap) { return g_custom && cap == J
 static void (*g_session_end)(void);
 void jpt_custom_level_on_end(void (*ended)(void)) { g_session_end = ended; }
 int engine_limits_original(void) { return g_original; }
+int continuous_active(void) { return g_continuous; }
 const char* jpt_gate_message(jpt_gate_t gate) { return gate == JPT_GATE_UNSAFE ? "This level cannot be loaded safely" : NULL; }
 
 static recomp_func_t g_reserve = lifted_sub_005F8A20, g_commit = lifted_sub_005F8B10;
+static recomp_func_t g_split = lifted_sub_005FA530, g_grow = lifted_sub_005FA870;
 int guest_override_install(uint32_t va, recomp_func_t replacement, recomp_func_t* lifted) {
     if (va == GVA(0x005F8A20)) g_reserve = replacement, *lifted = lifted_sub_005F8A20;
     else if (va == GVA(0x005F8B10)) g_commit = replacement, *lifted = lifted_sub_005F8B10;
+    else if (va == GVA(0x005FA530)) g_split = replacement, *lifted = lifted_sub_005FA530;
+    else if (va == GVA(0x005FA870)) g_grow = replacement, *lifted = lifted_sub_005FA870;
     else return 0;
     return 1;
 }
 
 void sub_005F8A20(void) { g_reserve(); }
 void sub_005F8B10(void) { g_commit(); }
+void sub_005FA530(void) { g_split(); }
+void sub_005FA870(void) { g_grow(); }
 /* The engine's memory statistics. */
 void sub_005F6BC0(void) { g_esp += 4; }
 
@@ -383,22 +391,36 @@ static void test_scene(void) {
     }
 }
 
-/* The campaign's heaps are as they were: no guard, requests kept inside, nothing ended. */
+static void test_continuous_scene(void) {
+    g_continuous = 1;
+    session(0, 0, 0);
+    const uint32_t end = make_scene_array(VERTICES, 80000, 40);
+    const uint32_t capacity = get32(VERTICES + 0xC);
+    CHECK(capacity == 320000 && guard_is_whole(end));
+    put32(VERTICES + 4, capacity);
+    CHECK(call(sub_004B7390, VERTICES, 1, capacity) == RAN);
+    put32(VERTICES + 4, capacity + 1u);
+    CHECK(call(sub_005F8B10, 0, 2, get32(VERTICES + 8) + capacity * 40u, 40u) == STOPPED &&
+          logged("Continuous 3D ENGINE_LIMIT_EXCEEDED") && guard_is_whole(end));
+    g_continuous = 0;
+}
+
+/* The campaign's heaps keep their sizes: a guard behind them, requests kept inside, nothing ended. */
 static void test_campaign(void) {
     uint32_t base;
-    MEMORY_BASIC_INFORMATION mi;
     session(0, 0, 0);
     base = make_heap(996520u);
-    CHECK(VirtualQuery((const void*)(uintptr_t)base, &mi, sizeof mi) && mi.RegionSize == ((996520u + PAGE - 1) & ~(PAGE - 1)) && !engine_heaps_guard(base + mi.RegionSize));
+    CHECK(guard_is_whole(base + ((996520u + PAGE - 1) & ~(PAGE - 1))));
     CHECK(call(sub_0047E470, OBJECT, 1, 996520u) == RAN && call(sub_0047E470, OBJECT, 1, 0x10000u) == RAN && !g_message[0]);
     build();
-    CHECK(VirtualQuery((const void*)(uintptr_t)get32(OBJECT + 0x18), &mi, sizeof mi) && mi.RegionSize == 2048 * 40);
+    CHECK(guard_is_whole(get32(OBJECT + 0x18) + 2048 * 40));
 }
 
 /* A level that asks for nothing gets the engine's own sizes, and one that ends leaves nothing: without another install, what is
  * reserved next is the campaign's. */
 static void test_session_end(void) {
     MEMORY_BASIC_INFORMATION mi;
+    uint32_t base;
     g_mesh_faces = 0;
     session(1, 0, 0);
     build();
@@ -414,11 +436,13 @@ static void test_session_end(void) {
     memset((void*)(uintptr_t)OBJECT, 0, 0x10000);
     CHECK(engine_heaps_region_bytes(0x8000000u) == 0x8000000u && engine_heaps_buffer_bytes(0x100000u) == 0x100000u);
     build();
-    CHECK(VirtualQuery((const void*)(uintptr_t)get32(OBJECT + 0x18), &mi, sizeof mi) && mi.RegionSize == 2048 * 40 && !engine_heaps_guard(get32(OBJECT + 0x18) + 2048 * 40));
+    CHECK(guard_is_whole(get32(OBJECT + 0x18) + 2048 * 40));
     memset((void*)(uintptr_t)OBJECT, 0, 0x10000);
-    CHECK(VirtualQuery((const void*)(uintptr_t)make_heap(0x2000000u), &mi, sizeof mi) && mi.RegionSize == 0x2000000u);
+    base = make_heap(0x2000000u);
+    CHECK(guard_is_whole(base + 0x2000000u));
     memset((void*)(uintptr_t)OBJECT, 0, 0x10000);
-    CHECK(VirtualQuery((const void*)(uintptr_t)make_heap(996520u), &mi, sizeof mi) && mi.RegionSize == ((996520u + PAGE - 1) & ~(PAGE - 1)));
+    base = make_heap(996520u);
+    CHECK(guard_is_whole(base + ((996520u + PAGE - 1) & ~(PAGE - 1))));
     g_pool_mb = 0;
 }
 
@@ -428,22 +452,155 @@ static void test_regions(void) {
     uint32_t pool;
     session(1, 0, 0);
     pool = (uint32_t)(uintptr_t)VirtualAlloc(NULL, 0x100000, MEM_RESERVE, PAGE_READWRITE);
-    /* The texture pool grows by commits in its own region. */
-    memset((void*)(uintptr_t)OBJECT, 0, 0x200);
-    put32(OBJECT + 0x1C, pool + 0x80000);
-    put32(OBJECT + 0x17C, 0x1000);
-    CHECK(call(sub_005FA870, OBJECT, 1, 0x80000u) == RAN && (g_eax & 0xFF) == 1 && get32(OBJECT + 0x20) == 0x80000);
-    memset((void*)(uintptr_t)(pool + 0x80000), 5, 0x80000);
-    CHECK(call(sub_005FA870, OBJECT, 1, 0x80001u) == STOPPED && limit_stop("a region of the engine") && get32(OBJECT + 0x20) == 0x80000);
     CHECK(call(shim_VirtualAlloc, 0, 4, 0xFFFFF000u, 0x2000u, (uint32_t)MEM_COMMIT, (uint32_t)PAGE_READWRITE) == STOPPED && limit_stop("a region of the engine"));
     CHECK(call(shim_VirtualAlloc, 0, 4, pool, 0x1000u, (uint32_t)MEM_COMMIT, (uint32_t)PAGE_READWRITE) == RAN && g_eax == pool);
     CHECK(call(shim_VirtualAlloc, 0, 4, 0u, 0xF0000000u, (uint32_t)(MEM_RESERVE | MEM_COMMIT), (uint32_t)PAGE_READWRITE) == STOPPED && logged("ALLOCATION_FAILED: a reservation of the engine") && logged("CONTROLLED_LOAD_FAILURE"));
     /* Outside a custom level the game gets what Windows gives it. */
     g_custom = 0;
     CHECK(call(shim_VirtualAlloc, 0, 4, 0u, 0xF0000000u, (uint32_t)(MEM_RESERVE | MEM_COMMIT), (uint32_t)PAGE_READWRITE) == RAN && !g_eax && !g_log[0]);
-    put32(OBJECT + 0x20, 0x80000);
-    CHECK(call(sub_005FA870, OBJECT, 1, 0x80001u) == RAN);
     VirtualFree((void*)(uintptr_t)pool, 0, MEM_RELEASE);
+}
+
+/* The texture pool as its constructor leaves it: base, asked size, block, alignment of the linear part, page. */
+static void pool_object(uint32_t base, uint32_t asked) {
+    memset((void*)(uintptr_t)OBJECT, 0, 0x200);
+    put32(OBJECT, base);
+    put32(OBJECT + 4, asked);
+    put32(OBJECT + 0x14, 0x10000u);
+    put32(OBJECT + 0x1C, base);
+    put32(OBJECT + 0x28, 0x20u);
+    put32(OBJECT + 0x17C, PAGE);
+}
+
+/* A reservation of size bytes with free space behind it, or with another reservation right there, committed and filled. */
+static uint32_t pool_reservation(uint32_t size, int neighbor) {
+    const uint32_t base = (uint32_t)(uintptr_t)VirtualAlloc(NULL, size + GUARD, MEM_RESERVE, PAGE_READWRITE);
+    VirtualFree((void*)(uintptr_t)base, 0, MEM_RELEASE);
+    CHECK(made((uint32_t)(uintptr_t)VirtualAlloc((void*)(uintptr_t)base, size, MEM_RESERVE, PAGE_READWRITE)) == base);
+    if (neighbor) {
+        CHECK(made((uint32_t)(uintptr_t)VirtualAlloc((void*)(uintptr_t)(base + size), GUARD, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE)) == base + size);
+        memset((void*)(uintptr_t)(base + size), 0xA5, GUARD);
+    }
+    return base;
+}
+
+static int behind_untouched(uint32_t end, int neighbor) {
+    MEMORY_BASIC_INFORMATION mi;
+    if (!VirtualQuery((const void*)(uintptr_t)end, &mi, sizeof mi)) return 0;
+    if (!neighbor) return mi.State == MEM_FREE;
+    for (uint32_t i = 0; i < GUARD; i++)
+        if (*(const uint8_t*)(uintptr_t)(end + i) != 0xA5) return 0;
+    return mi.State == MEM_COMMIT && (uint32_t)(uintptr_t)mi.AllocationBase == end;
+}
+
+static int refused(uint32_t end) {
+    const uint32_t committed = get32(OBJECT + 0x20);
+    const outcome_t outcome = call(sub_005FA870, OBJECT, 1, end);
+    const int told = g_custom ? outcome == STOPPED && limit_stop("the texture pool") : outcome == RAN && !(g_eax & 0xFF) && !g_message[0];
+    return told && get32(OBJECT + 0x20) == committed;
+}
+
+static int grown(uint32_t end, uint32_t committed) {
+    return call(sub_005FA870, OBJECT, 1, end) == RAN && (g_eax & 0xFF) == 1 && get32(OBJECT + 0x20) == committed;
+}
+
+static void test_pool_bounds(void) {
+    static const uint32_t sizes[] = { 0x100000u, 128u << 20, 168u << 20 };
+    for (int mode = 0; mode < 8 * 3; mode++) {
+        const int custom = mode & 1, neighbor = (mode >> 1) & 1;
+        const uint32_t size = sizes[mode >> 3];
+        uint32_t base;
+        g_continuous = (mode >> 2) & 1;
+        session(custom, 0, 0);
+        base = pool_reservation(size, neighbor);
+        /* The object says 128 MB or less: the reservation is what counts. */
+        pool_object(base, size > 128u << 20 ? 128u << 20 : size);
+        put32(OBJECT + 0x1C, base + size - 0x3000u);
+        CHECK(grown(0x2000u, 0x2000u));
+        CHECK(grown(0x2001u, 0x3000u));
+        memset((void*)(uintptr_t)(base + size - 0x3000u), 5, 0x3000);
+        CHECK(refused(0x3001u) && logged("ENGINE_LIMIT_EXCEEDED: the texture pool"));
+        CHECK(behind_untouched(base + size, neighbor) && *(const uint8_t*)(uintptr_t)(base + size - 1u) == 5);
+        CHECK(grown(0x3000u, 0x3000u));
+
+        /* The engine's own allocation from the linear part. */
+        put32(OBJECT + 0x20, 0);
+        CHECK(call(sub_005FAB50, OBJECT, 1, 0x3000u) == RAN && g_eax == base + size - 0x3000u && get32(OBJECT + 0x24) == 0x3000u);
+        CHECK(call(sub_005FAB50, OBJECT, 1, 0x20u) == (custom ? STOPPED : RAN) && (custom || !g_eax));
+        CHECK(get32(OBJECT + 0x20) == 0x3000u && get32(OBJECT + 0x24) == 0x3000u && behind_untouched(base + size, neighbor));
+    }
+    g_continuous = 0;
+}
+
+/* A state the pool cannot be in, or sums that wrap: nothing is committed. */
+static void test_pool_state(void) {
+    for (int custom = 0; custom < 2; custom++) {
+        uint32_t base;
+        MEMORY_BASIC_INFORMATION mi;
+        session(custom, 0, 0);
+        base = pool_reservation(0x100000u, 1);
+        const struct {
+            uint32_t at, value, end;
+        } bad[] = {
+            { 0x00, 0, 0x2000 },       { 0x00, base + 0x10000, 0x2000 }, { 0x1C, base - 0x1000, 0x2000 },
+            { 0x1C, 0xFFFFF000u, 0x2000 }, { 0x17C, 0, 0x2000 },         { 0x17C, 0x1800, 0x2000 },
+            { 0x20, 0x800, 0x2000 },   { 0x20, 0, 0xFFFFFFFFu },         { 0x00, base, 0x80000000u },
+        };
+        pool_object(base, 0x100000u);
+        CHECK(grown(0x1000u, 0x1000u));
+        for (size_t i = 0; i < sizeof bad / sizeof bad[0]; i++) {
+            const uint32_t kept = get32(OBJECT + bad[i].at);
+            put32(OBJECT + bad[i].at, bad[i].value);
+            CHECK(refused(bad[i].end) && get32(OBJECT + bad[i].at) == bad[i].value);
+            put32(OBJECT + bad[i].at, kept);
+        }
+        CHECK(VirtualQuery((const void*)(uintptr_t)(base + 0x1000u), &mi, sizeof mi) && mi.State == MEM_RESERVE);
+        CHECK(behind_untouched(base + 0x100000u, 1) && grown(0x2000u, 0x2000u));
+    }
+}
+
+static int split_kept(uint32_t bytes) {
+    uint32_t before[0x80], after[0x80];
+    memcpy(before, (const void*)(uintptr_t)OBJECT, sizeof before);
+    const outcome_t outcome = call(sub_005FA530, OBJECT, 1, bytes);
+    memcpy(after, (const void*)(uintptr_t)OBJECT, sizeof after);
+    if (outcome != STOPPED || memcmp(before, after, sizeof before)) return 0;
+    return g_custom ? limit_stop("the texture pool") : !strcmp(g_message, "The level's textures do not fit the texture pool");
+}
+
+/* Where the linear part starts: the paged blocks before it never pass the pool's end. */
+static void test_pool_split(void) {
+    for (int custom = 0; custom < 2; custom++) {
+        uint32_t base;
+        session(custom, 0, 0);
+        base = pool_reservation(0x100000u, 1);
+        pool_object(base, 0x100000u);
+        CHECK(call(sub_005FA530, OBJECT, 1, 0xF0000u) == RAN && get32(OBJECT + 0x1C) == base + 0xF0000u);
+        pool_object(base, 0x100000u);
+        CHECK(call(sub_005FA530, OBJECT, 1, 0x100000u) == RAN && get32(OBJECT + 0x1C) == base + 0x100000u);
+        pool_object(base, 0x100000u);
+        CHECK(split_kept(0x100001u));
+        CHECK(split_kept(0xFFFFFFFFu));
+        put32(OBJECT + 0x14, 0);
+        CHECK(split_kept(0x1000u));
+        CHECK(behind_untouched(base + 0x100000u, 1));
+    }
+}
+
+/* A full heap asks for a commit at its end, where the next reservation could start. */
+static void test_heap_end(void) {
+    for (int mode = 0; mode < 4; mode++) {
+        const uint32_t pages = (996520u + PAGE - 1) & ~(PAGE - 1);
+        const int custom = mode & 1;
+        uint32_t base;
+        g_continuous = mode >> 1;
+        session(custom, 0, 0);
+        base = make_heap(996520u);
+        CHECK(guard_is_whole(base + pages));
+        CHECK(call(sub_005F8B10, 0, 2, base + pages, 0x1000u) == (custom ? STOPPED : RAN));
+        CHECK(guard_is_whole(base + pages));
+    }
+    g_continuous = 0;
 }
 
 static void test_pool(void) {
@@ -455,7 +612,10 @@ static void test_pool(void) {
         CHECK(call(shim_VirtualAlloc, 0, 4, 0u, 0x8000000u, (uint32_t)MEM_RESERVE, (uint32_t)PAGE_READWRITE) == RAN && made(g_eax));
         CHECK(VirtualQuery((const void*)(uintptr_t)g_made[g_made_count - 1], &mi, sizeof mi) && mi.RegionSize == reserved && logged("no address space") == (mb == 3900));
         CHECK(call(shim_VirtualAlloc, 0, 4, g_made[g_made_count - 1] + reserved - 0x10000, 0x10000u, (uint32_t)MEM_COMMIT, (uint32_t)PAGE_READWRITE) == RAN && g_eax);
-        CHECK(call(shim_VirtualAlloc, 0, 4, g_made[g_made_count - 1] + reserved, 0x10000u, (uint32_t)MEM_COMMIT, (uint32_t)PAGE_READWRITE) == STOPPED && limit_stop("a region of the engine"));
+        CHECK(call(shim_VirtualAlloc, 0, 4, g_made[g_made_count - 1] + reserved - 0x8000, 0x10000u, (uint32_t)MEM_COMMIT, (uint32_t)PAGE_READWRITE) == STOPPED && limit_stop("a region of the engine"));
+        /* A level's swap file of 142 MB: more than the pool's size field says, inside only the larger reservation. */
+        pool_object(g_made[g_made_count - 1], 0x8000000u);
+        CHECK(call(sub_005FA530, OBJECT, 1, 142344192u) == (reserved == 168u << 20 ? RAN : STOPPED));
     }
     g_pool_mb = 168;
     session(0, 0, 0);
@@ -590,10 +750,15 @@ int main(void) {
     test_mesh_halfway();
     test_heaps();
     test_scene();
+    test_continuous_scene();
     test_campaign();
     test_session_end();
     test_regions();
     test_pool();
+    test_pool_bounds();
+    test_pool_state();
+    test_pool_split();
+    test_heap_end();
     test_reservations();
     test_new();
     test_out_of_memory();

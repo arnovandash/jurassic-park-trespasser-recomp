@@ -100,7 +100,7 @@ static void apply_max_detail(void) {
     game = MEM8(settings + SETTINGS_DETAIL_REDUCE);
     wanted = ce_detail_reduce(C.max_detail, game);
     if (wanted == game) return;
-    if (!C.detail_logged++) host_log("graphics", "World Detail Maximum: every object keeps its most detailed model");
+    if (!C.detail_logged++) host_log("graphics", "World Detail: every object keeps its most detailed model");
     MEM8(settings + SETTINGS_DETAIL_REDUCE) = wanted;
 }
 

@@ -91,6 +91,7 @@ const unsigned char jpt_gva_gate[JPT_GVA_COUNT] = {
     0, /* 0x00472B60 */
     2, /* 0x00475F60 */
     0, /* 0x00477A40 */
+    0, /* 0x00477B30 */
     0, /* 0x00477E00 */
     0, /* 0x00478A30 */
     0, /* 0x00487300 */
@@ -99,6 +100,7 @@ const unsigned char jpt_gva_gate[JPT_GVA_COUNT] = {
     0, /* 0x0048F760 */
     0, /* 0x00492200 */
     0, /* 0x0049E530 */
+    0, /* 0x0049FB30 */
     0, /* 0x004A24B0 */
     0, /* 0x004CCCE0 */
     0, /* 0x004CD090 */
@@ -152,6 +154,8 @@ const unsigned char jpt_gva_gate[JPT_GVA_COUNT] = {
     0, /* 0x005F80B0 */
     0, /* 0x005F8A20 */
     0, /* 0x005F8B10 */
+    0, /* 0x005FA530 */
+    0, /* 0x005FA870 */
     0, /* 0x00604DD0 */
     0, /* 0x00606630 */
     0, /* 0x00607C10 */
@@ -306,6 +310,7 @@ const unsigned char jpt_gva_gate[JPT_GVA_COUNT] = {
     0, /* 0x0066FAD8 */
     0, /* 0x0066FB68 */
     0, /* 0x0066FB78 */
+    0, /* 0x0066FBB8 */
     0, /* 0x006715A4 */
     0, /* 0x00675A40 */
     0, /* 0x0067A088 */
@@ -348,6 +353,7 @@ const unsigned char jpt_gva_gate[JPT_GVA_COUNT] = {
     0, /* 0x006D2104 */
     0, /* 0x006D2108 */
     0, /* 0x006D2109 */
+    0, /* 0x006D210C */
     0, /* 0x006D2224 */
     0, /* 0x00732874 */
     0, /* 0x00732878 */
@@ -530,6 +536,7 @@ const uint32_t jpt_gva_canonical[JPT_GVA_COUNT] = {
     0x00472B60u,
     0x00475F60u,
     0x00477A40u,
+    0x00477B30u,
     0x00477E00u,
     0x00478A30u,
     0x00487300u,
@@ -538,6 +545,7 @@ const uint32_t jpt_gva_canonical[JPT_GVA_COUNT] = {
     0x0048F760u,
     0x00492200u,
     0x0049E530u,
+    0x0049FB30u,
     0x004A24B0u,
     0x004CCCE0u,
     0x004CD090u,
@@ -591,6 +599,8 @@ const uint32_t jpt_gva_canonical[JPT_GVA_COUNT] = {
     0x005F80B0u,
     0x005F8A20u,
     0x005F8B10u,
+    0x005FA530u,
+    0x005FA870u,
     0x00604DD0u,
     0x00606630u,
     0x00607C10u,
@@ -745,6 +755,7 @@ const uint32_t jpt_gva_canonical[JPT_GVA_COUNT] = {
     0x0066FAD8u,
     0x0066FB68u,
     0x0066FB78u,
+    0x0066FBB8u,
     0x006715A4u,
     0x00675A40u,
     0x0067A088u,
@@ -787,6 +798,7 @@ const uint32_t jpt_gva_canonical[JPT_GVA_COUNT] = {
     0x006D2104u,
     0x006D2108u,
     0x006D2109u,
+    0x006D210Cu,
     0x006D2224u,
     0x00732874u,
     0x00732878u,
@@ -978,6 +990,7 @@ const jpt_lift_data_t jpt_lift_data[JPT_LIFT_COUNT] = {
             0x00472B60u,
             0x00475F60u,
             0x00477A40u,
+            0x00477B30u,
             0x00477E00u,
             0x00478A30u,
             0x00487300u,
@@ -986,6 +999,7 @@ const jpt_lift_data_t jpt_lift_data[JPT_LIFT_COUNT] = {
             0x0048F760u,
             0x00492200u,
             0x0049E530u,
+            0x0049FB30u,
             0x004A24B0u,
             0x004CCCE0u,
             0x004CD090u,
@@ -1039,6 +1053,8 @@ const jpt_lift_data_t jpt_lift_data[JPT_LIFT_COUNT] = {
             0x005F80B0u,
             0x005F8A20u,
             0x005F8B10u,
+            0x005FA530u,
+            0x005FA870u,
             0x00604DD0u,
             0x00606630u,
             0x00607C10u,
@@ -1193,6 +1209,7 @@ const jpt_lift_data_t jpt_lift_data[JPT_LIFT_COUNT] = {
             0x0066FAD8u,
             0x0066FB68u,
             0x0066FB78u,
+            0x0066FBB8u,
             0x006715A4u,
             0x00675A40u,
             0x0067A088u,
@@ -1235,6 +1252,7 @@ const jpt_lift_data_t jpt_lift_data[JPT_LIFT_COUNT] = {
             0x006D2104u,
             0x006D2108u,
             0x006D2109u,
+            0x006D210Cu,
             0x006D2224u,
             0x00732874u,
             0x00732878u,
@@ -1425,6 +1443,7 @@ const jpt_lift_data_t jpt_lift_data[JPT_LIFT_COUNT] = {
             0x004581A0u,
             0x0045B6F0u,
             0x0045D1A0u,
+            0x0045D280u,
             0x0045D550u,
             0x0045E180u,
             0x00461810u,
@@ -1433,6 +1452,7 @@ const jpt_lift_data_t jpt_lift_data[JPT_LIFT_COUNT] = {
             0x0046E010u,
             0x00470B70u,
             0x0047D180u,
+            0x0047E780u,
             0x00481280u,
             0x004B2850u,
             0x004B2C00u,
@@ -1486,6 +1506,8 @@ const jpt_lift_data_t jpt_lift_data[JPT_LIFT_COUNT] = {
             0x005DE210u,
             0x005DEFA0u,
             0x005DF090u,
+            0x005E06B0u,
+            0x005E09F0u,
             0x005EAF30u,
             0x005EC660u,
             0x005EDC40u,
@@ -1640,6 +1662,7 @@ const jpt_lift_data_t jpt_lift_data[JPT_LIFT_COUNT] = {
             0x00671530u,
             0x006715C0u,
             0x006715D0u,
+            0x00671610u,
             0x0067314Cu,
             0x006775E8u,
             0x006D00F8u,
@@ -1682,6 +1705,7 @@ const jpt_lift_data_t jpt_lift_data[JPT_LIFT_COUNT] = {
             0x006D4A74u,
             0x006D4A78u,
             0x006D4A79u,
+            0x006D4A7Cu,
             0x006D4B94u,
             0x007351E4u,
             0x007351E8u,
@@ -1872,6 +1896,7 @@ const jpt_lift_data_t jpt_lift_data[JPT_LIFT_COUNT] = {
             0x00458380u,
             0u, /* 0x00475F60 */
             0x0045D490u,
+            0x0045D570u,
             0x0045D840u,
             0x0045E470u,
             0x00461B00u,
@@ -1880,6 +1905,7 @@ const jpt_lift_data_t jpt_lift_data[JPT_LIFT_COUNT] = {
             0x0046E720u,
             0x00470EA0u,
             0x0047D760u,
+            0x0047EED0u,
             0x00481900u,
             0x004B41E0u,
             0x004B4590u,
@@ -1933,6 +1959,8 @@ const jpt_lift_data_t jpt_lift_data[JPT_LIFT_COUNT] = {
             0x005E00E0u,
             0x005E0E60u,
             0x005E0F50u,
+            0x005E2560u,
+            0x005E28A0u,
             0x005ECD10u,
             0x005EECA0u,
             0x005F02A0u,
@@ -2087,6 +2115,7 @@ const jpt_lift_data_t jpt_lift_data[JPT_LIFT_COUNT] = {
             0x00673570u,
             0x00673600u,
             0x00673610u,
+            0x00673650u,
             0x0067518Cu,
             0x00679628u,
             0x006D18A8u,
@@ -2129,6 +2158,7 @@ const jpt_lift_data_t jpt_lift_data[JPT_LIFT_COUNT] = {
             0x006D6224u,
             0x006D6228u,
             0x006D6229u,
+            0x006D622Cu,
             0x006D6344u,
             0x00736994u,
             0x00736998u,
