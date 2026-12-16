@@ -665,7 +665,8 @@ camera is a `CEntityAttached` (`+ 0x50` attached, `+ 0x54` animate, `+ 0x58` rel
 `UpdateFromAttached` `0x00617F20`): Free Camera clears the attachment and moves the camera with `CInstance::Move` (`0x00614B10`) from the `CInput` result it takes from Anne. The
 host-side cheats are written into the game only in a running level with no pending load (`CWorld + 0x38`) or save
 (`+ 0x44`); otherwise the game's values are put back, so saves (which keep hit points and the camera's link) and
-loads never see them. The free camera resets in another level or the main menu; the other cheats stay for the session.
+loads never see them. The free camera and Noclip go back to the launcher's value in another level or the main menu; the
+other cheats stay for the session.
 
 Above 1x Movement Speed the right hand is carried with Anne. Pel (`0x6CF198 + 0x300 i`, 12 bytes per DOF: value,
 velocity, acceleration) is world space. For a human, `Pelvic_IDOF` rebuilds BODY (DOF 0-2) every step as the foot

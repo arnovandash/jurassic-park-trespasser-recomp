@@ -55,6 +55,14 @@ bool tm_edge(vec2 a, vec2 b, vec2 p) {
     return owns ? e >= 0.0 : e < 0.0;
 }
 
+/* The game reads the nearest texel, so a texture used once never shows its opposite edge: filtering stays `inset`
+ * inside the tile on the axes that do not repeat. */
+vec2 tm_tile(vec2 uv, vec2 tile, float axes, float inset) {
+    vec2 held = clamp(uv, tile + inset, tile + 1.0 - inset);
+    uint bits = uint(axes);
+    return vec2((bits & 1u) != 0u ? held.x : uv.x, (bits & 2u) != 0u ? held.y : uv.y);
+}
+
 void main() {
     vec2 world = in_uv;
     vec2 ddxw = dFdx(world), ddyw = dFdy(world);
@@ -65,10 +73,12 @@ void main() {
     float bright = tm_brightness(clamp(light.x - light.y, 0.0, 1.0) * 31.0);
     vec3 c = vec3(0.0);
     float left = 1.0;
+    float side = float(textureSize(tm_materials, 0).x);
     for (uint k = first; k < end && left > 0.0; ++k) {
         int id = int(texelFetch(tm_indices, ivec2(int(k & 1023u), int(k >> 10)), 0).r);
         vec4 ab = texelFetch(tm_tris, ivec2(2, id), 0);
-        vec2 p = texelFetch(tm_tris, ivec2(3, id), 0).xy;
+        vec4 last = texelFetch(tm_tris, ivec2(3, id), 0);
+        vec2 p = last.xy;
         if (!tm_edge(ab.xy, ab.zw, world) || !tm_edge(ab.zw, p, world) || !tm_edge(p, ab.xy, world)) continue;
         vec4 a = texelFetch(tm_tris, ivec2(0, id), 0);
         vec4 b = texelFetch(tm_tris, ivec2(1, id), 0);
@@ -76,9 +86,11 @@ void main() {
         vec2 uv = dx * world.x + dy * world.y + vec2(a.z, b.y);
         vec2 gx = dx * ddxw.x + dy * ddxw.y;
         vec2 gy = dx * ddyw.x + dy * ddyw.y;
-        vec4 layer = textureGrad(tm_materials, vec3(uv, b.z), gx, gy);
+        float lod = 0.5 * log2(max(max(dot(gx, gx), dot(gy, gy)) * side * side, 1.0));
+        vec2 mipped = tm_tile(uv, last.zw, b.w, min(0.5 * exp2(ceil(lod)) / side, 0.5));
+        vec4 layer = textureGrad(tm_materials, vec3(mipped, b.z), gx, gy);
         /* Coverage stays at the original texels: mip-filtered alpha would reveal lower layers with distance. */
-        vec4 raw = textureLod(tm_materials, vec3(uv, b.z), 0.0);
+        vec4 raw = textureLod(tm_materials, vec3(tm_tile(uv, last.zw, b.w, 0.5 / side), b.z), 0.0);
         vec3 rgb = layer.a > 2e-3 ? layer.rgb / layer.a : raw.rgb / max(raw.a, 1e-5);
         c += rgb * raw.a * left;
         left *= 1.0 - raw.a;

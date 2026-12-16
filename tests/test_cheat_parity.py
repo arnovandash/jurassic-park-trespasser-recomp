@@ -81,8 +81,7 @@ class CheatParity(unittest.TestCase):
                 else:
                     self.assertEqual(keys[c["key"]], expected, c["label"])
             else:
-                self.assertEqual(c["kind"] == "JPT_CHEAT_ACTION" or c["id"] in ("JPT_CHEAT_NOCLIP", "JPT_CHEAT_STEALTH", "JPT_CHEAT_FREE_CAMERA"), True,
-                                 f"{c['label']} is session-only but not marked as one")
+                self.assertEqual(c["kind"], "JPT_CHEAT_ACTION", f"{c['label']} is not saved but is no action")
 
     def test_every_cheat_has_an_f10_row_and_an_action(self):
         for c in CHEATS:

@@ -38,7 +38,7 @@ typedef struct {
 typedef struct {
     jpt_cheat_t id;
     jpt_cheat_kind_t kind;
-    const char* key; /* the settings key; NULL: not saved, F10 only */
+    const char* key; /* the settings key; NULL: not saved, F10 only (the actions) */
     const char* label;
     const char* help;
     int default_value;
@@ -52,7 +52,10 @@ typedef struct {
 #define JPT_KEY_CHEAT_INFINITE_AMMO "cheat_infinite_ammo"
 #define JPT_KEY_CHEAT_FREEZE_DINOSAURS "cheat_freeze_dinosaurs"
 #define JPT_KEY_CHEAT_SUPER_HEALTH "cheat_super_health"
-#define JPT_CHEAT_PERSISTENT_COUNT 6
+#define JPT_KEY_CHEAT_NOCLIP "cheat_noclip"
+#define JPT_KEY_CHEAT_STEALTH "cheat_stealth"
+#define JPT_KEY_CHEAT_FREE_CAMERA "cheat_free_camera"
+#define JPT_CHEAT_PERSISTENT_COUNT 9
 
 #define JPT_CHEAT_MULTIPLIER_DEFAULT 1 /* the index of 1.0x in both multiplier lists */
 #define JPT_CHEAT_SPEED_COUNT 8

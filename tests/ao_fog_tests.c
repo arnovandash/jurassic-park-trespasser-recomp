@@ -1850,6 +1850,25 @@ static void scene_material_mip(unsigned use_small_fan) {
     if (!ops->draw_terrain(&G.dev, &mesh, &draw, &s_terrain.fog)) s_terrain_drawn = 0;
 }
 
+static tf_mip_fixture_t s_edge_fixture;
+
+static void scene_material_edge(unsigned parameter) {
+    jpt_terrain_mesh_t mesh = {0};
+    jpt_terrain_draw_t draw = {0};
+    (void)parameter;
+    mesh.serial = s_edge_fixture.material.serial;
+    draw.serial = mesh.serial;
+    draw.materials = &s_edge_fixture.material;
+    draw.scale_x = draw.scale_y = 1.0f;
+    draw.fog_slot = JPT_TERRAIN_NO_FOG;
+    draw.count = 4;
+    draw.fan = s_edge_fixture.fan;
+    set(D3DRENDERSTATE_CULLMODE, 1);
+    set(D3DRENDERSTATE_FOGENABLE, 0);
+    s_terrain_drawn = 1;
+    if (!ops->draw_terrain(&G.dev, &mesh, &draw, &s_terrain.fog)) s_terrain_drawn = 0;
+}
+
 static void test_material_mip_coverage(void) {
     static uint32_t pictures[2][W * H];
     const int saved = leaf_filter;
@@ -1866,6 +1885,23 @@ static void test_material_mip_coverage(void) {
         const uint32_t p = pictures[i][(size_t)100 * W + 100];
         const int r = (int)((p >> 16) & 255u), g = (int)((p >> 8) & 255u), b = (int)(p & 255u);
         CHECK(r > 200 && g < 32 && b < 32, "D3D11 terrain top layer stays opaque at mip (%d): %d,%d,%d", i, r, g, b);
+    }
+    use_filter(saved ? D3DR_FILTER_BILINEAR : D3DR_FILTER_POINT);
+}
+
+static void test_material_tile_edge(void) {
+    const int saved = leaf_filter;
+    use_filter(D3DR_FILTER_TRILINEAR);
+    for (int repeats = 0; repeats < 2; ++repeats) {
+        tf_edge_fixture_init(&s_edge_fixture, repeats);
+        s_terrain_drawn = 0;
+        const int ok = render(0, JPT_AO_OFF, scene_material_edge, 0) && s_terrain_drawn && P.w == W && P.h == H &&
+                       g_picture_pixels >= (size_t)W * H;
+        CHECK(ok, "D3D11 terrain tile edge frame (%d)", repeats);
+        if (!ok) continue;
+        const uint32_t p = ((const uint32_t*)g_picture[0])[(size_t)120 * W + 1];
+        const int r = (int)((p >> 16) & 255u), b = (int)(p & 255u);
+        CHECK(repeats ? b > 60 : r > 200 && b < 32, "D3D11 terrain tile edge (repeats %d): red %d, blue %d", repeats, r, b);
     }
     use_filter(saved ? D3DR_FILTER_BILINEAR : D3DR_FILTER_POINT);
 }
@@ -1910,6 +1946,17 @@ static void compare_terrain(const char* what, int ao, uint32_t* covered) {
     if (covered) *covered = mesh;
 }
 
+/* The ground itself takes no occlusion, but the wall in front of it still does: only the rest of the picture is the
+ * ground alone. */
+static int ground_darkening(void) {
+    int worst = difference(0, 0, W, 108), d = difference(0, 202, W, H);
+    if (d > worst) worst = d;
+    d = difference(0, 108, 98, 202);
+    if (d > worst) worst = d;
+    d = difference(222, 108, W, 202);
+    return d > worst ? d : worst;
+}
+
 static void test_stable_terrain(void) {
     uint32_t full = 0, wall, clipped, different;
 
@@ -1923,14 +1970,19 @@ static void test_stable_terrain(void) {
             hi = a > hi ? a : hi;
         }
         CHECK(lo < 200 && hi == 255, "the patch spans the fog (alpha %u to %u)", lo, hi);
-        for (int i = 0; i < 2; i++) {
-            const int ao = i ? JPT_AO_MEDIUM : JPT_AO_OFF;
-            s_terrain_drawn = 0;
-            CHECK(render(0, ao, scene_terrain, TERRAIN_GUEST) && render(1, ao, scene_terrain, TERRAIN_MESH),
-                  "terrain frames were presented");
-            CHECK(s_terrain_drawn, "the terrain mesh of serial %u was drawn (AO %d)", serial, ao);
-            compare_terrain(serial == 1 ? "first level" : "next level", ao, !i ? &full : NULL);
-        }
+        s_terrain_drawn = 0;
+        CHECK(render(0, JPT_AO_OFF, scene_terrain, TERRAIN_GUEST) && render(1, JPT_AO_OFF, scene_terrain, TERRAIN_MESH),
+              "terrain frames were presented");
+        CHECK(s_terrain_drawn, "the terrain mesh of serial %u was drawn", serial);
+        compare_terrain(serial == 1 ? "first level" : "next level", JPT_AO_OFF, &full);
+        CHECK(render(0, JPT_AO_OFF, scene_terrain, TERRAIN_GUEST) && render(1, JPT_AO_MEDIUM, scene_terrain, TERRAIN_GUEST),
+              "guest terrain frames with and without AO");
+        printf("ao_fog_tests: guest terrain of serial %u, AO darkening around the wall %d\n", serial, ground_darkening());
+        s_terrain_drawn = 0;
+        CHECK(render(0, JPT_AO_OFF, scene_terrain, TERRAIN_MESH) && render(1, JPT_AO_MEDIUM, scene_terrain, TERRAIN_MESH) &&
+                  s_terrain_drawn,
+              "terrain mesh frames with and without AO");
+        CHECK(ground_darkening() == 0, "AO never darkens the terrain mesh of serial %u (%d)", serial, ground_darkening());
     }
     for (int beach = 0; beach < 2; ++beach) {
         const int available = tf_materials(beach);
@@ -2097,6 +2149,7 @@ int main(int argc, char** argv) {
     ops->configure_ao(JPT_AO_OFF);
     test_material_fan();
     test_material_mip_coverage();
+    test_material_tile_edge();
     test_stable_terrain();
     CHECK(tf_terrain_activation(native_d3d11, NULL, 2, !leaf_filter, NULL), "D3D11 retail terrain activation and light");
     ops->configure_ao(JPT_AO_OFF);

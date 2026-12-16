@@ -1993,7 +1993,8 @@ static VkResult build_world_pipeline(const jpt_vk_renderer_t* r, const jpt_vk_pi
     dss.depthTestEnable = key->z_enable ? VK_TRUE : VK_FALSE;
     dss.depthWriteEnable = key->z_write && !key->depth_kept ? VK_TRUE : VK_FALSE;
     dss.depthCompareOp = key->z_enable ? map_compare_op(key->z_func) : VK_COMPARE_OP_ALWAYS;
-    set_ao_stencil(&dss, r, key->ao_overlay ? VK_STENCIL_OP_KEEP : key->z_enable && key->z_write ? VK_STENCIL_OP_ZERO : VK_STENCIL_OP_INCREMENT_AND_CLAMP);
+    /* As d3d11_renderer.c: the full-detail ground writes depth for the occlusion of others but is never darkened. */
+    set_ao_stencil(&dss, r, key->ao_overlay ? VK_STENCIL_OP_KEEP : key->z_enable && key->z_write && !terrain ? VK_STENCIL_OP_ZERO : VK_STENCIL_OP_INCREMENT_AND_CLAMP);
 
     memset(&cba, 0, sizeof cba);
     cba.colorWriteMask = VK_COLOR_COMPONENT_R_BIT | VK_COLOR_COMPONENT_G_BIT | VK_COLOR_COMPONENT_B_BIT |

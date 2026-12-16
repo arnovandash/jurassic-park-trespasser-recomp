@@ -105,6 +105,26 @@ static inline void tf_mip_fixture_fan(tf_mip_fixture_t* f, int use_small_fan) {
     }
 }
 
+/* One opaque layer, red on the left half and blue on the right, mapped once across the screen: beside its left edge
+ * the filter may read the blue opposite edge only when the triangle repeats the texture. */
+static inline void tf_edge_fixture_init(tf_mip_fixture_t* f, int repeats) {
+    tf_mip_fixture_init(f);
+    unsigned at = 0;
+    for (unsigned side = TF_MIP_SIDE; side; side >>= 1)
+        for (unsigned y = 0; y < side; ++y)
+            for (unsigned x = 0; x < side; ++x, ++at) f->pixels[at] = x < side / 2u ? 0xFFFF0000u : 0xFF0000FFu;
+    f->affine[7] = repeats ? 0.0f : 3.0f;
+    f->map[1] = 1;
+    f->material.serial = repeats ? 0x5A5Cu : 0x5A5Bu;
+    f->material.triangles = 1;
+    for (unsigned i = 0; i < 4; ++i) {
+        const float right = i == 1 || i == 2 ? 1.0f : 0.0f, down = i >= 2 ? 1.0f : 0.0f;
+        const jpt_render_vertex_t v = { right * 320.0f, down * 240.0f, 0.5f, 1.0f, 0xFFFFFFFFu, 0xFF000000u,
+                                        right, 0.25f + 0.5f * down };
+        f->fan[i] = v;
+    }
+}
+
 #define TF_IJ_DATA "game/versions/en-116/data/"
 static const char* tf_version = "en-116";
 

@@ -55,7 +55,8 @@ static jpt_cheat_session_t S;
 
 static struct {
     ch_state_t want;
-    int started, applied, free_valid, logs;
+    int started, applied, free_valid, camera_wait, logs;
+    unsigned noclip_epoch;
     int armed_player, armed_ai;
     uint32_t flags_player, flags_ai;
     uint32_t player, camera, camera_vtable, attached, animate, info;
@@ -88,6 +89,10 @@ static void remember(jpt_cheat_t cheat, int value) {
 }
 
 static int effective(jpt_cheat_t cheat) { return jpt_cheat_effective(session(), cheat); }
+
+static void follow_saved(jpt_cheat_t cheat) { remember(cheat, session()->saved[cheat]); }
+
+static int free_camera_on(void) { return C.applied && C.want.camera == CH_CAMERA_FREE && !C.camera_wait; }
 
 void cheats_start(const int saved[JPT_CHEAT_COUNT]) {
     char line[256];
@@ -170,7 +175,7 @@ static int unchanged(void) {
 static void suspend(void) {
     float hp, max;
     if (!C.applied) return;
-    if (C.want.camera != CH_CAMERA_NORMAL && camera_kept()) {
+    if (C.want.camera != CH_CAMERA_NORMAL && !C.camera_wait && camera_kept()) {
         guest_write32(C.camera + CAMERA_ATTACHED, C.attached);
         guest_write32(C.camera + CAMERA_ANIMATE, C.animate);
         memcpy((void*)ADDR(C.camera + CAMERA_RELATIVE), C.relative, PLACEMENT_BYTES);
@@ -189,7 +194,7 @@ static void suspend(void) {
         wrf(C.player + ANIMATE_HP, hp);
         wrf(C.player + ANIMATE_HP_MAX, max);
     }
-    C.applied = 0;
+    C.applied = C.camera_wait = 0;
 }
 
 static int apply_camera(uint32_t scratch) {
@@ -214,6 +219,7 @@ static int apply_camera(uint32_t scratch) {
 static void apply(const char* level, uint32_t scratch) {
     float hp, max;
     if (C.applied || !ch_any(&C.want)) return;
+    C.camera_wait = 0;
     C.player = player();
     C.camera = active_camera();
     if (!C.player) return;
@@ -232,8 +238,13 @@ static void apply(const char* level, uint32_t scratch) {
         wrf(C.player + ANIMATE_HP, hp);
     }
     if (C.want.camera != CH_CAMERA_NORMAL && !apply_camera(scratch)) {
-        remember(JPT_CHEAT_FREE_CAMERA, 0);
-        note("Fly / Free Camera off: the camera does not follow the player");
+        /* The launcher's value waits for the camera to follow Anne; an F10 request that cannot start ends. */
+        if (session()->changed[JPT_CHEAT_FREE_CAMERA] < 0) {
+            C.camera_wait = 1;
+        } else {
+            remember(JPT_CHEAT_FREE_CAMERA, 0);
+            note("Fly / Free Camera off: the camera does not follow the player");
+        }
     }
     C.applied = 1;
 }
@@ -352,17 +363,22 @@ void cheats_frame(const dm_world_t* w, uint32_t scratch) {
         C.free_valid = 0;
         C.super_hp = -1.0f;
         C.armed_player = C.armed_ai = 1;
-        remember(JPT_CHEAT_FREE_CAMERA, 0);
-        remember(JPT_CHEAT_NOCLIP, 0);
-        note("another level: Fly / Free Camera and Noclip off, the other cheats stay");
+        C.noclip_epoch++;
+        follow_saved(JPT_CHEAT_FREE_CAMERA);
+        follow_saved(JPT_CHEAT_NOCLIP);
+        note("another level: Fly / Free Camera and Noclip back to the launcher's values, the other cheats stay");
     }
-    if (pending(WORLD_LOAD_PENDING)) C.armed_player = C.armed_ai = 1;
+    if (pending(WORLD_LOAD_PENDING)) {
+        C.armed_player = C.armed_ai = 1;
+        C.noclip_epoch++;
+    }
     should = ch_should_apply(w->place, pending(WORLD_LOAD_PENDING), pending(WORLD_SAVE_PENDING), player() != 0);
     if (C.applied && (!should || !unchanged())) suspend();
     if (!C.applied && should) apply(w->level, scratch);
     apply_flags(should);
     adopt_console_flags(should);
-    if (C.applied && C.want.camera == CH_CAMERA_FREE) free_camera_step(scratch);
+    if (C.applied && C.camera_wait && (C.camera = active_camera()) != 0 && apply_camera(scratch)) C.camera_wait = 0;
+    if (free_camera_on()) free_camera_step(scratch);
     else C.last = 0;
 }
 
@@ -388,15 +404,15 @@ void cheats_world(dm_world_t* w) {
     }
     read_byte(AMMO_FLAGS, AMMO_SHIFT, &w->ammo);
     w->camera_head = camera && ((guest_read32(camera + CAMERA_ANIMATE, &animate) && animate) ||
-                                (C.applied && C.want.camera == CH_CAMERA_FREE && camera == C.camera));
+                                (free_camera_on() && camera == C.camera));
 }
 
 uint32_t cheats_detached_from(uint32_t camera) {
-    return C.applied && C.want.camera == CH_CAMERA_FREE && camera == C.camera ? C.attached : 0;
+    return free_camera_on() && camera == C.camera ? C.attached : 0;
 }
 
 int cheats_take_input(uint32_t sinput) {
-    if (!C.applied || C.want.camera != CH_CAMERA_FREE) return 0;
+    if (!free_camera_on()) return 0;
     C.input.rotate[0] += rdf(sinput + 4);
     C.input.rotate[1] += rdf(sinput + 8);
     C.input.move[0] = rdf(sinput + 12);
@@ -479,13 +495,15 @@ const char* cheats_run(const dm_action_t* a, const char* level, uint32_t scratch
 void cheats_watch(ch_state_t* want, int* free_camera, float* speed_real) {
     uint32_t p = player(), info = p ? speed_info(p) : 0;
     *want = C.want;
-    *free_camera = C.applied && C.want.camera == CH_CAMERA_FREE;
+    *free_camera = free_camera_on();
     *speed_real = info ? rdf(info + PHYSICS_SPEED) : -1.0f;
 }
 
 int cheats_stealth(void) { return C.want.stealth; }
 
 int cheats_noclip(void) { return C.want.noclip; }
+
+unsigned cheats_noclip_epoch(void) { return C.noclip_epoch; }
 
 static int read_byte_at(uint32_t va, uint8_t* out) {
     if (!guest_readable(va, 1)) return 0;

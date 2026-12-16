@@ -2719,9 +2719,10 @@ static void TestCheats(const fs::path& dir) {
 
     // the page shows the saved cheats of the one list, in F10's order
     const std::vector<const jpt_cheat_info_t*> rows = LauncherCheats();
-    const char* labels[] = {"Movement Speed", "Jump Height", "Invulnerability", "Infinite Ammo", "Freeze Dinosaurs", "Super Health"};
+    const char* labels[] = {"Movement Speed", "Jump Height", "Invulnerability", "Infinite Ammo", "Freeze Dinosaurs", "Super Health",
+                            "Noclip", "Stealth Mode", "Fly / Free Camera"};
     const char* keys[] = {"cheat_movement_speed", "cheat_jump_height", "cheat_invulnerability", "cheat_infinite_ammo",
-                          "cheat_freeze_dinosaurs", "cheat_super_health"};
+                          "cheat_freeze_dinosaurs", "cheat_super_health", "cheat_noclip", "cheat_stealth", "cheat_free_camera"};
     CHECK(rows.size() == std::size(labels) && rows.size() == JPT_CHEAT_PERSISTENT_COUNT);
     for (size_t i = 0; i < rows.size() && i < std::size(labels); ++i) {
         CHECK(std::string(rows[i]->label) == labels[i] && std::string(rows[i]->key) == keys[i]);
@@ -2730,7 +2731,7 @@ static void TestCheats(const fs::path& dir) {
     }
     for (const jpt_cheat_info_t* row : rows) {
         const std::string label = row->label;
-        CHECK(label != "Heal" && label != "Teleport" && label != "Level Select" && label != "Fly / Free Camera");
+        CHECK(label != "Heal" && label != "Teleport" && label != "Level Select");
         CHECK(label.find("Coordinates") == std::string::npos && label.find("Third Person") == std::string::npos);
     }
     CHECK(launcher.find("LauncherCheats()") != std::string::npos);
@@ -2760,14 +2761,16 @@ static void TestCheats(const fs::path& dir) {
     for (const jpt_cheat_info_t* row : rows)
         CHECK(defaults.Get(row->key) == jpt_cheat_saved_text(row, row->default_value));
     CHECK(defaults.Get("cheat_movement_speed") == "1" && defaults.Get("cheat_jump_height") == "1");
-    for (const char* key : {"cheat_invulnerability", "cheat_infinite_ammo", "cheat_freeze_dinosaurs", "cheat_super_health"})
+    for (const char* key : {"cheat_invulnerability", "cheat_infinite_ammo", "cheat_freeze_dinosaurs", "cheat_super_health",
+                            "cheat_noclip", "cheat_stealth", "cheat_free_camera"})
         CHECK(defaults.Get(key) == "0");
     const std::vector<int> old_config = CheatValues(fresh);
     for (int i = 0; i < JPT_CHEAT_COUNT; ++i) CHECK(old_config[size_t(i)] == jpt_cheats[i].default_value);
     jpt_config_t config;
     jpt_config_defaults(&config);
     CHECK(config.cheat[JPT_CHEAT_SPEED] == 1 && config.cheat[JPT_CHEAT_JUMP] == 1 && !config.cheat[JPT_CHEAT_INVULNERABLE] &&
-          !config.cheat[JPT_CHEAT_AMMO] && !config.cheat[JPT_CHEAT_FREEZE_AI] && !config.cheat[JPT_CHEAT_SUPER_HEALTH]);
+          !config.cheat[JPT_CHEAT_AMMO] && !config.cheat[JPT_CHEAT_FREEZE_AI] && !config.cheat[JPT_CHEAT_SUPER_HEALTH] &&
+          !config.cheat[JPT_CHEAT_NOCLIP] && !config.cheat[JPT_CHEAT_STEALTH] && !config.cheat[JPT_CHEAT_FREE_CAMERA]);
 
     // Save keeps the values without starting; Play saves the same way
     const fs::path saved = dir / "cheats_saved.ini";
@@ -2777,6 +2780,7 @@ static void TestCheats(const fs::path& dir) {
     s.Set("cheat_jump_height", "2");
     s.SetBool("cheat_invulnerability", true);
     s.SetBool("cheat_super_health", true);
+    s.SetBool("cheat_stealth", true);
     CHECK(s.Dirty() && ReadFile(saved).find("cheat_") == std::string::npos);
     CHECK(s.Save() && !s.Dirty());
     const std::string text = ReadFile(saved);
@@ -2788,7 +2792,8 @@ static void TestCheats(const fs::path& dir) {
           reopened.GetBool("cheat_super_health", false) && !reopened.GetBool("cheat_freeze_dinosaurs", true));
     std::vector<int> runtime = CheatValues(saved);
     CHECK(runtime[JPT_CHEAT_SPEED] == 5 && runtime[JPT_CHEAT_JUMP] == 3 && runtime[JPT_CHEAT_INVULNERABLE] == 1 &&
-          runtime[JPT_CHEAT_AMMO] == 0 && runtime[JPT_CHEAT_FREEZE_AI] == 0 && runtime[JPT_CHEAT_SUPER_HEALTH] == 1);
+          runtime[JPT_CHEAT_AMMO] == 0 && runtime[JPT_CHEAT_FREEZE_AI] == 0 && runtime[JPT_CHEAT_SUPER_HEALTH] == 1 &&
+          runtime[JPT_CHEAT_STEALTH] == 1 && runtime[JPT_CHEAT_NOCLIP] == 0 && runtime[JPT_CHEAT_FREE_CAMERA] == 0);
 
     const fs::path played = dir / "cheats_played.ini";
     WriteFile(played, "settings_version = 3\n");
@@ -2831,7 +2836,7 @@ static void TestCheats(const fs::path& dir) {
           CanonicalCheatValue(*rows[2], "?") == "0");
 
     // actions and the removed options are not settings
-    for (const char* key : {"cheat_heal", "cheat_teleport", "cheat_level_select", "cheat_free_camera", "cheat_fly_free_camera",
+    for (const char* key : {"cheat_heal", "cheat_teleport", "cheat_level_select", "cheat_fly_free_camera",
                             "cheat_show_coordinates", "cheat_third_person"}) {
         CHECK(jpt_default_value(key) == nullptr && !jpt_config_valid(key, "1"));
         CHECK(text.find(key) == std::string::npos);
@@ -2844,7 +2849,7 @@ static void TestCheats(const fs::path& dir) {
     SetLauncherLanguage("pt-BR");
     CHECK(std::string(Tr("Cheats")) == "Trapaças");
     const char* pt[] = {"Velocidade de movimento", "Altura do pulo", "Invulnerabilidade", "Munição infinita",
-                        "Congelar dinossauros", "Supervida"};
+                        "Congelar dinossauros", "Supervida", "Noclip", "Modo Furtivo", "Voo / câmera livre"};
     for (size_t i = 0; i < rows.size() && i < std::size(pt); ++i) {
         CHECK(std::string(Tr(rows[i]->label)) == pt[i]);
         CHECK(HasRow(rows[i]->help) && std::string(Tr(rows[i]->help)) != rows[i]->help);

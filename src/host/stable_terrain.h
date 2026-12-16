@@ -38,6 +38,7 @@ typedef struct {
     unsigned long long pages_redrawn, pages_fallback, pages_left_out;
     unsigned long long gates[STABLE_TERRAIN_GATES];
     unsigned long long polygons_restored, restore_draws, restore_failures, fans_left_out;
+    unsigned long long fans_biased, fans_dropped; /* overlap fans: redrawn at the game's own bias, or left out */
     unsigned materials_triangles, map_side;
     uint32_t points, triangles;
     float map_density;

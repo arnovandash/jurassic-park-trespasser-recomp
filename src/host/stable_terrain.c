@@ -317,10 +317,12 @@ static void log_summary(void) {
              "from the mesh, %u material triangles on a %u grid at %.1f texels/m, %u materials, %llu light updates, "
              "%llu draws of a terrain page outside the mesh redrawn from the materials (%llu drawn by the game, %llu left "
              "out over the host's ground); ground in front of %llu software polygons drawn again from the mesh in %llu draws, %llu "
-             "adaptive fans left out, %llu frames refused it (the game's fans drew there)%s%s%s",
+             "adaptive fans left out, %llu frames refused it (the game's fans drew there); overlap fans at the game's "
+             "depth bias %llu, left out as the mesh could not redraw them %llu%s%s%s",
              s->nodes_drawn, s->polygons_replaced, s->draw_failures, s->stable_batches, s->batches, n.triangles, n.side,
              n.texels_per_metre, n.materials, n.light_updates, s->pages_redrawn, s->pages_fallback, s->pages_left_out,
-             s->polygons_restored, s->restore_draws, s->fans_left_out, s->restore_failures, gates,
+             s->polygons_restored, s->restore_draws, s->fans_left_out, s->restore_failures, s->fans_biased,
+             s->fans_dropped, gates,
              S.refused ? "; off: " : "", S.refused ? S.refusal : "");
 }
 
@@ -1317,24 +1319,31 @@ static unsigned redraw_ranges(const quad_plane_t* planes, unsigned count, index_
     return ranges;
 }
 
-/* The depth the game gave the fan over the plain vertex depth, min(rhw, cap): the overlap pass biases it by 1.0025. */
+/* The depth the game gave the fan over the plain vertex depth, min(rhw, cap): the overlap pass biases it by 1.0025.
+ * A fan clipped at the screen's edge interpolates sz past the cap, so its ratios differ: it takes the game's bias. */
 static int fan_depth_scale(const jpt_render_vertex_t* fan, uint32_t count, float cap, float* scale) {
     double first = 0;
+    int same = 1;
     for (uint32_t i = 0; i < count; ++i) {
         const double z = fmin((double)fan[i].rhw, (double)cap);
         if (!(z > 0)) return 0;
         const double ratio = fan[i].sz / z;
         if (!i) first = ratio;
-        else if (!(fabs(ratio - first) <= 1e-5 * first)) return 0;
+        else if (!(fabs(ratio - first) <= 1e-5 * first)) same = 0;
     }
-    if (!(first >= 1.0 - 1e-6 && first <= REDRAW_DEPTH_MOST)) return 0;
-    *scale = (float)first;
+    if (same && first >= 1.0 - 1e-6 && first <= REDRAW_DEPTH_MOST) {
+        *scale = (float)first;
+        return 1;
+    }
+    *scale = PRERASTERIZED_Z_BIAS;
+    S.stats.fans_biased++;
     return 1;
 }
 
 /* A fan the game draws again over its terrain shows the mesh this frame drew, clipped to the fan's screen polygon at
  * the fan's own depth: the same ground in the same place, never the game's adaptive geometry. Pieces of at most
- * JPT_TERRAIN_CLIP_PLANES edges share their diagonals. */
+ * JPT_TERRAIN_CLIP_PLANES edges share their diagonals. 1 drawn, 0 not a fan the mesh can redraw, -1 the drawer
+ * refused it. */
 static int redraw_surface(uint32_t vertices, uint32_t count, uint32_t device) {
     jpt_render_vertex_t fan[MOST_POLYGON_VERTICES];
     const jpt_terrain_draw_t* frame = &S.native_frame;
@@ -1396,7 +1405,7 @@ static int redraw_surface(uint32_t vertices, uint32_t count, uint32_t device) {
             one.fan = NULL;
             one.first = ranges[r].first;
             one.count = ranges[r].end - ranges[r].first;
-            if (!S.drawer(device, &S.gpu_mesh, &one)) return 0;
+            if (!S.drawer(device, &S.gpu_mesh, &one)) return -1;
             S.stats.nodes_drawn++;
         }
     }
@@ -1644,22 +1653,32 @@ static int fan_gate(int ground, unsigned gate) {
 static int redraw_material(uint32_t vertices, uint32_t count, int page) {
     const uint32_t p = S.current_polygon, device = MEM32(DEVICE_HOLDER);
     if (!p) return fan_gate(page, STABLE_TERRAIN_GATE_FAN_NO_POLYGON);
-    if (!S.covered_count || !S.native_armed || !S.native_ready || S.refused || (!S.frame_valid && !ground_drawn(device)))
-        return fan_gate(page, STABLE_TERRAIN_GATE_FAN_STATE);
     if (count < 3 || count > MOST_POLYGON_VERTICES || !guest_readable(p, 0x7C) || MEM32(p) != count ||
         !MEM8(p + 0x71) || !MEM8(p + 0x73) || MEM32(p + 0x74) != 1)
         return fan_gate(page, STABLE_TERRAIN_GATE_FAN_SHAPE);
+    /* A terrain polygon of this frame: whatever it binds, the game would draw its coarse fan over the mesh. */
+    const int mesh_ground = ground_drawn(device) && S.native_mesh;
+    if (!S.native_armed || !S.native_ready || S.refused ||
+        (!mesh_ground && (!S.covered_count || !S.frame_valid)))
+        return fan_gate(1, STABLE_TERRAIN_GATE_FAN_STATE);
     const uint32_t texture = MEM32(p + 0xC), ring = MEM32(p + 4);
-    if (!texture || covered_slot(texture, device)->epoch != S.scene)
-        return fan_gate(page, STABLE_TERRAIN_GATE_FAN_UNCOVERED);
+    /* The whole mesh lies under this frame's terrain, so no polygon of it needs its texture covered. */
+    if (!mesh_ground && (!texture || covered_slot(texture, device)->epoch != S.scene))
+        return fan_gate(1, STABLE_TERRAIN_GATE_FAN_UNCOVERED);
     if (!ring || !guest_readable(ring, count * 4u) || !fan_of_polygon(p, vertices, count))
         return fan_gate(1, STABLE_TERRAIN_GATE_FAN_RING);
     if (restoring(device)) {
         S.stats.fans_left_out++;
         return 1;
     }
-    if (!redraw_surface(vertices, count, device) && !submit_material(p, NULL, count, vertices))
-        return fan_gate(1, STABLE_TERRAIN_GATE_FAN_DRAW);
+    const int mesh = redraw_surface(vertices, count, device);
+    /* Over the mesh this frame drew, the fan's coarse geometry would cut through the ground in wedges: only a drawer
+     * that refuses the clipped mesh falls back to it. */
+    if (!mesh && ground_drawn(device) && S.native_mesh) {
+        S.stats.fans_dropped++;
+        return 1;
+    }
+    if (mesh <= 0 && !submit_material(p, NULL, count, vertices)) return fan_gate(1, STABLE_TERRAIN_GATE_FAN_DRAW);
     S.stats.polygons_replaced++;
     return 1;
 }
@@ -1715,7 +1734,7 @@ static int page_draw(uint32_t vertices, uint32_t count) {
         S.stats.pages_fallback++;
         return 0;
     }
-    if (redraw_surface(vertices, count, device) || screen_material(vertices, count, device)) {
+    if (redraw_surface(vertices, count, device) > 0 || screen_material(vertices, count, device)) {
         S.stats.pages_redrawn++;
         return 1;
     }

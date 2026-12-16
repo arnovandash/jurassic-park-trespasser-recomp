@@ -63,7 +63,7 @@ inline constexpr GameplayItem kGameplayOrder[] = {
 inline constexpr char kCheatsPageSubtitle[] = "Optional gameplay modifiers";
 inline constexpr char kCheatsHelp[] =
     "Press F10 while playing to open the Cheats menu. Changes made there apply only to the current session: the values "
-    "below are what every session starts with. Heal, Teleport, Level Select, Fly / Free Camera, Noclip and Stealth Mode are only in that menu.";
+    "below are what every session starts with. Heal, Teleport and Level Select are only in that menu.";
 
 // The cheats the page shows, in F10's order: the saved ones of jpt_cheats.h.
 std::vector<const jpt_cheat_info_t*> LauncherCheats();

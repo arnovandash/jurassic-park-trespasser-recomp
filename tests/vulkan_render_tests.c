@@ -2664,6 +2664,8 @@ enum { TERRAIN_GUEST, TERRAIN_MESH, TERRAIN_OTHER_SERIAL, TERRAIN_PAST_END, TERR
 
 /* STABLE-WORLD-E7B4C9: the patch and an opaque wall crossing it, the patch from the mesh buffers or as the guest's
  * pre-transformed polygons; 0 when the frame could not be read. */
+static int s_terrain_wall = 1;
+
 static int terrain_frame(jpt_vk_renderer_t* r, const terrain_fixture_t* f, uint64_t texture, unsigned how, int* drawn,
                          uint8_t* rgba) {
     static jpt_render_vertex_t v[TF_POINTS];
@@ -2706,7 +2708,7 @@ static int terrain_frame(jpt_vk_renderer_t* r, const terrain_fixture_t* f, uint6
     st.has_texture = 0;
     set_quad(wall, 100, 110, 220, 200, .1f / .45f, 0xFF203018u);
     for (unsigned i = 0; i < 4; i++) wall[i].rhw = .1f / .45f;
-    jpt_vk_renderer_draw(r, &st, JPT_PRIM_TRIANGLEFAN, wall, 4, NULL, NULL, 0);
+    if (s_terrain_wall) jpt_vk_renderer_draw(r, &st, JPT_PRIM_TRIANGLEFAN, wall, 4, NULL, NULL, 0);
     return jpt_vk_renderer_end_and_present(r) && jpt_vk_renderer_readback_rgba(r, rgba, &w, &h, 320u * 240u * 4u) && w == 320 &&
            h == 240;
 }
@@ -2732,6 +2734,7 @@ static int terrain_fan_frame(void* ctx, const jpt_render_vertex_t* fan, const jp
 static void run_stable_terrain_fixture(uint32_t msaa) {
     static terrain_fixture_t f;
     static uint8_t guest[320 * 240 * 4], mesh[320 * 240 * 4], wall[320 * 240 * 4];
+    static uint8_t bare[320 * 240 * 4], bare_ao[320 * 240 * 4];
     const uint32_t pixels = 320u * 240u;
     uint32_t full = 0, walled = 0, clipped = 0, different = 0, covered_guest = 0, covered_mesh = 0;
     jpt_render_tex_desc_t td;
@@ -2763,25 +2766,51 @@ static void run_stable_terrain_fixture(uint32_t msaa) {
     for (uint32_t serial = 1; texture && serial <= 2; serial++) {
         tf_init(&f, serial);
         CHECK(jpt_vk_renderer_terrain_mesh(r, &f.mesh), "terrain mesh of serial %u in GPU buffers", serial);
-        for (int i = 0; i < 2; i++) {
-            const int ao = i ? JPT_AO_MEDIUM : JPT_AO_OFF;
-            jpt_vk_renderer_set_ao_params(r, ao, .577f, 1);
-            drawn = 0;
-            CHECK(terrain_frame(r, &f, texture, TERRAIN_GUEST, &drawn, guest) &&
-                      terrain_frame(r, &f, texture, TERRAIN_MESH, &drawn, mesh) && drawn,
-                  "terrain of serial %u drawn (MSAA %u, AO %d)", serial, msaa, ao);
-            tf_compare(guest, mesh, pixels, (uint32_t)guest[0] | (uint32_t)guest[1] << 8 | (uint32_t)guest[2] << 16, 24,
-                       &different, &covered_guest, &covered_mesh);
-            printf("vulkan_render_tests: terrain serial %u MSAA %u AO %d: %u of %u guest pixels covered, %u differ\n", serial,
-                   msaa, ao, covered_mesh, covered_guest, different);
-            CHECK(covered_guest > pixels / 8u, "the guest's terrain polygons cover only %u pixels", covered_guest);
-            CHECK(different * 100u <= covered_guest, "terrain serial %u (MSAA %u, AO %d): %u pixels differ from the guest's",
-                  serial, msaa, ao, different);
-            CHECK((covered_mesh > covered_guest ? covered_mesh - covered_guest : covered_guest - covered_mesh) * 100u <=
-                      covered_guest,
-                  "terrain coverage %u against %u", covered_mesh, covered_guest);
-            if (!i) full = covered_mesh;
-        }
+        jpt_vk_renderer_set_ao_params(r, JPT_AO_OFF, .577f, 1);
+        drawn = 0;
+        CHECK(terrain_frame(r, &f, texture, TERRAIN_GUEST, &drawn, guest) &&
+                  terrain_frame(r, &f, texture, TERRAIN_MESH, &drawn, mesh) && drawn,
+              "terrain of serial %u drawn (MSAA %u)", serial, msaa);
+        tf_compare(guest, mesh, pixels, (uint32_t)guest[0] | (uint32_t)guest[1] << 8 | (uint32_t)guest[2] << 16, 24,
+                   &different, &covered_guest, &covered_mesh);
+        printf("vulkan_render_tests: terrain serial %u MSAA %u: %u of %u guest pixels covered, %u differ\n", serial, msaa,
+               covered_mesh, covered_guest, different);
+        CHECK(covered_guest > pixels / 8u, "the guest's terrain polygons cover only %u pixels", covered_guest);
+        CHECK(different * 100u <= covered_guest, "terrain serial %u (MSAA %u): %u pixels differ from the guest's", serial,
+              msaa, different);
+        CHECK((covered_mesh > covered_guest ? covered_mesh - covered_guest : covered_guest - covered_mesh) * 100u <=
+                  covered_guest,
+              "terrain coverage %u against %u", covered_mesh, covered_guest);
+        full = covered_mesh;
+        /* The ground alone, as the wall in front of it takes occlusion of its own. Only pixels inside the ground are
+         * compared: the blur may touch the cleared background beside a silhouette. */
+        s_terrain_wall = 0;
+        drawn = 0;
+        CHECK(terrain_frame(r, &f, texture, TERRAIN_MESH, &drawn, bare) && drawn,
+              "bare terrain mesh of serial %u (MSAA %u)", serial, msaa);
+        jpt_vk_renderer_set_ao_params(r, JPT_AO_MEDIUM, .577f, 1);
+        drawn = 0;
+        CHECK(terrain_frame(r, &f, texture, TERRAIN_MESH, &drawn, bare_ao) &&
+                  terrain_frame(r, &f, texture, TERRAIN_MESH, &drawn, bare_ao) && drawn,
+              "bare terrain mesh of serial %u with AO (MSAA %u)", serial, msaa);
+        s_terrain_wall = 1;
+        unsigned checked = 0, darkened = 0, first = 0;
+        for (int y = 1; y < 239; ++y)
+            for (int x = 1; x < 319; ++x) {
+                const unsigned at = 4u * (unsigned)(y * 320 + x);
+                int inside = 1;
+                for (int dy = -1; dy <= 1; ++dy)
+                    for (int dx = -1; dx <= 1; ++dx)
+                        if (!memcmp(bare + 4u * (unsigned)((y + dy) * 320 + x + dx), bare, 3)) inside = 0;
+                if (!inside) continue;
+                ++checked;
+                if (memcmp(bare + at, bare_ao + at, 4) && !darkened++) first = at;
+            }
+        printf("vulkan_render_tests: terrain serial %u MSAA %u: %u pixels inside the ground checked with AO\n", serial, msaa,
+               checked);
+        CHECK(checked > 200u, "only %u pixels inside the ground", checked);
+        CHECK(darkened == 0, "AO never darkens the terrain mesh of serial %u (MSAA %u): %u pixels, first at %u,%u (%u to %u)",
+              serial, msaa, darkened, first / 4u % 320u, first / 4u / 320u, bare[first], bare_ao[first]);
     }
     jpt_vk_renderer_set_ao_params(r, JPT_AO_OFF, .577f, 1);
     if (texture) {
@@ -2902,6 +2931,16 @@ static void run_material_fan_fixture(void) {
             CHECK(p[0] > 200 && p[1] < 32 && p[2] < 32,
                   "Vulkan terrain top layer stays opaque at mip (%d): %u,%u,%u", is_small, p[0], p[1], p[2]);
         }
+    }
+    jpt_vk_renderer_set_ao_params(r, JPT_AO_OFF, .577f, 1);
+    for (int repeats = 0; repeats < 2; ++repeats) {
+        tf_mip_fixture_t edge;
+        static uint8_t frame[320 * 240 * 4];
+        tf_edge_fixture_init(&edge, repeats);
+        CHECK(material_fan_frame(r, &edge.material, edge.fan, 4, 0, frame), "Vulkan terrain tile edge frame (%d)", repeats);
+        const uint8_t* p = frame + 4u * (120u * 320u + 1u);
+        CHECK(repeats ? p[2] > 60 : p[0] > 200 && p[2] < 32,
+              "Vulkan terrain tile edge (repeats %d): red %u, blue %u", repeats, p[0], p[2]);
     }
     CHECK(!jpt_vk_renderer_validation_errors(r), "Vulkan native fan validation");
     jpt_vk_renderer_destroy(r);

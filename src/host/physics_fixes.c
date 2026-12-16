@@ -73,6 +73,7 @@ static unsigned s_escapes_logged, s_recoveries_logged;
 static unsigned long long s_recoveries, s_passive_steps, s_active_steps;
 static nc_memory_t s_noclip[PELVIS_COUNT];
 static unsigned s_noclip_logged;
+static unsigned s_noclip_epoch;
 
 static float rdf(uint32_t va) { return *(const float*)ADDR(va); }
 
@@ -181,6 +182,10 @@ void physics_fixes_summary(void) {
 static void noclip_before(uint32_t me, uint32_t state, int alive) {
     nc_memory_t* m = &s_noclip[me];
     uint32_t biotag = PELVIS_BIOTAG + PELVIS_BIOTAG_STRIDE * me;
+    if (s_noclip_epoch != cheats_noclip_epoch()) {
+        s_noclip_epoch = cheats_noclip_epoch();
+        for (unsigned i = 0; i < PELVIS_COUNT; i++) s_noclip[i].valid = 0;
+    }
     if (!cheats_noclip() || !alive) {
         m->valid = 0;
         s_noclip_logged = 0;

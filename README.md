@@ -146,10 +146,10 @@ Press **F10** in a level or from the main menu.
 
 | Cheat | Scope |
 |---|---|
-| Movement Speed (0.5x to 10x), Jump Height (0.5x to 5x), Invulnerability, Infinite Ammo, Freeze Dinosaurs, Super Health | Saved in the launcher's Cheats page as the starting value; F10 changes them for the running session only |
-| Health (fill), Noclip, Stealth, Teleport, Level Select, Free Camera | Session only (F10), start Off in every run |
+| Movement Speed (0.5x to 10x), Jump Height (0.5x to 5x), Invulnerability, Infinite Ammo, Freeze Dinosaurs, Super Health, Noclip, Stealth Mode, Fly / Free Camera | Saved in the launcher's Cheats page as the starting value (Off by default); F10 changes them for the running session only |
+| Health (fill), Teleport, Level Select | Actions in F10 |
 
-Free Camera and Noclip return to normal in another level or the main menu, and a save never keeps a cheat.
+Free Camera and Noclip go back to the launcher's value in another level or the main menu, and a save never keeps a cheat.
 
 The game's own cheat console (**Ctrl+F11** in a level) and original level selection (**Ctrl+Shift+Q+W** in the main menu) are separate from F10 and run the retail code ([Controls](docs/CONTROLS.md)); they are restored from the game's own code. Ctrl+F12 does nothing in a player build.
 

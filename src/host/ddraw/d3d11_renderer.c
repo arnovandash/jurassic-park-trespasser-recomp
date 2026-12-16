@@ -3604,7 +3604,9 @@ static void flush(void) {
     has_depth = dev->target->zbuffer != NULL;
     writes_depth = has_depth && dev->render[D3DRENDERSTATE_ZENABLE] != D3DZB_FALSE && dev->render[D3DRENDERSTATE_ZWRITEENABLE];
     d3dt_draw_constants((const uint32_t*)dev->render, &dc);
-    if (R.ao.marking && !writes_depth) dc.flags |= D3D11_PS_AO_CLOSED;
+    /* The full-detail ground's creases, which the game's coarser adaptive mesh smoothed, would darken as lines; its
+     * depth still occludes everything else. */
+    if (R.ao.marking && (!writes_depth || terrain)) dc.flags |= D3D11_PS_AO_CLOSED;
     if (writes_depth && dev->render[D3DRENDERSTATE_ALPHABLENDENABLE] &&
         dev->render[D3DRENDERSTATE_SRCBLEND] == D3DBLEND_SRCALPHA && dev->render[D3DRENDERSTATE_DESTBLEND] == D3DBLEND_INVSRCALPHA)
         dc.flags |= D3D11_PS_BLEND_CLEAR;

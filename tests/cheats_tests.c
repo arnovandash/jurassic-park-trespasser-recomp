@@ -239,9 +239,13 @@ static void test_central_list(void) {
             CHECK(info->default_value == 0 && !info->choices, "%s starts Off", info->label);
         }
     }
-    CHECK(saved_count == JPT_CHEAT_PERSISTENT_COUNT, "six cheats are saved");
-    CHECK(jpt_cheats[JPT_CHEAT_FREE_CAMERA].key == NULL && !jpt_cheat_is_saved(&jpt_cheats[JPT_CHEAT_FREE_CAMERA]),
-          "Fly / Free Camera is a mode of the running level: F10 only");
+    CHECK(saved_count == JPT_CHEAT_PERSISTENT_COUNT && saved_count == 9, "nine cheats are saved");
+    CHECK(jpt_cheat_is_saved(&jpt_cheats[JPT_CHEAT_FREE_CAMERA]) &&
+              !strcmp(jpt_cheats[JPT_CHEAT_FREE_CAMERA].key, JPT_KEY_CHEAT_FREE_CAMERA),
+          "Fly / Free Camera is saved by the launcher");
+    for (int i = 0; i < JPT_CHEAT_COUNT; i++)
+        if (jpt_cheats[i].kind == JPT_CHEAT_ACTION)
+            CHECK(!jpt_cheat_is_saved(&jpt_cheats[i]), "%s is an action: F10 only", jpt_cheats[i].label);
 }
 
 static void test_choice_lists(void) {
@@ -384,14 +388,24 @@ static void test_noclip_and_stealth_cheats(void) {
     CHECK(JPT_CHEAT_SUPER_HEALTH + 1 == JPT_CHEAT_NOCLIP && JPT_CHEAT_NOCLIP + 1 == JPT_CHEAT_STEALTH &&
               JPT_CHEAT_STEALTH + 1 == JPT_CHEAT_TELEPORT,
           "F10 lists Noclip and Stealth Mode after Super Health, before Teleport");
-    CHECK(!jpt_cheat_is_saved(noclip) && !jpt_cheat_is_saved(stealth) && !noclip->key && !stealth->key,
-          "like Fly / Free Camera they are F10 only: never saved, so every run starts Off");
+    CHECK(jpt_cheat_is_saved(noclip) && jpt_cheat_is_saved(stealth) && !strcmp(noclip->key, JPT_KEY_CHEAT_NOCLIP) &&
+              !strcmp(stealth->key, JPT_KEY_CHEAT_STEALTH),
+          "like Fly / Free Camera the launcher saves them, Off by default");
 
     memset(on_every_row, 0, sizeof on_every_row);
     on_every_row[JPT_CHEAT_NOCLIP] = on_every_row[JPT_CHEAT_STEALTH] = on_every_row[JPT_CHEAT_FREE_CAMERA] = 1;
     jpt_cheat_session_start(&session, on_every_row);
-    CHECK(!jpt_cheat_effective(&session, JPT_CHEAT_NOCLIP) && !jpt_cheat_effective(&session, JPT_CHEAT_STEALTH),
-          "whatever a settings array holds, a session starts with both Off");
+    CHECK(jpt_cheat_effective(&session, JPT_CHEAT_NOCLIP) && jpt_cheat_effective(&session, JPT_CHEAT_STEALTH) &&
+              jpt_cheat_effective(&session, JPT_CHEAT_FREE_CAMERA),
+          "saved On: the session starts with them On");
+    ch_from_session(&s, &session);
+    CHECK(s.noclip && s.stealth && s.camera == CH_CAMERA_FREE, "and the state the host applies has them");
+    jpt_cheat_set(&session, JPT_CHEAT_NOCLIP, 0);
+    CHECK(!jpt_cheat_effective(&session, JPT_CHEAT_NOCLIP) && session.saved[JPT_CHEAT_NOCLIP] == 1,
+          "F10 turns a saved Noclip off for the session only");
+    jpt_cheat_set(&session, JPT_CHEAT_NOCLIP, session.saved[JPT_CHEAT_NOCLIP]);
+    CHECK(session.changed[JPT_CHEAT_NOCLIP] < 0 && jpt_cheat_effective(&session, JPT_CHEAT_NOCLIP),
+          "another level puts it back to the launcher's value");
 
     jpt_cheat_session_start(&session, NULL);
     ch_init(&s);
@@ -423,7 +437,7 @@ static void test_noclip_and_stealth_cheats(void) {
     CHECK(!ch_level_seen(&s, DM_PLACE_LEVEL, "BE") && s.noclip, "the same level keeps Noclip");
     CHECK(!ch_level_seen(&s, DM_PLACE_NONE, "") && s.noclip, "a dialog over the level too");
     CHECK(ch_level_seen(&s, DM_PLACE_LEVEL, "IT") && !s.noclip && s.stealth,
-          "another level ends Noclip; Stealth Mode holds no guest state and stays");
+          "another level ends an F10 Noclip (the host then follows the saved value); Stealth Mode stays");
     s.noclip = 1;
     CHECK(ch_level_seen(&s, DM_PLACE_MAIN_MENU, "") && !s.noclip, "the main menu ends Noclip too");
 
@@ -495,7 +509,7 @@ static void test_saved_and_session(void) {
               jpt_cheats[i].label);
     CHECK(jpt_cheat_format_saved(line, sizeof line, &s) &&
               !strcmp(line, "Movement Speed 1.0x, Jump Height 1.0x, Invulnerability Off, Infinite Ammo Off, Freeze "
-                            "Dinosaurs Off, Super Health Off"),
+                            "Dinosaurs Off, Super Health Off, Noclip Off, Stealth Mode Off, Fly / Free Camera Off"),
           "the log line: %s", line);
 
     saved_from(saved, on);
@@ -506,7 +520,9 @@ static void test_saved_and_session(void) {
               jpt_cheat_effective(&s, JPT_CHEAT_SUPER_HEALTH) == 1,
           "saved On shows On");
     CHECK(jpt_cheat_effective(&s, JPT_CHEAT_FREEZE_AI) == 0, "saved Off shows Off");
-    CHECK(jpt_cheat_effective(&s, JPT_CHEAT_FREE_CAMERA) == 0, "the free camera never starts On");
+    CHECK(jpt_cheat_effective(&s, JPT_CHEAT_FREE_CAMERA) == 0 && jpt_cheat_effective(&s, JPT_CHEAT_NOCLIP) == 0 &&
+              jpt_cheat_effective(&s, JPT_CHEAT_STEALTH) == 0,
+          "a file without their keys starts Noclip, Stealth Mode and the free camera Off");
     CHECK(jpt_cheat_format_saved(line, sizeof line, &s) && strstr(line, "Movement Speed 5.0x") &&
               strstr(line, "Jump Height 2.0x") && strstr(line, "Invulnerability On") && strstr(line, "Freeze Dinosaurs Off"),
           "the log line: %s", line);
@@ -542,10 +558,12 @@ static void test_saved_and_session(void) {
 static void test_saved_validation(void) {
     static const char* const bad[] = { JPT_KEY_CHEAT_MOVEMENT_SPEED, "4", JPT_KEY_CHEAT_JUMP_HEIGHT, "fast",
                                        JPT_KEY_CHEAT_INVULNERABILITY, "banana", JPT_KEY_CHEAT_INFINITE_AMMO, "2",
-                                       JPT_KEY_CHEAT_SUPER_HEALTH, "", JPT_KEY_CHEAT_FREEZE_DINOSAURS, "nan", NULL };
+                                       JPT_KEY_CHEAT_SUPER_HEALTH, "", JPT_KEY_CHEAT_FREEZE_DINOSAURS, "nan",
+                                       JPT_KEY_CHEAT_NOCLIP, "2", JPT_KEY_CHEAT_STEALTH, "maybe",
+                                       JPT_KEY_CHEAT_FREE_CAMERA, "-1", NULL };
     static const char* const spelled[] = { JPT_KEY_CHEAT_MOVEMENT_SPEED, "2.0", JPT_KEY_CHEAT_JUMP_HEIGHT, "0.50",
                                            JPT_KEY_CHEAT_INVULNERABILITY, "YES", NULL };
-    static const char* const unsaved[] = { "cheat_heal", "cheat_teleport", "cheat_level_select", "cheat_free_camera",
+    static const char* const unsaved[] = { "cheat_heal", "cheat_teleport", "cheat_level_select",
                                            "cheat_fly_free_camera", "cheat_show_coordinates", "cheat_third_person" };
     int saved[JPT_CHEAT_COUNT], wild[JPT_CHEAT_COUNT];
     jpt_config_t c;

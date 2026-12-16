@@ -17,18 +17,19 @@
 #define TN_BIN_SIDE 256u
 #define TN_ROW 1024u
 #define TN_LIGHT_UNSET 0xFFu
+#define TN_TILE_SLACK (1.0 / 1024.0)
 #define TN_TRIANGLE_TABLE_MOST 16384u /* the triangle map is one texture: its height is the largest side D3D11 allows */
 
 typedef struct {
     float ux, uy, uc, vx, vy, vc;
     float slot;  /* the material's slice, negative when the triangle is unusable */
-    float flags;
-    float xy[6], pad[2];
+    float flags; /* 1: u stays inside tile[0]; 2: v inside tile[1]; a clear bit repeats */
+    float xy[6], tile[2];
 } tn_affine_t;
 
 JPT_STATIC_ASSERT(sizeof(float) == 4 && sizeof(tn_affine_t) == 64 &&
                   offsetof(tn_affine_t, slot) == 24 && offsetof(tn_affine_t, xy) == 32 &&
-                  offsetof(tn_affine_t, pad) == 56, terrain_affine_rgba32f_layout);
+                  offsetof(tn_affine_t, tile) == 56, terrain_affine_rgba32f_layout);
 
 struct terrain_native {
     terrain_native_source_t source;
@@ -222,6 +223,12 @@ static int index_triangles(terrain_native_t* n) {
     return 1;
 }
 
+static int one_tile(const double uv[3], float* tile) {
+    const double first = floor(fmin(uv[0], fmin(uv[1], uv[2])) + TN_TILE_SLACK);
+    *tile = (float)first;
+    return fmax(uv[0], fmax(uv[1], uv[2])) <= first + 1.0 + TN_TILE_SLACK;
+}
+
 static int rasterize(terrain_native_t* n, const jpt_wtd_info_t* mapping) {
     const float* w2q = mapping->world_to_quad;
     const uint32_t triangles = n->source.triangle_count;
@@ -264,6 +271,7 @@ static int rasterize(terrain_native_t* n, const jpt_wtd_info_t* mapping) {
         a->vy = (float)(((x[1] - x[0]) * (v[2] - v[0]) - (x[2] - x[0]) * (v[1] - v[0])) / d);
         a->vc = (float)(v[0] - a->vx * x[0] - a->vy * y[0]);
         a->slot = (float)slot_of[t->texture];
+        a->flags = (float)((one_tile(u, &a->tile[0]) ? 1 : 0) | (one_tile(v, &a->tile[1]) ? 2 : 0));
         for (unsigned k = 0; k < 3; ++k) {
             const unsigned j = d > 0 ? k : 2u - k;
             a->xy[2 * k] = (float)x[j];

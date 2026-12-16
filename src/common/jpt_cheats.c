@@ -33,13 +33,13 @@ const jpt_cheat_info_t jpt_cheats[JPT_CHEAT_COUNT] = {
     { JPT_CHEAT_HEAL, JPT_CHEAT_ACTION, NULL, "Heal", "Anne's health back to her maximum, once.", 0, NULL, 0 },
     { JPT_CHEAT_SUPER_HEALTH, JPT_CHEAT_TOGGLE, JPT_KEY_CHEAT_SUPER_HEALTH, "Super Health",
       "Four times Anne's normal maximum health, and full. Saves keep the normal maximum.", 0, NULL, 0 },
-    { JPT_CHEAT_NOCLIP, JPT_CHEAT_TOGGLE, NULL, "Noclip",
+    { JPT_CHEAT_NOCLIP, JPT_CHEAT_TOGGLE, JPT_KEY_CHEAT_NOCLIP, "Noclip",
       "Walk through walls and geometry. Anne stays where Noclip ends.", 0, NULL, 0 },
-    { JPT_CHEAT_STEALTH, JPT_CHEAT_TOGGLE, NULL, "Stealth Mode",
+    { JPT_CHEAT_STEALTH, JPT_CHEAT_TOGGLE, JPT_KEY_CHEAT_STEALTH, "Stealth Mode",
       "Creatures keep acting but no longer notice Anne.", 0, NULL, 0 },
     { JPT_CHEAT_TELEPORT, JPT_CHEAT_ACTION, NULL, "Teleport", "Moves Anne to the coordinates entered.", 0, NULL, 0 },
     { JPT_CHEAT_LEVEL_SELECT, JPT_CHEAT_ACTION, NULL, "Level Select", "Loads another level.", 0, NULL, 0 },
-    { JPT_CHEAT_FREE_CAMERA, JPT_CHEAT_TOGGLE, NULL, "Fly / Free Camera",
+    { JPT_CHEAT_FREE_CAMERA, JPT_CHEAT_TOGGLE, JPT_KEY_CHEAT_FREE_CAMERA, "Fly / Free Camera",
       "A camera that moves on its own while Anne stays where she is.", 0, NULL, 0 },
 };
 

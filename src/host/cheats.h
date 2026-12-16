@@ -34,6 +34,8 @@ void cheats_before_pelvis(void);
 void cheats_watch(ch_state_t* want, int* free_camera, float* speed_real);
 /* Noclip: 1 while lateral contacts must not stop Anne (noclip.c). */
 int cheats_noclip(void);
+/* Changes with every level and load: a speed Noclip remembered from before belongs to another world. */
+unsigned cheats_noclip_epoch(void);
 /* Stealth Mode: 1 while the animals must not notice Anne. */
 int cheats_stealth(void);
 /* Around a perception update (CBrain::Influences, SeenByNearest): Anne's AI infos carry the game's ignore bit, so no

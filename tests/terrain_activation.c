@@ -386,8 +386,31 @@ static uint32_t brute_point_colour(const jpt_terrain_materials_t* m, double x, d
     return 0;
 }
 
+/* An axis marked as one tile must keep all three corners inside it; a level has both kinds of axis. */
+static void check_material_tiles(const jpt_terrain_materials_t* m) {
+    unsigned single = 0, repeating = 0, outside = 0;
+    for (uint32_t t = 0; t < m->triangles; ++t) {
+        const float* a = m->affine + 16u * t;
+        if (a[6] < 0) continue;
+        for (unsigned axis = 0; axis < 2; ++axis) {
+            if (!((unsigned)a[7] & (1u << axis))) {
+                ++repeating;
+                continue;
+            }
+            ++single;
+            const float* uv = a + 3u * axis;
+            for (unsigned k = 0; k < 3; ++k) {
+                const double at = uv[0] * a[8 + 2 * k] + uv[1] * a[9 + 2 * k] + uv[2];
+                if (at < a[14 + axis] - .01 || at > a[14 + axis] + 1.01) ++outside;
+            }
+        }
+    }
+    CHECK(single > 0 && repeating > 0 && outside == 0);
+}
+
 /* Every triangle's bin lists must hold it, and the bins must compose exactly what every triangle composes. */
 static void check_material_grid(const jpt_terrain_materials_t* m) {
+    check_material_tiles(m);
     const double width = (double)m->cell * m->side / m->bin_side;
     unsigned listed = 0, missing = 0, probes = 0;
     uint32_t seed = 0x9E3779B9u;
@@ -825,10 +848,29 @@ static void hill_redraw(uint32_t polygon, const uint32_t grid[9]) {
     const uint32_t previous = stable_terrain_set_polygon(polygon);
     CHECK(stable_terrain_skip_draw(ST_TL_FAN, ST_TL_FVF, buffer, 3));
     finish_redraw(1);
+    CHECK(!memcmp(fan, (const void*)ADDR(buffer), sizeof fan));
+    /* Clipped at the screen's edge, a fan interpolates sz past the depth cap and its ratios differ: the mesh still
+     * redraws it, at the game's bias, and the fan's coarse geometry never cuts through the ground. */
+    jpt_render_vertex_t edge[3];
+    stable_terrain_stats_t edge_before, edge_after;
+    memcpy(edge, fan, sizeof edge);
+    edge[1].sz = edge[1].rhw * .97f;
+    memcpy((void*)ADDR(buffer), edge, sizeof edge);
+    secondary = edge;
+    clipped_count = 0;
+    stable_terrain_stats(&edge_before);
+    CHECK(stable_terrain_skip_draw(ST_TL_FAN, ST_TL_FVF, buffer, 3));
+    stable_terrain_stats(&edge_after);
+    if (!refuse_mesh && !no_clip_distance) {
+        CHECK(clipped_count > 0 && edge_after.fans_biased == edge_before.fans_biased + 1 &&
+              edge_after.fans_dropped == edge_before.fans_dropped);
+        for (unsigned k = 0; k < clipped_count; ++k) CHECK(clipped[k].depth_scale == 1.0025f);
+    }
+    finish_redraw(1);
     stable_terrain_set_polygon(previous);
     secondary = NULL;
     secondary_xy = NULL;
-    CHECK(redraws == before + 1 && !memcmp(fan, (const void*)ADDR(buffer), sizeof fan));
+    CHECK(redraws == before + 2 && !memcmp(edge, (const void*)ADDR(buffer), sizeof edge));
 }
 
 static uint32_t route_polygon;
@@ -1240,8 +1282,11 @@ static void slope_redraw(uint32_t polygon, const uint32_t vertices[5], const jpt
     secondary_xy = slope_corners[part - 1];
     secondary_count = count;
     clipped_count = 0;
+    /* Over the mesh this frame drew, a terrain polygon of a texture the batch did not bind is redrawn from the mesh
+     * too: the game would draw its coarse fan over the ground. Without the mesh it stays the game's. */
     MEM32(polygon + 0xC) = texture + 4;
-    CHECK(!stable_terrain_skip_draw(ST_TL_FAN, ST_TL_FVF, buffer, count));
+    CHECK(stable_terrain_skip_draw(ST_TL_FAN, ST_TL_FVF, buffer, count) == !no_clip_distance);
+    if (!no_clip_distance) finish_redraw(0);
     MEM32(polygon + 0xC) = texture;
     MEM32(GVA(0x006D0E9C)) = ST_DEVICE + 1;
     CHECK(!stable_terrain_skip_draw(ST_TL_FAN, ST_TL_FVF, buffer, count));
@@ -1261,7 +1306,8 @@ static void slope_redraw(uint32_t polygon, const uint32_t vertices[5], const jpt
     }
     stable_terrain_set_polygon(previous);
     secondary = NULL;
-    CHECK(redraws == before + (part == 2 ? 2u : 1u) && !memcmp(fan, (const void*)ADDR(buffer), count * sizeof *fan));
+    CHECK(redraws == before + (part == 2 ? 2u : 1u) + (no_clip_distance ? 0u : 1u) &&
+          !memcmp(fan, (const void*)ADDR(buffer), count * sizeof *fan));
     if (!failures && !no_clip_distance) slope_samples(face, composite, part);
 }
 
@@ -1278,7 +1324,8 @@ static void slope_page(uint32_t polygon, const uint32_t vertices[5], const jpt_r
     secondary_count = count;
     clipped_count = 0;
     MEM32(GVA(0x006D210C)) = page;
-    /* Each way the overlap path lets the page go is counted; a split polygon is the shape gate. */
+    /* Each way the overlap path lets the page go is counted; a split polygon is the shape gate. Over the mesh, an
+     * uncovered texture no longer lets it go: the overlap path redraws the mesh itself. */
     static const unsigned escape_gates[4] = { STABLE_TERRAIN_GATE_FAN_NO_POLYGON, STABLE_TERRAIN_GATE_FAN_UNCOVERED,
                                               STABLE_TERRAIN_GATE_FAN_SHAPE, STABLE_TERRAIN_GATE_FAN_SHAPE };
     for (unsigned escape = 0; escape < 4; ++escape) {
@@ -1287,11 +1334,14 @@ static void slope_page(uint32_t polygon, const uint32_t vertices[5], const jpt_r
         if (escape == 1) MEM32(polygon + 0xC) = texture + 4;
         if (escape == 2) MEM32(polygon) = count + 1;
         if (escape == 3) MEM8(polygon + 0x73) = 0;
+        const int from_mesh = escape == 1 && !no_clip_distance;
         stable_terrain_stats(&gate_before);
         CHECK(stable_terrain_skip_draw(ST_TL_FAN, ST_TL_FVF, buffer, count));
         stable_terrain_stats(&gate_after);
-        CHECK(gate_after.gates[escape_gates[escape]] == gate_before.gates[escape_gates[escape]] + 1u &&
-              gate_after.pages_redrawn == gate_before.pages_redrawn + 1u);
+        const unsigned gated = from_mesh ? 0u : 1u;
+        CHECK(gate_after.gates[escape_gates[escape]] == gate_before.gates[escape_gates[escape]] + gated &&
+              gate_after.pages_redrawn == gate_before.pages_redrawn + gated &&
+              gate_after.polygons_replaced == gate_before.polygons_replaced + (from_mesh ? 1u : 0u));
         finish_redraw(0);
         MEM32(polygon + 0xC) = texture;
         MEM32(polygon) = count;

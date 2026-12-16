@@ -203,10 +203,12 @@ Free Camera: WASD or the left stick moves, the mouse or the right stick looks, S
 down, Shift or LB is faster.
 
 The launcher's Cheats page sets what every session starts with: Movement Speed, Jump Height, Invulnerability, Infinite
-Ammo, Freeze Dinosaurs and Super Health (see [LAUNCHER](LAUNCHER.md)). F10 shows those values and changes them for the
+Ammo, Freeze Dinosaurs, Super Health, Noclip, Stealth Mode and Fly / Free Camera, all Off by default (see
+[LAUNCHER](LAUNCHER.md)). F10 shows those values and changes them for the
 running session only; the settings file is never written from the game, and the next start uses the saved values again.
-Heal, Teleport, Level Select, Fly / Free Camera, Noclip and Stealth Mode are F10 only and start Off in every run. Free Camera and
-Noclip go back to normal in another level or in the main menu; the other cheats stay for the session. While a menu of the game is open (and whenever it saves or loads)
+Heal, Teleport and Level Select are F10 only. Free Camera and Noclip go back to the launcher's value in another level or
+in the main menu; the other cheats stay for the session. Saved On, Free Camera starts once the level's camera follows
+Anne. While a menu of the game is open (and whenever it saves or loads)
 the game has its own values, so a save never keeps a cheat.
 
 ## Gamepad
