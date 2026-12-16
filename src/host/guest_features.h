@@ -17,6 +17,8 @@ void guest_features_configure(const jpt_config_t* cfg);
 void guest_features_install(void);
 void geometry_guest_install(void);
 void geometry_guest_hotkey(const char* source, int gameplay, int hardware, uint32_t now_ms);
+/* With --perf-log: CMesh::Render calls, polygons and time by kind of mesh for the level that ran, at a level change or exit. */
+void geometry_guest_summary(void);
 /* Disarms the shared features at the end of a run, before the active profile's tables are cleared. */
 void guest_features_stop(void);
 /* Where the game could call it itself (its UI loop on Windows, a presented frame on Linux). */

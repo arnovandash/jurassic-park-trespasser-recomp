@@ -1,7 +1,9 @@
 #include "guest_abi.h"
 #include "continuous_3d.h"
+#include "guest_features.h"
 #include "jpt_geometry_bridge.h"
 #include "jpt_level_session.h"
+#include "perf_sections.h"
 
 #include <math.h>
 #include <stdio.h>
@@ -17,7 +19,19 @@ static const struct {
 
 static recomp_func_t s_render_lifted;
 static unsigned s_keys, s_rejections, s_hits, s_progress, s_pass_seen;
-static int s_invoked;
+static int s_invoked, s_measure;
+
+enum { MESH_STATIC, MESH_MOVABLE, MESH_OTHER_SHAPE, MESH_OTHER_PASS, MESH_CLASSES };
+static const char* const k_mesh_class[MESH_CLASSES] = {
+    "static meshes", "movable meshes", "other shapes", "other passes (image cache, shadows, menus)",
+};
+static struct {
+    unsigned world;
+    uint32_t first_frame, last_frame;
+    unsigned long long calls[MESH_CLASSES], polygons[MESH_CLASSES];
+    double ms[MESH_CLASSES];
+    char scene[64];
+} s_cost;
 static jpt_geometry_packet_t s_candidate;
 
 static int read_guest(void* ctx, uint32_t address, void* dst, uint32_t size) {
@@ -59,7 +73,7 @@ static unsigned main_scene(uint32_t context, unsigned lift, char* why, size_t si
              renderer != main_renderer) failed = 2u;
     else if (!guest_read32(renderer, &settings) || !read_field(settings, 0x39, pass, sizeof pass) || pass[0] || pass[2]) failed = 4u;
     else if (!read_field(context, 0x40, &hardware, 1) || hardware != 1) failed = 8u;
-    if (failed)
+    if (failed && why)
         snprintf(why, size, "caller %08X, renderer %08X of %08X, flags %u/%u/%u, hardware %u", g_cur_func, renderer,
                  main_renderer, pass[0], pass[1], pass[2], hardware);
     return failed;
@@ -176,6 +190,55 @@ static void log_hook_progress(void) {
     }
 }
 
+static unsigned mesh_class(uint32_t* polygons) {
+    const jpt_lift_t lift = jpt_active_lift();
+    uint32_t args[2], type = 0, count = 0;
+    *polygons = 0;
+    if (lift == JPT_LIFT_NONE || !read_field(g_esp, 4, args, sizeof args) || main_scene(args[1], lift, NULL, 0))
+        return MESH_OTHER_PASS;
+    if (!guest_read32(g_ecx, &type) || (type != k_profiles[lift].mesh && type != k_profiles[lift].planted))
+        return MESH_OTHER_SHAPE;
+    if (read_field(g_ecx, jpt_geometry_layout(lift)->mesh_polygons, &count, 4)) *polygons = count;
+    return instance_physics(args[0]) == GEOMETRY_STATIC ? MESH_STATIC : MESH_MOVABLE;
+}
+
+void geometry_guest_summary(void) {
+    unsigned long long calls = 0;
+    for (unsigned i = 0; i < MESH_CLASSES; ++i) calls += s_cost.calls[i];
+    if (calls) {
+        const double frames = (double)(s_cost.last_frame - s_cost.first_frame) + 1.0;
+        host_log("geometry", "mesh renders in %s (world %u, %.0f frames), time inside CMesh::Render only (the game's polygon "
+                 "flush after it is not included):", s_cost.scene[0] ? s_cost.scene : "no level", s_cost.world, frames);
+        for (unsigned i = 0; i < MESH_CLASSES; ++i)
+            if (s_cost.calls[i])
+                host_log("geometry", "  %s: %llu calls (%.1f per frame), %llu polygons (%.0f per frame), %.1f ms (%.3f ms per frame)",
+                         k_mesh_class[i], s_cost.calls[i], (double)s_cost.calls[i] / frames, s_cost.polygons[i],
+                         (double)s_cost.polygons[i] / frames, s_cost.ms[i], s_cost.ms[i] / frames);
+    }
+    memset(&s_cost, 0, sizeof s_cost);
+}
+
+static void measured_render(void) {
+    const unsigned world = jpt_session_world_generation();
+    uint32_t polygons, frame = 0;
+    const unsigned kind = mesh_class(&polygons);
+    int64_t begin;
+    if (world != s_cost.world) {
+        const char* scene = jpt_session_current_scene();
+        geometry_guest_summary();
+        s_cost.world = world;
+        snprintf(s_cost.scene, sizeof s_cost.scene, "%s", scene ? scene : "");
+    }
+    guest_read32(GVA(0x006648F4), &frame);
+    if (!s_cost.first_frame) s_cost.first_frame = frame;
+    s_cost.last_frame = frame;
+    begin = perf_section_begin();
+    s_render_lifted();
+    s_cost.ms[kind] += perf_section_ms(begin, perf_section_begin());
+    s_cost.calls[kind]++;
+    s_cost.polygons[kind] += polygons;
+}
+
 static void mesh_render(void) {
     if (!s_invoked) {
         s_invoked = 1;
@@ -186,7 +249,8 @@ static void mesh_render(void) {
         capture_static_mesh();
         log_hook_progress();
     }
-    s_render_lifted();
+    if (s_measure && !g_alias_entry) measured_render();
+    else s_render_lifted();
 }
 
 void geometry_guest_hotkey(const char* source, int gameplay, int hardware, uint32_t now_ms) {
@@ -208,7 +272,9 @@ void geometry_guest_install(void) {
     const uint32_t entry = GVA(0x005194F0);
     s_invoked = 0;
     s_keys = s_rejections = s_hits = s_progress = s_pass_seen = 0;
-    if (!jpt_geometry_allowed()) return;
+    memset(&s_cost, 0, sizeof s_cost);
+    s_measure = host_perf_logging();
+    if (!jpt_geometry_allowed() && !s_measure) return;
     if (guest_override_install(entry, mesh_render, &s_render_lifted))
         host_log("geometry", "geometry profile %s, CMesh::Render %08X", jpt_active_profile()->id, entry);
 }

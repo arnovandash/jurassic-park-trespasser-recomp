@@ -41,6 +41,7 @@ void guest_features_install(void) {
 
 void guest_features_stop(void) {
     ai_activities_summary();
+    geometry_guest_summary();
     patch117_configure(0);
     patch117_player_configure(0);
     patch117_physics_configure(0);
