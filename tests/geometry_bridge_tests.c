@@ -9,8 +9,10 @@
 #include "jpt_szdd.h"
 #include "jpt_wtd.h"
 #include "override_registry.h"
+#include "perf_sections.h"
 
 #include <math.h>
+#include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -32,8 +34,27 @@ static override_entry_t s_entry;
 static override_registry_t s_registry;
 static unsigned s_calls, s_hook_logs;
 static uint32_t s_stack, s_mesh, s_renderer;
+static int s_perf_logging;
+static char s_mesh_cost[4][160];
+static unsigned s_mesh_cost_lines;
+int host_perf_logging(void) { return s_perf_logging; }
+int64_t perf_section_begin(void) { static int64_t now; return now += 1000; }
+double perf_section_ms(int64_t begin, int64_t end) { return (double)(end - begin) / 1.0e6; }
+
 void host_log(const char* tag, const char* format, ...) {
     if (!strcmp(tag, "geometry") && strstr(format, "CMesh::Render invoked")) ++s_hook_logs;
+    if (!strcmp(tag, "geometry") && strstr(format, " calls (%.1f per frame)") && s_mesh_cost_lines < 4u) {
+        va_list args;
+        va_start(args, format);
+        vsnprintf(s_mesh_cost[s_mesh_cost_lines++], sizeof s_mesh_cost[0], format, args);
+        va_end(args);
+    }
+}
+
+static int mesh_cost_line(const char* kind, const char* calls) {
+    for (unsigned i = 0; i < s_mesh_cost_lines; ++i)
+        if (strstr(s_mesh_cost[i], kind) && strstr(s_mesh_cost[i], calls)) return 1;
+    return 0;
 }
 
 static uint32_t s_now;
@@ -519,6 +540,8 @@ static void test_guest_hook(const jpt_game_version_t* version, unsigned lift) {
     s_hook = original_mesh_render;
     s_entry = (override_entry_t){ GVA(0x005194F0), &s_hook, original_mesh_render, OVERRIDE_OPTIONAL, OVERRIDE_UNUSED };
     s_registry = (override_registry_t){ .entries = &s_entry, .count = 1, .target_verified = 1 };
+    s_perf_logging = 1;
+    s_mesh_cost_lines = 0;
     geometry_guest_install();
     CHECK(s_entry.state == OVERRIDE_INSTALLED && s_hook_logs == 0);
     invoke_mesh(callers[lift], 0);
@@ -550,6 +573,14 @@ static void test_guest_hook(const jpt_game_version_t* version, unsigned lift) {
         CHECK(strstr(status, "mesh calls 5 (scene 4) | candidates 3"));
     }
     CHECK(jpt_geometry_target(jpt_session_world_generation()) == base + 0x80u);
+    geometry_guest_summary();
+    CHECK(s_mesh_cost_lines == 4u);
+    CHECK(mesh_cost_line("static meshes", "2 calls") && mesh_cost_line("movable meshes", "1 calls") &&
+          mesh_cost_line("other shapes", "1 calls") && mesh_cost_line("other passes", "2 calls"));
+    CHECK(mesh_cost_line("static meshes", "2 polygons"));
+    s_mesh_cost_lines = 0;
+    geometry_guest_summary();
+    CHECK(s_mesh_cost_lines == 0u);
     press(1, 1);
     CHECK(!jpt_geometry_status(status, sizeof status, "test"));
     test_continuous(lift);
@@ -852,6 +883,10 @@ static void test_player_build_keeps_lifted_render(const jpt_game_version_t* vers
     s_registry = (override_registry_t){ .entries = &s_entry, .count = 1, .target_verified = 1 };
     geometry_guest_install();
     CHECK(s_entry.state == OVERRIDE_UNUSED && s_hook == original_mesh_render);
+    s_perf_logging = 1;
+    geometry_guest_install();
+    CHECK(s_entry.state == OVERRIDE_INSTALLED && s_hook != original_mesh_render);
+    s_perf_logging = 0;
 }
 
 int main(void) {
