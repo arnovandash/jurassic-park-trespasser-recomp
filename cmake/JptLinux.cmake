@@ -156,7 +156,7 @@ add_library(jpt_common_linux STATIC
   src/common/jpt_reg_store.c src/common/jpt_sync.c src/common/jpt_renderer.c src/common/jpt_present_policy.c
   src/common/jpt_render_queue.c src/common/jpt_worker_pool.c src/common/jpt_blob_cache.c src/common/jpt_frame_pacer.c src/common/jpt_perf_policy.c)
 target_include_directories(jpt_common_linux PUBLIC src/common)
-target_sources(jpt_common_linux PRIVATE src/common/jpt_geometry_bridge.c src/common/jpt_guest_dep.c src/common/jpt_wtd.c)
+target_sources(jpt_common_linux PRIVATE src/common/jpt_geometry_bridge.c src/common/jpt_mesh.c src/common/jpt_guest_dep.c src/common/jpt_wtd.c)
 if(WIN32)
   target_sources(jpt_common_linux PRIVATE src/compat/win64/posix_win.c)
   # jpt_gpu.c and the launcher name the graphics cards through DXGI, as the x86 program does.
@@ -237,7 +237,7 @@ set(JPT_GUEST_FEATURE_SOURCES src/host/geometry_guest.c src/host/continuous_3d.c
   src/host/perf_sections.c src/host/frame_metrics.c src/host/frame_pacing.c src/host/resource_workers.c src/host/override_registry.c src/host/menu_audio.c src/host/menu_audio_policy.c src/host/cheats.c src/host/cheats_policy.c src/host/console_cheats.c src/host/console_cheats_policy.c src/host/skip_intro.c
   src/host/debug_menu.c src/host/debug_menu_policy.c src/host/objectives.c src/host/custom_level_guide.c
   src/host/objective_policy.c src/host/overlay.c src/host/overlay_policy.c
-  src/host/overlay_text.c src/host/guest_ui_actions.c src/host/guest_kernels.c src/host/water_kernels.c src/host/occlusion_kernel.c src/host/polygon_submit.c src/host/vertex_shade.c src/host/span_kernels.c src/host/render_bounds.c src/host/polygon_partition.c src/host/polygon_sort.c src/host/lift_regions.c src/host/geometry_kernels.c
+  src/host/overlay_text.c src/host/guest_ui_actions.c src/host/guest_kernels.c src/host/water_kernels.c src/host/occlusion_kernel.c src/host/polygon_submit.c src/host/vertex_shade.c src/host/span_kernels.c src/host/render_bounds.c src/host/polygon_partition.c src/host/early_transparent.c src/host/mesh_draw.c src/host/polygon_sort.c src/host/lift_regions.c src/host/geometry_kernels.c
   src/linux/linux_host.c src/linux/linux_game_text.c src/host/game_text.c src/host/text_layout.c src/linux/linux_overrides.c src/host/engine_limits.c src/host/planar_gradient.c src/linux/linux_features.c src/linux/linux_panel.c src/host/l10n.c)
 # The stable terrain is on in development builds; Release keeps the original terrain until it is validated in runtime.
 set_property(SOURCE src/host/stable_terrain.c APPEND PROPERTY COMPILE_DEFINITIONS
@@ -379,6 +379,7 @@ jpt_linux_test(level_session_tests SOURCES tests/level_session_tests.c LIBS jpt_
 jpt_linux_test(geometry_bridge_tests TEST_WARNINGS_ONLY
                SOURCES tests/geometry_bridge_tests.c src/host/geometry_guest.c src/host/continuous_3d.c src/host/host_policy.c src/host/override_registry.c
                src/host/stable_terrain.c src/host/terrain_native.c src/host/vertex_shade.c src/host/ddraw/d3d_translate.c src/host/resource_workers.c
+               src/host/early_transparent.c src/host/mesh_draw.c
                LIBS jpt_common_linux jpt_profile_linux jpt_panel_model_linux Threads::Threads INCLUDES src/host src/vulkan ${PCRECOMP}/runtime/recomp32)
 jpt_linux_test(launch_handoff_tests SOURCES tests/launch_handoff_tests.c LIBS jpt_common_linux)
 add_subdirectory(cmake/squirrel ${CMAKE_BINARY_DIR}/squirrel)

@@ -41,6 +41,7 @@
 #include "jpt_l10n.h"
 #include "linux_user32.h"
 #include "minimap.h"
+#include "early_transparent.h"
 #include "polygon_partition.h"
 #include "geometry_kernels.h"
 #include "polygon_sort.h"
@@ -211,6 +212,17 @@ static void partition_summary(void) {
              st.native ? (double)st.compares / (double)st.native : 0.0, st.native ? (double)st.hits / (double)st.native : 0.0);
 }
 
+static void early_transparent_summary(void) {
+    early_transparent_stats_t st;
+    early_transparent_stats(&st);
+    if (!st.calls) return;
+    host_log("renderer",
+             "transparent polygons before the depth sort: %llu frames, %.0f polygons per frame (largest %llu), "
+             "%.1f regular transparent drawn early and %.1f refused by the game's draw (left to the sort), %.3f ms per frame",
+             st.calls, (double)st.polygons / (double)st.calls, st.largest, (double)st.drawn / (double)st.calls,
+             (double)st.refused / (double)st.calls, st.ms / (double)st.calls);
+}
+
 static void geometry_summary(void) {
     geometry_stats_t st;
     geometry_kernels_stats(&st);
@@ -312,6 +324,7 @@ void lx_features_stop(void) {
     engine_limits_cache_summary();
     span_kernels_summary();
     partition_summary();
+    early_transparent_summary();
     sort_summary();
     geometry_summary();
     span_kernels_uninstall();

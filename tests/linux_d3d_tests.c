@@ -65,7 +65,7 @@ enum { TX_RELEASE = 2, TX_LOAD = 5 };
 enum { DD_QI = 0, DD_RELEASE = 2, DD_CREATESURFACE = 6, DD_GETCAPS = 11, DD_SETCOOP = 20, DD_SETMODE = 21 };
 enum { S_QI = 0, S_RELEASE = 2, S_ADDATTACHED = 3, S_BLT = 5, S_DELATTACHED = 8, S_FLIP = 11, S_GETATTACHED = 12, S_GETDC = 17, S_LOCK = 25,
        S_RELEASEDC = 26, S_SETCOLORKEY = 29, S_UNLOCK = 32 };
-enum { RS_ZENABLE = 7, RS_ZWRITE = 14, RS_SRCBLEND = 19, RS_DESTBLEND = 20, RS_ALPHABLEND = 27, RS_FOGENABLE = 28, RS_SPECULAR = 29,
+enum { RS_ZENABLE = 7, RS_ZWRITE = 14, RS_ALPHATEST = 15, RS_SRCBLEND = 19, RS_DESTBLEND = 20, RS_ALPHABLEND = 27, RS_FOGENABLE = 28, RS_SPECULAR = 29,
        RS_FOGCOLOR = 34, RS_FOGTABLEMODE = 35, RS_ZBIAS = 47 };
 
 /* ---- the recorder ---- */
@@ -251,14 +251,15 @@ static int g_poly_draw(const gpu_texture_polygon_t* p) {
 
 static const lx_gpu_ops_t k_ops = { "Recorder", g_available, g_begin, g_size, g_mips, g_create, g_update, g_alive, g_destroy, g_scissor, g_draw,
                                     g_clear, g_select, g_water, g_sky, g_ao, g_read, g_read_last, g_overlay, g_generation,
-                                    g_poly_prepare, g_poly_draw, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL };
+                                    g_poly_prepare, g_poly_draw, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL };
 static const lx_gpu_ops_t k_guest_ops = { "Guest vertices", g_available, g_begin, g_size, g_mips, g_create, g_update, g_alive, g_destroy,
                                           g_scissor, g_draw, g_clear, g_select, g_water, g_sky, g_ao, g_read, g_read_last, g_overlay,
                                           g_generation, g_poly_prepare, g_poly_draw, NULL, g_draw_guest, NULL, NULL, NULL, NULL, NULL,
-                                          NULL };
+                                          NULL, NULL };
 static const lx_gpu_ops_t k_tl_ops = { "Guest D3DTLVERTEX", g_available, g_begin, g_size, g_mips, g_create, g_update, g_alive, g_destroy,
                                        g_scissor, g_draw, g_clear, g_select, g_water, g_sky, g_ao, g_read, g_read_last, g_overlay,
-                                       g_generation, g_poly_prepare, g_poly_draw, NULL, NULL, g_draw_tl, NULL, NULL, NULL, NULL, NULL };
+                                       g_generation, g_poly_prepare, g_poly_draw, NULL, NULL, g_draw_tl, NULL, NULL, NULL, NULL, NULL,
+                                       NULL };
 
 /* ---- helpers ---- */
 
@@ -750,6 +751,30 @@ static void test_many_textures(void) {
     CHECK(made == 1200 && lx_ddraw_surface_count() == before + 1200, "a level's worth of textures (%u)", made);
     for (int i = 0; i < 1200; i++) com(many[i], S_RELEASE, 1);
     CHECK(lx_ddraw_surface_count() == before, "all released");
+}
+
+static void test_early_cutout(void) {
+    uint32_t z, z_write, alpha_test, alpha_blend;
+    com(s_dev, DV_SETTEXTURE, 3, 0u, 0u);
+    draw();
+    z = G.state.z_enable, z_write = G.state.z_write, alpha_test = G.state.alpha_test, alpha_blend = G.state.alpha_blend;
+    state(RS_ZENABLE, 1), state(RS_ZWRITE, 1), state(RS_ALPHATEST, 1);
+    blend(1);
+    lx_d3d_early_cutout(1);
+    draw();
+    CHECK(G.state.alpha_test && !G.state.alpha_blend, "before the depth sort a depth-writing alpha-tested draw does not blend");
+    state(RS_ZWRITE, 0);
+    draw();
+    CHECK(G.state.alpha_blend, "one that writes no depth still blends");
+    state(RS_ZWRITE, 1), state(RS_ALPHATEST, 0);
+    draw();
+    CHECK(G.state.alpha_blend, "and so does one without the alpha test");
+    state(RS_ALPHATEST, 1);
+    lx_d3d_early_cutout(0);
+    draw();
+    CHECK(G.state.alpha_blend, "the depth sort's draws blend again");
+    state(RS_ZENABLE, z), state(RS_ZWRITE, z_write), state(RS_ALPHATEST, alpha_test);
+    blend((int)alpha_blend);
 }
 
 /* ---- E. water and sky ---- */
@@ -1729,6 +1754,7 @@ static void test_terrain_restore(void) {
               !whole_state.alpha_blend && g_terrain_state.z_write == whole_state.z_write &&
               g_terrain_state.alpha_blend == whole_state.alpha_blend,
           "with the whole mesh's states, not the software polygon's");
+    lx_d3d_cpu_polygon(s_back, box, 0, 0); /* the next polygon of the run announces its box before it writes, as raster_lock does */
     *pixels(va + 180 * pitch + 2 * 230, 2) = 0xF800;
     com(s_back, S_UNLOCK, 2, 0u);
     lx_d3d_cpu_polygon_done();
@@ -2810,6 +2836,7 @@ int main(void) {
     test_batched_production_order();
     test_batched_cost();
     test_polygon_outcomes();
+    test_early_cutout();
     test_cleanup();
     lx_d3d_set_gpu(NULL);
     harness_stop();

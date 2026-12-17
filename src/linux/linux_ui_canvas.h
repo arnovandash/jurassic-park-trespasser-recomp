@@ -4,5 +4,4 @@
 
 void lx_ui_canvas_install(void);
 void lx_ui_canvas_remove(void);
-
 #endif

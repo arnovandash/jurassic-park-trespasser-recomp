@@ -43,6 +43,8 @@ int d3d11_seam_draw_guest(const jpt_render_state_t* state, int prim, uint32_t fv
 /* The terrain mesh in immutable buffers, and one range of it drawn with the state's texture and the shade fog tables. */
 int d3d11_seam_terrain_mesh(const jpt_terrain_mesh_t* mesh);
 int d3d11_seam_terrain_draw(const jpt_render_state_t* state, const jpt_terrain_draw_t* draw);
+/* A run of instances of the static mesh store (lx_gpu_ops_t.mesh_draw), in buffers kept until the store's serial changes. */
+int d3d11_seam_mesh_draw(const jpt_render_state_t* state, const jpt_mesh_gpu_store_t* store, const jpt_mesh_gpu_draw_t* draw);
 void d3d11_seam_clear(int color, uint32_t argb, int depth, float z);
 void d3d11_seam_select_waves(uint32_t slot);
 /* waves: the slot's wave field (two floats a texel), NULL when it did not change. */

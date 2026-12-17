@@ -1,15 +1,19 @@
 #include "guest_abi.h"
 #include "continuous_3d.h"
+#include "early_transparent.h"
 #include "guest_features.h"
 #include "host_policy.h"
 #include "jpt_game_version.h"
 #include "jpt_geometry_bridge.h"
 #include "jpt_groff.h"
 #include "jpt_level_session.h"
+#include "jpt_mesh.h"
 #include "jpt_szdd.h"
 #include "jpt_wtd.h"
+#include "mesh_draw.h"
 #include "override_registry.h"
 #include "perf_sections.h"
+#include "polygon_partition.h"
 
 #include <math.h>
 #include <stdarg.h>
@@ -238,6 +242,17 @@ int guest_call_keep(uint32_t va, uint32_t self, const uint32_t* args, int count,
     MEM32(self + 24u) = 0;
     return 1;
 }
+
+int guest_call_virtual(uint32_t self, uint32_t slot, const uint32_t* args, int count, uint32_t* result) {
+    (void)self, (void)slot, (void)args, (void)count, (void)result;
+    return 0;
+}
+uint32_t guest_persist(uint32_t size) {
+    (void)size;
+    return 0;
+}
+void guest_regs_save(guest_regs_t* out) { memset(out, 0, sizeof *out); }
+void guest_regs_restore(const guest_regs_t* in) { (void)in; }
 
 void host_stop_level(const char* message) {
     fprintf(stderr, "%s\n", message);
@@ -889,6 +904,500 @@ static void test_player_build_keeps_lifted_render(const jpt_game_version_t* vers
     s_perf_logging = 0;
 }
 
+void (*polygon_partition_prepass)(uint32_t list);
+
+typedef struct {
+    uint8_t* m;
+    uint32_t order[8], refuse;
+    unsigned count, flagged;
+} early_draws_t;
+
+static int early_draw(uint32_t polygon, void* ctx) {
+    early_draws_t* d = (early_draws_t*)ctx;
+    d->flagged += d->m[polygon + EARLY_TRANSPARENT_PRERASTERIZED] != 0;
+    if (d->count < 8) d->order[d->count] = polygon;
+    d->count++;
+    return polygon != d->refuse;
+}
+
+static void early_polygon(uint8_t* m, uint32_t p, uint32_t type, uint8_t accept, uint8_t prerasterized, uint32_t vertices, float far_z) {
+    memcpy(m + p, &vertices, 4);
+    m[p + EARLY_TRANSPARENT_ACCEPT] = accept;
+    m[p + EARLY_TRANSPARENT_PRERASTERIZED] = prerasterized;
+    memcpy(m + p + EARLY_TRANSPARENT_HARDWARE_TYPE, &type, 4);
+    memcpy(m + p + EARLY_TRANSPARENT_MAX_Z, &far_z, 4);
+}
+
+static void test_early_transparent(void) {
+    enum { LIST = 0x10, BASE = 0x100, N = 8 };
+    static uint8_t m[BASE + N * EARLY_TRANSPARENT_POLYGON_SIZE];
+    const uint32_t n = N, base = BASE;
+    early_draws_t d;
+    early_transparent_stats_t st;
+    uint32_t p[N];
+    memset(m, 0, sizeof m);
+    memset(&d, 0, sizeof d);
+    for (unsigned i = 0; i < N; i++) p[i] = BASE + i * EARLY_TRANSPARENT_POLYGON_SIZE;
+    memcpy(m + LIST, &n, 4);
+    memcpy(m + LIST + 4, &base, 4);
+    early_polygon(m, p[0], 7, 1, 0, 3, 5.0f);
+    early_polygon(m, p[1], 7, 1, 0, 4, 9.0f);
+    early_polygon(m, p[2], 6, 1, 1, 3, 20.0f); /* opaque, already batched */
+    early_polygon(m, p[3], 7, 0, 0, 3, 30.0f); /* culled */
+    early_polygon(m, p[4], 7, 1, 1, 3, 40.0f); /* already prerasterized */
+    early_polygon(m, p[5], 8, 1, 0, 3, 50.0f); /* alpha blended: stays in the sort */
+    early_polygon(m, p[6], 7, 1, 0, 3, 7.0f);
+    early_polygon(m, p[7], 7, 1, 0, 2, 60.0f); /* degenerate */
+    d.m = m;
+    d.refuse = p[6];
+    early_transparent_reset_stats();
+    CHECK(early_transparent_pass(m, LIST, early_draw, &d) == 2);
+    CHECK(d.count == 3 && d.order[0] == p[1] && d.order[1] == p[6] && d.order[2] == p[0] && !d.flagged);
+    CHECK(m[p[0] + EARLY_TRANSPARENT_PRERASTERIZED] && m[p[1] + EARLY_TRANSPARENT_PRERASTERIZED]);
+    CHECK(!m[p[6] + EARLY_TRANSPARENT_PRERASTERIZED] && !m[p[3] + EARLY_TRANSPARENT_PRERASTERIZED] &&
+          !m[p[5] + EARLY_TRANSPARENT_PRERASTERIZED] && !m[p[7] + EARLY_TRANSPARENT_PRERASTERIZED]);
+    CHECK(m[p[0] + EARLY_TRANSPARENT_ACCEPT] && m[p[1] + EARLY_TRANSPARENT_ACCEPT]);
+    early_transparent_stats(&st);
+    CHECK(st.polygons == N && st.eligible == 3 && st.drawn == 2 && st.refused == 1 && st.largest == N);
+    d.count = 0;
+    CHECK(!early_transparent_pass(m, LIST, early_draw, &d) && d.count == 1 && d.order[0] == p[6]);
+    memset(m + LIST, 0, 4);
+    CHECK(!early_transparent_pass(m, LIST, early_draw, &d) && d.count == 1);
+    early_transparent_install(early_draw);
+    CHECK(polygon_partition_prepass != NULL);
+    early_transparent_install(NULL);
+    CHECK(!polygon_partition_prepass);
+}
+
+enum { GM_BASE = 0x10000000, GM_MESH = 0x40, GM_POLYGONS = 0x100, GM_POINTERS = 0x200, GM_VERTICES = 0x300, GM_POINTS = 0x500,
+       GM_SURFACES = 0x580, GM_TEXTURE = 0x5A0, GM_BUMPY = 0x600, GM_RENDER = 0x800, GM_RENDER_VERTICES = 0xA00,
+       GM_RENDER_RINGS = 0xE00, GM_SIZE = 0x1000 };
+static uint8_t s_mesh_memory[GM_SIZE];
+
+static int read_mesh_memory(void* ctx, uint32_t address, void* out, uint32_t size) {
+    (void)ctx;
+    if (address < GM_BASE || size > GM_SIZE || address - GM_BASE > GM_SIZE - size) return 0;
+    memcpy(out, s_mesh_memory + (address - GM_BASE), size);
+    return 1;
+}
+
+static void mesh_put(uint32_t at, uint32_t value) { memcpy(s_mesh_memory + at, &value, 4); }
+static void mesh_putf(uint32_t at, float value) { memcpy(s_mesh_memory + at, &value, 4); }
+
+static void mesh_polygon(unsigned i, uint32_t corners, uint32_t first, uint32_t surface, uint8_t bits) {
+    const uint32_t at = GM_POLYGONS + i * 0x28u;
+    mesh_put(at, corners);
+    mesh_put(at + 4, GM_BASE + GM_POINTERS + first * 4u);
+    mesh_putf(at + 8 + 4, 1.0f);
+    mesh_put(at + 0x18, GM_BASE + GM_SURFACES + surface * 4u);
+    s_mesh_memory[at + 0x1C] = bits;
+    mesh_putf(at + 0x24, 2.0f);
+}
+
+/* A quad (curved, transparent texture), a bump-mapped triangle and an occlusion-only triangle over four shared vertices. */
+static void mesh_fixture(void) {
+    static const float points[4][3] = { { 0, 0, 0 }, { 1, 0, 0 }, { 1, 1, 0 }, { 0, 1, 0 } };
+    static const uint32_t rings[10] = { 0, 1, 2, 3, 0, 1, 2, 2, 3, 0 };
+    memset(s_mesh_memory, 0, sizeof s_mesh_memory);
+    mesh_put(GM_MESH + 0x18, 3), mesh_put(GM_MESH + 0x1C, GM_BASE + GM_POLYGONS);
+    mesh_put(GM_MESH + 0x20, 10), mesh_put(GM_MESH + 0x24, GM_BASE + GM_POINTERS);
+    mesh_put(GM_MESH + 0x28, 4), mesh_put(GM_MESH + 0x2C, GM_BASE + GM_VERTICES);
+    mesh_put(GM_MESH + 0x30, 4), mesh_put(GM_MESH + 0x34, GM_BASE + GM_POINTS);
+    mesh_put(GM_MESH + 0x38, 2), mesh_put(GM_MESH + 0x3C, GM_BASE + GM_SURFACES);
+    mesh_putf(GM_MESH + 0x54, 1.0f), mesh_putf(GM_MESH + 0x58, 1.0f), mesh_putf(GM_MESH + 0x5C, 0.5f);
+    s_mesh_memory[GM_MESH + 0x7C] = 1;
+    s_mesh_memory[GM_MESH + 0x7E] = 1;
+    memcpy(s_mesh_memory + GM_POINTS, points, sizeof points);
+    for (unsigned i = 0; i < 4; ++i) {
+        const uint32_t v = GM_VERTICES + i * 0x20u;
+        mesh_put(v, GM_BASE + GM_POINTS + i * 12u);
+        mesh_putf(v + 0xC, 1.0f);
+        mesh_putf(v + 0x10, points[i][0] * 0.5f), mesh_putf(v + 0x14, points[i][1] * 0.25f);
+        mesh_put(v + 0x18, i), mesh_put(v + 0x1C, i);
+    }
+    for (unsigned i = 0; i < 10; ++i) mesh_put(GM_POINTERS + i * 4u, GM_BASE + GM_VERTICES + rings[i] * 0x20u);
+    mesh_put(GM_SURFACES, GM_BASE + GM_TEXTURE), mesh_put(GM_SURFACES + 4, GM_BASE + GM_BUMPY);
+    mesh_put(GM_TEXTURE + 0x28, JPT_ERF_TEXTURE | JPT_ERF_TRANSPARENT);
+    mesh_put(GM_BUMPY + 0x28, JPT_ERF_TEXTURE | JPT_ERF_BUMP);
+    mesh_polygon(0, 4, 0, 0, JPT_MESH_CURVED);
+    mesh_polygon(1, 3, 4, 1, 0);
+    mesh_polygon(2, 3, 7, 0, JPT_MESH_OCCLUDE);
+}
+
+static void test_mesh_decode(void) {
+    const jpt_mesh_layout_t* L = jpt_mesh_layout(0);
+    jpt_mesh_t mesh;
+    jpt_mesh_review_t review;
+    jpt_mesh_cache_t cache;
+    jpt_mesh_failure_t why;
+    const jpt_mesh_entry_t* e;
+    CHECK(L && jpt_mesh_layout(1) && jpt_mesh_layout(2) && !jpt_mesh_layout(3));
+    mesh_fixture();
+    CHECK(jpt_mesh_decode(&mesh, L, read_mesh_memory, NULL, GM_BASE + GM_MESH, &why) && why == JPT_MESH_DECODED);
+    CHECK(mesh.point_count == 4 && mesh.vertex_count == 4 && mesh.polygon_count == 3 && mesh.surface_count == 2 &&
+          mesh.corner_count == 10);
+    CHECK(mesh.cacheable && !mesh.always_face && mesh.unlit && mesh.volume_max[2] == 0.5f);
+    CHECK(mesh.vertices[2].point == 2 && mesh.vertices[2].uv[0] == 0.5f && mesh.vertices[2].uv[1] == 0.25f &&
+          mesh.vertices[2].normal[2] == 1.0f);
+    CHECK(mesh.polygons[1].first == 4 && mesh.polygons[1].count == 3 && mesh.polygons[1].surface == 1 &&
+          mesh.polygons[0].plane[1] == 1.0f && mesh.polygons[0].area == 2.0f && mesh.polygons[0].bits == JPT_MESH_CURVED);
+    CHECK(mesh.corners[7] == 2 && mesh.corners[9] == 0 && mesh.surfaces[1].features == (JPT_ERF_TEXTURE | JPT_ERF_BUMP));
+    jpt_mesh_review(&mesh, &review);
+    CHECK(review.verdict == JPT_MESH_REJECT_BUMP && review.drawn == 1 && review.skipped == 1 && review.curved == 1 &&
+          review.transparent == 1 && review.rejected[JPT_MESH_REJECT_BUMP] == 1);
+    mesh.surfaces[1].features = JPT_ERF_TEXTURE;
+    jpt_mesh_review(&mesh, &review);
+    CHECK(review.verdict == JPT_MESH_ACCEPTED && review.drawn == 2);
+    mesh.surfaces[1].features = JPT_ERF_TEXTURE | JPT_ERF_ALPHA_COLOUR;
+    jpt_mesh_review(&mesh, &review);
+    CHECK(review.verdict == JPT_MESH_REJECT_ALPHA);
+    mesh.surfaces[1].features = JPT_ERF_TEXTURE | JPT_ERF_SOURCE_WATER;
+    jpt_mesh_review(&mesh, &review);
+    CHECK(review.verdict == JPT_MESH_REJECT_WATER && !strcmp(jpt_mesh_verdict_name(JPT_MESH_REJECT_WATER), "water or terrain"));
+    mesh.surfaces[1].features = JPT_ERF_TEXTURE;
+    mesh.surfaces[1].texture = 0;
+    jpt_mesh_review(&mesh, &review);
+    CHECK(review.verdict == JPT_MESH_REJECT_NO_TEXTURE);
+    mesh.polygons[1].bits = JPT_MESH_CACHE;
+    jpt_mesh_review(&mesh, &review);
+    CHECK(review.verdict == JPT_MESH_REJECT_IMAGE_CACHE);
+    mesh.always_face = 1;
+    mesh.polygons[1].bits = 0;
+    mesh.surfaces[1].texture = mesh.surfaces[0].texture;
+    jpt_mesh_review(&mesh, &review);
+    CHECK(review.verdict == JPT_MESH_ACCEPTED && review.drawn == 2);
+    jpt_mesh_free(&mesh);
+    CHECK(!mesh.points && !mesh.corners);
+
+    mesh_put(GM_VERTICES + 2u * 0x20u + 0x1C, 3);
+    CHECK(!jpt_mesh_decode(&mesh, L, read_mesh_memory, NULL, GM_BASE + GM_MESH, &why) && !mesh.points &&
+          why == JPT_MESH_FAIL_VERTEX_POINT_INDEX);
+    mesh_fixture();
+    mesh_put(GM_POLYGONS + 0x28 + 4, GM_BASE + GM_POINTERS + 2);
+    CHECK(!jpt_mesh_decode(&mesh, L, read_mesh_memory, NULL, GM_BASE + GM_MESH, &why) && why == JPT_MESH_FAIL_POLYGON_RING);
+    mesh_fixture();
+    mesh_put(GM_POLYGONS + 0x28 * 2, 9);
+    CHECK(!jpt_mesh_decode(&mesh, L, read_mesh_memory, NULL, GM_BASE + GM_MESH, &why) && why == JPT_MESH_FAIL_POLYGON_RING);
+    mesh_fixture();
+    mesh_put(GM_POLYGONS + 0x18, GM_BASE + GM_SURFACES + 8u);
+    CHECK(!jpt_mesh_decode(&mesh, L, read_mesh_memory, NULL, GM_BASE + GM_MESH, &why) && why == JPT_MESH_FAIL_POLYGON_SURFACE);
+    mesh_fixture();
+    mesh_put(GM_POINTERS + 4u, GM_BASE + GM_VERTICES + 4u * 0x20u);
+    CHECK(!jpt_mesh_decode(&mesh, L, read_mesh_memory, NULL, GM_BASE + GM_MESH, &why) && why == JPT_MESH_FAIL_CORNER);
+    mesh_fixture();
+    mesh_put(GM_MESH + 0x30, 0);
+    CHECK(!jpt_mesh_decode(&mesh, L, read_mesh_memory, NULL, GM_BASE + GM_MESH, &why) && why == JPT_MESH_FAIL_COUNTS);
+    mesh_fixture();
+    CHECK(!jpt_mesh_decode(&mesh, L, read_mesh_memory, NULL, GM_BASE + GM_MESH + GM_SIZE, &why) && why == JPT_MESH_FAIL_HEADER);
+    CHECK(!strcmp(jpt_mesh_failure_name(JPT_MESH_FAIL_CORNER), "corner outside the vertices"));
+    mesh_fixture();
+    mesh_putf(GM_POLYGONS + 0x28 + 8, NAN);
+    CHECK(jpt_mesh_decode(&mesh, L, read_mesh_memory, NULL, GM_BASE + GM_MESH, &why) && why == JPT_MESH_DECODED &&
+          (mesh.polygons[1].bits & JPT_MESH_DEGENERATE) && mesh.polygons[1].plane[0] == 0.0f && mesh.polygons[1].area == 2.0f);
+    jpt_mesh_review(&mesh, &review);
+    CHECK(review.verdict == JPT_MESH_REJECT_NO_PLANE && review.skipped == 1 && review.drawn == 1 &&
+          review.rejected[JPT_MESH_REJECT_NO_PLANE] == 1 && !strcmp(jpt_mesh_verdict_name(JPT_MESH_REJECT_NO_PLANE), "polygon without a finite plane"));
+    jpt_mesh_free(&mesh);
+    mesh_fixture();
+    mesh_putf(GM_POLYGONS + 0x24, NAN);
+    CHECK(jpt_mesh_decode(&mesh, L, read_mesh_memory, NULL, GM_BASE + GM_MESH, &why) && why == JPT_MESH_DECODED &&
+          !(mesh.polygons[0].bits & JPT_MESH_DEGENERATE) && (mesh.polygons[0].bits & JPT_MESH_NO_AREA) &&
+          mesh.polygons[0].plane[1] == 1.0f && mesh.polygons[0].area == 0.0f);
+    jpt_mesh_review(&mesh, &review);
+    CHECK(review.verdict != JPT_MESH_REJECT_NO_PLANE && review.no_area == 1 && !review.rejected[JPT_MESH_REJECT_NO_PLANE]);
+    jpt_mesh_free(&mesh);
+    mesh_fixture();
+
+    memset(&cache, 0, sizeof cache);
+    e = jpt_mesh_cache_get(&cache, 1, L, read_mesh_memory, NULL, GM_BASE + GM_MESH);
+    CHECK(e && e->decoded && e->review.verdict == JPT_MESH_REJECT_BUMP && cache.decodes == 1 && cache.used == 1);
+    e = jpt_mesh_cache_get(&cache, 1, L, read_mesh_memory, NULL, GM_BASE + GM_MESH);
+    CHECK(e && cache.decodes == 1);
+    mesh_put(GM_BUMPY + 0x28, JPT_ERF_TEXTURE);
+    mesh_put(GM_MESH + 0x18, 2);
+    e = jpt_mesh_cache_get(&cache, 1, L, read_mesh_memory, NULL, GM_BASE + GM_MESH);
+    CHECK(e && e->review.verdict == JPT_MESH_ACCEPTED && e->review.drawn == 2 && cache.decodes == 2 && cache.refreshes == 1);
+    e = jpt_mesh_cache_get(&cache, 2, L, read_mesh_memory, NULL, GM_BASE + GM_MESH);
+    CHECK(e && cache.decodes == 3 && cache.used == 1 && cache.world == 2);
+    mesh_put(GM_VERTICES + 0x1C, 2);
+    e = jpt_mesh_cache_get(&cache, 3, L, read_mesh_memory, NULL, GM_BASE + GM_MESH);
+    CHECK(e && !e->decoded && e->review.verdict == JPT_MESH_REJECT_DECODE && cache.failures == 1 &&
+          e->failure == JPT_MESH_FAIL_VERTEX_POINT_INDEX && cache.failed[JPT_MESH_FAIL_VERTEX_POINT_INDEX] == 1);
+    CHECK(!jpt_mesh_cache_get(&cache, 3, L, read_mesh_memory, NULL, GM_BASE + GM_SIZE * 2));
+    for (uint32_t i = 0; i < 700; ++i) jpt_mesh_cache_get(&cache, 3, L, read_mesh_memory, NULL, GM_BASE + 1u + i);
+    CHECK(cache.capacity >= 2048 && cache.used <= cache.capacity / 2u);
+    jpt_mesh_cache_clear(&cache);
+    CHECK(!cache.slots && !cache.used);
+}
+
+static void render_polygon(unsigned i, const unsigned* vertices, unsigned count, uint32_t texture, uint32_t features, float face) {
+    const uint32_t at = GM_RENDER + i * 0x7Cu;
+    mesh_put(at, count);
+    mesh_put(at + 4, GM_BASE + GM_RENDER_RINGS + i * 0x40u);
+    mesh_put(at + 8, features);
+    mesh_put(at + 0xC, texture);
+    mesh_putf(at + 0x10, face);
+    for (unsigned k = 0; k < count; ++k) mesh_put(GM_RENDER_RINGS + i * 0x40u + k * 4u, GM_BASE + GM_RENDER_VERTICES + vertices[k] * 0x28u);
+}
+
+/* A render vertex for mesh vertex `v` seen through a camera 10 m behind the mesh. */
+static void render_vertex(unsigned slot, unsigned v, float intensity, float offset) {
+    const uint32_t at = GM_RENDER_VERTICES + slot * 0x28u;
+    float point[3];
+    memcpy(point, s_mesh_memory + GM_POINTS + v * 12u, sizeof point);
+    mesh_putf(at, point[0] + offset), mesh_putf(at + 4, point[1] + 10.0f), mesh_putf(at + 8, point[2]);
+    mesh_putf(at + 0x18, intensity);
+    memcpy(s_mesh_memory + at + 0x1C, s_mesh_memory + GM_VERTICES + v * 0x20u + 0x10, 8);
+}
+
+typedef struct {
+    uint32_t calls, polygon, corner;
+    float base;
+} light_probe_t;
+
+static float probe_light(void* ctx, uint32_t polygon, uint32_t corner) {
+    light_probe_t* p = (light_probe_t*)ctx;
+    p->calls++, p->polygon = polygon, p->corner = corner;
+    return corner == UINT32_MAX ? p->base : p->base + 0.1f * (float)corner;
+}
+
+/* Polygon 0 is lit and shares polygon 1's surface; polygon 1 (corners 4..6) is not lit. */
+static void reset_unlit(jpt_mesh_lighting_t* l, uint32_t features) {
+    l->lit[1] = 0;
+    l->lit_polygons = 1;
+    memset(l->seen + 4, 0, 3);
+    l->features[0] = features;
+}
+
+static void test_mesh_lighting_compute(jpt_mesh_lighting_t* l, const jpt_mesh_t* mesh) {
+    light_probe_t probe = { 0, 0, 0, 0.6f };
+    uint32_t asked = 99;
+    reset_unlit(l, JPT_RENDER_LIGHT);
+    CHECK(jpt_mesh_lighting_compute(l, mesh, probe_light, &probe, 64, &asked) == 1 && asked == 1 && probe.calls == 1 &&
+          probe.polygon == 1 && probe.corner == UINT32_MAX && l->lit[1] && l->lit_polygons == 2 &&
+          l->features[1] == JPT_RENDER_LIGHT && l->address[1] == 2 && l->light[4] == 0.6f && l->light[6] == 0.6f && l->seen[5]);
+    CHECK(jpt_mesh_lighting_compute(l, mesh, probe_light, &probe, 64, &asked) == 0 && asked == 0 && probe.calls == 1);
+
+    reset_unlit(l, JPT_RENDER_LIGHT | JPT_RENDER_LIGHT_SHADE);
+    l->seen[5] = 1, l->light[5] = 0.9f;
+    probe = (light_probe_t){ 0, 0, 0, 0.2f };
+    CHECK(jpt_mesh_lighting_compute(l, mesh, probe_light, &probe, 64, &asked) == 1 && asked == 3 && probe.calls == 2 &&
+          fabsf(l->light[4] - 0.2f) < 1e-6f && l->light[5] == 0.9f && fabsf(l->light[6] - 0.4f) < 1e-6f);
+
+    reset_unlit(l, JPT_RENDER_LIGHT | JPT_RENDER_LIGHT_SHADE);
+    probe = (light_probe_t){ 0, 0, 0, -1.0f };
+    CHECK(jpt_mesh_lighting_compute(l, mesh, probe_light, &probe, 64, &asked) == 0 && !l->lit[1] && l->lit_polygons == 1);
+    CHECK(jpt_mesh_lighting_compute(l, mesh, probe_light, &probe, 0, &asked) == 0 && asked == 0);
+
+    reset_unlit(l, 0);
+    l->light[0] = 0.35f;
+    probe.calls = 0;
+    CHECK(jpt_mesh_lighting_compute(l, mesh, probe_light, &probe, 64, NULL) == 1 && !probe.calls && l->light[5] == 0.35f &&
+          l->features[1] == 0);
+    CHECK(!jpt_mesh_lighting_varies(l, mesh));
+    CHECK(jpt_mesh_lighting_relight(l, mesh, probe_light, &probe, 64, &asked) == 1 && asked == 0 && !probe.calls);
+
+    /* A mesh turned to face the camera: every lit polygon lit by the scene is lit again, seen corners included. */
+    l->features[0] = JPT_RENDER_LIGHT | JPT_RENDER_LIGHT_SHADE;
+    l->features[1] = JPT_RENDER_LIGHT;
+    CHECK(jpt_mesh_lighting_varies(l, mesh));
+    probe = (light_probe_t){ 0, 0, 0, 0.5f };
+    CHECK(jpt_mesh_lighting_relight(l, mesh, probe_light, &probe, 64, &asked) == 1 && asked == 5 && probe.calls == 5 &&
+          fabsf(l->light[3] - 0.8f) < 1e-6f && l->light[4] == 0.5f && l->light[6] == 0.5f && l->lit_polygons == 2);
+    CHECK(!jpt_mesh_lighting_relight(l, mesh, probe_light, &probe, 4, &asked) && asked == 4);
+    probe.base = -1.0f;
+    CHECK(!jpt_mesh_lighting_relight(l, mesh, probe_light, &probe, 64, &asked) && l->lit[0] && l->lit[1]);
+    reset_unlit(l, JPT_RENDER_LIGHT);
+}
+
+static void test_mesh_lighting(void) {
+    static const float camera[12] = { 1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 10, 0 };
+    static const unsigned quad[4] = { 0, 1, 2, 3 }, clipped[4] = { 4, 1, 2, 3 }, triangle[3] = { 5, 6, 7 };
+    const jpt_render_layout_t* R = jpt_render_layout(0);
+    jpt_mesh_t mesh;
+    jpt_mesh_lightings_t table;
+    jpt_mesh_lighting_t* l;
+    jpt_mesh_capture_t c;
+    uint32_t moves;
+    CHECK(R && jpt_render_layout(2) && !jpt_render_layout(3));
+    mesh_fixture();
+    CHECK(jpt_mesh_decode(&mesh, jpt_mesh_layout(0), read_mesh_memory, NULL, GM_BASE + GM_MESH, NULL));
+    for (unsigned v = 0; v < 4; ++v) render_vertex(v, v, 0.1f * (float)(v + 1u), 0.0f);
+    render_vertex(4, 0, 0.5f, 0.25f);
+    render_vertex(5, 0, -1.0f, 0.0f), render_vertex(6, 1, -1.0f, 0.0f), render_vertex(7, 2, -1.0f, 0.0f);
+    render_polygon(0, quad, 4, GM_BASE + GM_TEXTURE, JPT_RENDER_LIGHT | JPT_RENDER_LIGHT_SHADE, 0.0f);
+    render_polygon(1, clipped, 4, GM_BASE + GM_TEXTURE, JPT_RENDER_LIGHT | JPT_RENDER_LIGHT_SHADE, 0.0f);
+    render_polygon(2, triangle, 3, GM_BASE + GM_BUMPY, JPT_RENDER_LIGHT, 0.75f);
+    mesh_put(GM_RENDER + 0x78, 1);
+
+    memset(&table, 0, sizeof table);
+    l = jpt_mesh_lighting_get(&table, 1, 0x1234, &mesh);
+    CHECK(l && l->drawable_polygons == 2 && !jpt_mesh_lighting_complete(l) && jpt_mesh_lighting_get(&table, 1, 0x1234, &mesh) == l);
+    c = jpt_mesh_capture_lighting(l, &mesh, camera, R, read_mesh_memory, NULL, GM_BASE + GM_RENDER, 0, 3);
+    CHECK(c.matched == 2 && c.unmatched == 1 && l->lit_polygons == 2 && jpt_mesh_lighting_complete(l));
+    CHECK(fabsf(l->light[0] - 0.1f) < 1e-6f && fabsf(l->light[3] - 0.4f) < 1e-6f && l->light[4] == 0.75f && l->light[6] == 0.75f);
+    CHECK(l->features[1] == JPT_RENDER_LIGHT && l->lit[0] && l->lit[1] && !l->lit[2]);
+    CHECK(l->address[0] == 1 && l->address[1] == 0 && !l->game_frame);
+
+    l = jpt_mesh_lighting_get(&table, 1, 0x5678, &mesh);
+    render_vertex(2, 2, -1.0f, 0.0f);
+    c = jpt_mesh_capture_lighting(l, &mesh, camera, R, read_mesh_memory, NULL, GM_BASE + GM_RENDER, 0, 1);
+    CHECK(l && c.matched == 1 && !l->lit_polygons && l->seen[0] && l->seen[1] && !l->seen[2] && l->seen[3]);
+    c = jpt_mesh_capture_lighting(l, &mesh, camera, R, read_mesh_memory, NULL, GM_BASE + GM_RENDER, 2, 3);
+    CHECK(c.matched == 1 && l->lit_polygons == 1 && !jpt_mesh_lighting_complete(l));
+    c = jpt_mesh_capture_lighting(l, &mesh, camera, R, read_mesh_memory, NULL, GM_BASE + GM_RENDER, 1, 2);
+    CHECK(c.matched == 1 && l->lit_polygons == 1 && !l->seen[2]);
+    render_vertex(2, 2, 0.3f, 0.0f);
+    l->colour_ok[2] = 1;
+    c = jpt_mesh_capture_lighting(l, &mesh, camera, R, read_mesh_memory, NULL, GM_BASE + GM_RENDER, 1, 2);
+    CHECK(c.matched == 1 && l->lit_polygons == 2 && jpt_mesh_lighting_complete(l) && fabsf(l->light[2] - 0.3f) < 1e-6f &&
+          !l->colour_ok[2]);
+    render_vertex(2, 2, -1.0f, 0.0f);
+    c = jpt_mesh_capture_lighting(l, &mesh, camera, R, read_mesh_memory, NULL, GM_BASE + GM_SIZE * 4u, 0, 2);
+    CHECK(c.matched == 0 && c.unmatched == 2);
+    CHECK(table.used == 2);
+    moves = table.moves;
+    for (uint32_t i = 0; i < 600; ++i) CHECK(jpt_mesh_lighting_get(&table, 1, 0x10000u + i * 4u, &mesh) != NULL);
+    CHECK(table.moves > moves && table.used == 602 && table.capacity >= 2048 && jpt_mesh_lighting_get(&table, 1, 0x1234, &mesh)->lit_polygons == 2);
+    l = jpt_mesh_lighting_get(&table, 2, 0x1234, &mesh);
+    CHECK(l && !l->lit_polygons && table.used == 1 && table.world == 2);
+    {
+        /* A shaded polygon takes its light from the same vertices of a lit shaded polygon of its surface; a flat one waits. */
+        const uint32_t surface = mesh.polygons[1].surface;
+        mesh.polygons[1].surface = mesh.polygons[0].surface;
+        l->lit[0] = 1;
+        l->lit_polygons = 1;
+        l->features[0] = JPT_RENDER_LIGHT_SHADE | JPT_RENDER_LIGHT;
+        l->address[0] = 2;
+        for (uint32_t k = 0; k < 4; ++k) {
+            l->light[k] = 0.1f * (float)(k + 1u);
+            l->seen[k] = 1;
+        }
+        jpt_mesh_lighting_share(l, &mesh);
+        CHECK(l->lit[1] && l->lit_polygons == 2 && l->features[1] == l->features[0] && l->address[1] == 2 && !l->lit[2] &&
+              fabsf(l->light[4] - 0.1f) < 1e-6f && fabsf(l->light[6] - 0.3f) < 1e-6f && l->seen[5]);
+        l->lit[1] = 0;
+        l->lit_polygons = 1;
+        memset(l->seen + 4, 0, 3);
+        l->features[0] = JPT_RENDER_LIGHT;
+        jpt_mesh_lighting_share(l, &mesh);
+        CHECK(!l->lit[1] && l->lit_polygons == 1 && !l->seen[4]);
+        test_mesh_lighting_compute(l, &mesh);
+        mesh.polygons[1].surface = surface;
+    }
+    jpt_mesh_lightings_clear(&table);
+    CHECK(!table.slots && !table.used);
+    jpt_mesh_free(&mesh);
+}
+
+/* What the host's mesh drawing decides from: the eye in the object's space, the polygons facing it and their projection. */
+static void test_mesh_host_path(void) {
+    static const float moved[12] = { 2, 0, 0, 0, 0, 1, 0, -1, 0, 1, 2, 3 };
+    static const float ahead[12] = { 1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.5f, 0 };
+    static const float flat[12] = { 1, 0, 0, 1, 0, 0, 0, 0, 1, 0, 1, 0 };
+    jpt_mesh_camera_t camera = { { 100.0f, -100.0f }, { 320.0f, 240.0f }, 0.01f, 2.0f, 0.5f };
+    jpt_mesh_screen_t screen[4];
+    jpt_mesh_lightings_t table;
+    jpt_mesh_lighting_t* l;
+    jpt_mesh_t mesh;
+    mesh_draw_stats_t stats;
+    float eye[3];
+    uint32_t visible[3], unlit;
+    CHECK(jpt_mesh_eye(moved, eye) && fabsf(eye[0] + 0.5f) < 1e-6f && fabsf(eye[1] + 3.0f) < 1e-6f && fabsf(eye[2] - 2.0f) < 1e-6f);
+    CHECK(!jpt_mesh_eye(flat, eye));
+    mesh_fixture();
+    CHECK(jpt_mesh_decode(&mesh, jpt_mesh_layout(0), read_mesh_memory, NULL, GM_BASE + GM_MESH, NULL));
+    memset(&table, 0, sizeof table);
+    l = jpt_mesh_lighting_get(&table, 1, 0x1234, &mesh);
+    CHECK(l && jpt_mesh_eye(ahead, eye) && eye[1] == -0.5f);
+    mesh.polygons[0].plane[1] = -1.0f;
+    mesh.polygons[1].plane[1] = 1.0f;
+    CHECK(jpt_mesh_visible(&mesh, l, eye, NULL, NULL, visible, &unlit) == 0 && unlit == 1);
+    l->lit[0] = 1;
+    CHECK(jpt_mesh_visible(&mesh, l, eye, NULL, NULL, visible, &unlit) == 1 && visible[0] == 0 && unlit == 0);
+    mesh.polygons[0].plane[3] = -0.5f + JPT_MESH_PLANE_THICKNESS * 0.5f;
+    CHECK(jpt_mesh_visible(&mesh, l, eye, NULL, NULL, visible, &unlit) == 0 && unlit == 0);
+    CHECK(jpt_mesh_project(&mesh, ahead, &camera, screen));
+    CHECK(screen[0].x == 320.0f && screen[0].y == 240.0f && screen[0].rhw == 1.0f && screen[0].depth == 0.5f);
+    CHECK(screen[1].x == 520.0f && fabsf(screen[3].depth - 1.5f) < 1e-6f && fabsf(screen[3].rhw - 0.5f / 1.5f) < 1e-6f);
+    mesh.polygons[0].plane[3] = 0.0f;
+    camera.near_clip = 0.6f;
+    CHECK(jpt_mesh_project(&mesh, ahead, &camera, screen) && screen[0].rhw == 0.0f && screen[0].depth == 0.5f && screen[2].rhw > 0.0f);
+    l->lit[0] = 0;
+    CHECK(jpt_mesh_visible(&mesh, l, eye, screen, &camera, visible, &unlit) == 0 && unlit == 1);
+    camera.near_clip = 2.0f;
+    CHECK(!jpt_mesh_project(&mesh, ahead, &camera, screen));
+    CHECK(jpt_mesh_visible(&mesh, l, eye, screen, &camera, visible, &unlit) == 0 && unlit == 0);
+    camera.near_clip = 0.01f;
+    l->lit[0] = 1;
+    CHECK(jpt_mesh_project(&mesh, ahead, &camera, screen));
+    CHECK(jpt_mesh_visible(&mesh, l, eye, screen, &camera, visible, &unlit) == 1 && visible[0] == 0 && unlit == 0);
+    {
+        /* The GPU path's contract with vs_mesh: its rows give the camera space the projection used, and the plane test
+         * keeps the polygons jpt_mesh_visible keeps. */
+        jpt_mesh_gpu_vertex_t* corners = (jpt_mesh_gpu_vertex_t*)calloc(mesh.corner_count, sizeof *corners);
+        float rows[3][4];
+        CHECK(corners != NULL);
+        mesh_draw_gpu_rows(ahead, rows);
+        mesh_draw_gpu_corners(&mesh, corners);
+        for (uint32_t c = 0; corners && c < mesh.corner_count; ++c) {
+            const jpt_mesh_gpu_vertex_t* v = &corners[c];
+            const jpt_mesh_screen_t* q = &screen[mesh.vertices[mesh.corners[c]].point];
+            const float x = rows[0][0] * v->x + rows[0][1] * v->y + rows[0][2] * v->z + rows[0][3];
+            const float y = rows[1][0] * v->x + rows[1][1] * v->y + rows[1][2] * v->z + rows[1][3];
+            const float z = rows[2][0] * v->x + rows[2][1] * v->y + rows[2][2] * v->z + rows[2][3];
+            CHECK(v->corner == c && fabsf(x - q->cx) < 1e-6f && fabsf(y - q->depth) < 1e-6f && fabsf(z - q->cz) < 1e-6f);
+            CHECK(fabsf(x * camera.scale[0] / y + camera.origin[0] - q->x) < 1e-3f && fabsf(camera.inv_z / y - q->rhw) < 1e-6f);
+        }
+        for (uint32_t j = 0; corners && j < mesh.polygon_count; ++j) {
+            const float* plane = corners[mesh.polygons[j].first].plane;
+            const int faces = plane[0] * eye[0] + plane[1] * eye[1] + plane[2] * eye[2] + plane[3] - JPT_MESH_PLANE_THICKNESS > 0.0f;
+            CHECK(faces == (j == 0));
+        }
+        free(corners);
+    }
+    for (unsigned i = 0; i < 4; ++i) screen[i].x = 100.0f;
+    l->lit[0] = 0;
+    CHECK(jpt_mesh_visible(&mesh, l, eye, screen, &camera, visible, &unlit) == 0 && unlit == 0);
+    CHECK(jpt_mesh_visible(&mesh, l, eye, NULL, NULL, visible, &unlit) == 0 && unlit == 1);
+    {
+        const jpt_mesh_screen_t points[2] = { { 10.5f, 20.2f, 1.0f, 0.5f, 0.0f, 0.0f }, { 30.1f, 5.9f, 1.0f, 1.5f, 0.0f, 0.0f } };
+        const jpt_mesh_rect_t behind = { 0, 0, 12, 12, 1.0f, 2.0f }, in_front = { 0, 0, 12, 12, 0.1f, 0.4f };
+        const jpt_mesh_rect_t aside = { 35, 10, 45, 15, 1.0f, 2.0f };
+        jpt_mesh_rect_t box;
+        jpt_mesh_screen_rect(points, 2, 0.6f, &box);
+        CHECK(box.x0 < -1000000 && box.x1 > 1000000 && box.near_depth == 0.6f && jpt_mesh_rects_hit(&aside, 1, &box, 0));
+        jpt_mesh_screen_rect(points, 2, 0.1f, &box);
+        CHECK(box.x0 == 10 && box.y0 == 5 && box.x1 == 31 && box.y1 == 21 && box.near_depth == 0.5f && box.far_depth == 1.5f);
+        CHECK(jpt_mesh_rects_hit(&behind, 1, &box, 0) && !jpt_mesh_rects_hit(&in_front, 1, &box, 0));
+        CHECK(!jpt_mesh_rects_hit(&aside, 1, &box, 0) && jpt_mesh_rects_hit(&aside, 1, &box, 5) && !jpt_mesh_rects_hit(NULL, 0, &box, 5));
+    }
+    mesh_draw_reset_stats();
+    CHECK(!mesh_draw_enabled() && mesh_draw_offer(&mesh, l, 0, 0, ahead, 1, 7) == MESH_DRAW_OFF);
+    mesh_draw_stats(&stats);
+    CHECK(stats.offers == 1 && stats.outcomes[MESH_DRAW_OFF] == 1 && !strcmp(mesh_draw_outcome_name(MESH_DRAW_UNLIT), "not lit yet"));
+    CHECK(!strcmp(mesh_draw_outcome_name(MESH_DRAW_OVERLAP), "over a software polygon") && !l->game_until);
+    {
+        /* Before the depth sort a transparent texel draws from half alpha; a stricter test the device has stays. */
+        uint32_t func, ref;
+        mesh_draw_cutout_state(8, 0, &func, &ref);
+        CHECK(func == 7 && ref == 0x80);
+        mesh_draw_cutout_state(5, 0x10, &func, &ref);
+        CHECK(func == 7 && ref == 0x80);
+        mesh_draw_cutout_state(7, 0xC0, &func, &ref);
+        CHECK(func == 7 && ref == 0xC0);
+        mesh_draw_cutout_state(2, 0x10, &func, &ref);
+        CHECK(func == 2 && ref == 0x10);
+    }
+    /* After Direct3D is restored a mesh goes back to the game until the game has drawn it, in that frame or later. */
+    CHECK(mesh_draw_before_restore(99, 100) && !mesh_draw_before_restore(100, 100) && !mesh_draw_before_restore(101, 100));
+    CHECK(mesh_draw_before_restore(0xFFFFFFF0u, 5) && !mesh_draw_before_restore(5, 0xFFFFFFF0u));
+    mesh_draw_device_restored();
+    CHECK(mesh_draw_offer(&mesh, l, 0, 0, ahead, 1, 8) == MESH_DRAW_OFF);
+    jpt_mesh_lightings_clear(&table);
+    jpt_mesh_free(&mesh);
+}
+
 int main(void) {
     press(1, 1);
     CHECK(!jpt_geometry_allowed() && !jpt_geometry_enabled());
@@ -914,6 +1423,10 @@ int main(void) {
     test_projection(854);
     test_lifetime();
     test_aim();
+    test_early_transparent();
+    test_mesh_decode();
+    test_mesh_lighting();
+    test_mesh_host_path();
     printf("%u checks, %u failures\n", checks, failures);
     return failures != 0;
 }

@@ -10,13 +10,13 @@
   project VERSION in CMakeLists.txt; the asset prefix and the Windows and Linux suffixes are config\release.json.
   Neither is written a second time in this script.
 
-  The Linux side builds in the WSL2 distribution JptFocalBuild: Ubuntu 20.04, the AppImage's glibc baseline. A missing
-  JptFocalBuild is created from the pinned Ubuntu base image and prepared with packaging/linux/ci-deps.sh
-  (tools\release-inputs.ps1); a distribution named with -WslDistro is used as it is and never changed.
+  The Linux side builds in the WSL2 distribution UbuntuBuild: Ubuntu 20.04, the AppImage's glibc baseline. It must
+  already exist: it is provisioned once for all projects (ubuntu-build/docs/MIGRATION.md; ub-doctor checks it) and this
+  script never imports, creates or changes a distribution (tools\release-inputs.ps1).
 
   The reviewed AppImage runtime is kept in the ignored cache\appimage-runtime\runtime-x86_64 (tools\release-inputs.ps1):
-  used only with the SHA-256 pinned in patches\appimage-runtime\baseline.env and, when missing, copied from a WSL
-  packaging cache that holds the same file. Any other file is deleted, so nothing unreviewed is packaged. Without a
+  used only with the SHA-256 pinned in patches\appimage-runtime\baseline.env and, when missing, copied from the UbuntuBuild
+  runtime store when it holds the same file. Any other file is deleted, so nothing unreviewed is packaged. Without a
   reviewed copy, tools/build-appimage-runtime.sh builds the runtime and refuses it unless it has the pinned SHA-256.
 .PARAMETER Clean
   Clean build for both platforms.
@@ -24,7 +24,7 @@
   Package the existing builds of both platforms. On Linux the canonical artifact in build/linux/bin is copied into the
   WSL build folder and verified again before packaging.
 .PARAMETER WslDistro
-  The WSL distribution to build in.
+  The existing WSL distribution to build in (default UbuntuBuild).
 .EXAMPLE
   .\tools\package-release.ps1
 #>
@@ -32,7 +32,7 @@
 param(
     [switch]$Clean,
     [switch]$SkipBuild,
-    [string]$WslDistro = 'JptFocalBuild'
+    [string]$WslDistro = 'UbuntuBuild'
 )
 
 . (Join-Path $PSScriptRoot '_common.ps1')
@@ -116,7 +116,7 @@ Remove-Artifacts $linuxFiles
 $wslArgs = @('-d', $WslDistro)
 $linuxProblems = @()
 if (-not (Get-Command wsl.exe -ErrorAction SilentlyContinue)) {
-    $linuxProblems += 'wsl.exe was not found. The AppImage is built in WSL2, in an Ubuntu 20.04 distribution (docs/LINUX.md).'
+    $linuxProblems += 'wsl.exe was not found. The AppImage is built in the WSL2 distribution UbuntuBuild (ubuntu-build/docs/MIGRATION.md).'
 } else {
     $problem = Initialize-WslBuildEnvironment $root $WslDistro
     if ($problem) {
@@ -141,7 +141,7 @@ if (-not (Get-Command wsl.exe -ErrorAction SilentlyContinue)) {
         if ($SkipBuild) { $linuxArgs += '--skip-build' }
         & wsl.exe @wslArgs --exec /usr/bin/env "JPT_APPIMAGE_RUNTIME=$runtimeWsl" /bin/bash "$repoWsl/tools/package-release-linux.sh" @linuxArgs
         if ($LASTEXITCODE -ne 0) {
-            $linuxProblems += "tools/package-release-linux.sh failed (exit $LASTEXITCODE)"
+            $linuxProblems += "tools/package-release-linux.sh failed (exit $LASTEXITCODE). If it listed missing tools, check UbuntuBuild with ub-doctor: it is provisioned once for all projects (ubuntu-build/docs/MIGRATION.md)."
         } else {
             $linuxProblems = @(Test-Artifacts $linuxFiles)
         }

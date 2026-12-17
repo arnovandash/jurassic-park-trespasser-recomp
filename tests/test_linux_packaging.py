@@ -300,33 +300,48 @@ class Runtime(unittest.TestCase):
 
 
 class ReleaseFlow(unittest.TestCase):
-    """One command prepares Windows and Linux: package-release.ps1 owns the WSL distribution, the reviewed runtime and
-    the stale-artifact cleanup, so nobody runs ci-deps.sh, copies a file or computes a hash by hand."""
+    """One command prepares Windows and Linux: package-release.ps1 requires the shared WSL distribution UbuntuBuild (it
+    never imports or creates one), resolves the reviewed runtime and cleans the stale artifacts, so nobody copies a file
+    or computes a hash by hand."""
 
-    def test_one_dedicated_wsl_distribution(self):
+    RETIRED = ("Aln" "FocalBuild", "Crackdown" "FocalBuild", "Dcp" "FocalBuild", "Geometry" "FocalBuild", "Hcu" "FocalBuild",
+               "Hcu" "JammyBuild", "Mua" "FocalBuild")
+    OWN_RETIRED = "Jpt" "FocalBuild"
+
+    def test_the_shared_wsl_distribution_is_required_not_created(self):
         script = raw("tools/package-release.ps1")
         inputs = raw("tools/release-inputs.ps1")
-        self.assertIn("[string]$WslDistro = 'JptFocalBuild'", script)
-        self.assertIn("$script:DefaultWslDistro = 'JptFocalBuild'", inputs)
-        sibling = "Mua" + "FocalBuild"
-        for path in ("README.md", "docs/LINUX.md", "tools/package-release.ps1", "tools/release-inputs.ps1",
-                     "tools/test.ps1", "tools/_gate_linux.ps1", "tests/gate_tests.ps1"):
-            self.assertNotIn(sibling, raw(path), path)
-        self.assertIn("JptFocalBuild", raw("docs/LINUX.md"))
-        base = re.search(r"UbuntuBaseSha256 = '([0-9a-f]{64})'", inputs)
-        self.assertTrue(base)
-        self.assertIn(base.group(1), raw("docs/LINUX.md"))
-        self.assertIn("ubuntu-base-20.04.5-base-amd64.tar.gz", inputs)
+        self.assertIn("[string]$WslDistro = 'UbuntuBuild'", script)
+        self.assertIn("$script:DefaultWslDistro = 'UbuntuBuild'", inputs)
+        scripts = ("README.md", "docs/LINUX.md", "tools/package-release.ps1", "tools/release-inputs.ps1",
+                   "tools/test.ps1", "tools/_gate_linux.ps1", "tests/gate_tests.ps1")
+        for path in scripts:
+            for name in self.RETIRED:
+                self.assertNotIn(name, raw(path), path)
+        for path in scripts:
+            if path != "docs/LINUX.md":
+                self.assertNotIn(self.OWN_RETIRED, raw(path), path)
+        self.assertRegex(raw("docs/LINUX.md"), r"%s[^\n]*retired|retired[^\n]*%s" % (self.OWN_RETIRED, self.OWN_RETIRED))
+        self.assertIn("UbuntuBuild", raw("docs/LINUX.md"))
+        for path in ("tools/package-release.ps1", "tools/release-inputs.ps1"):
+            self.assertIn("ubuntu-build/docs/MIGRATION.md", raw(path), path)
+        self.assertNotRegex(inputs, r"--import|--unregister|--terminate|--shutdown|-u root|New-WslBuildDistro|Invoke-WebRequest")
+        self.assertNotIn("ubuntu-base", inputs)
+        self.assertNotIn("UbuntuBaseSha256", inputs)
+        self.assertNotIn("ci-deps.sh", inputs)
+        self.assertNotIn("wsl --import", raw("docs/LINUX.md"))
 
-    def test_release_prepares_the_environment_itself(self):
+    def test_release_requires_the_environment(self):
         script = raw("tools/package-release.ps1")
         inputs = raw("tools/release-inputs.ps1")
         for needle in ("Initialize-WslBuildEnvironment", "Resolve-ReviewedRuntime", "JPT_APPIMAGE_RUNTIME=",
                        "import-appimage-runtime.sh", "package-release-linux.sh", "Test-Artifacts", "verify-release.ps1"):
             self.assertIn(needle, script, needle)
-        for needle in ("wsl.exe --import", "wsl.exe -d $Name -u root", "packaging/linux/ci-deps.sh",
-                       "Get-WslMissingTools", "$dedicated", "--version 2"):
-            self.assertIn(needle.replace("wsl.exe ", "& wsl.exe ") if needle.startswith("wsl.exe") else needle, inputs, needle)
+        for needle in ("Get-WslDistroNames", "-notcontains $Name", "does not exist", "ub-doctor", "/bin/uname -sm",
+                       "/usr/bin/wslpath"):
+            self.assertIn(needle, inputs, needle)
+        for gone in ("Get-WslMissingTools", "$dedicated", "Copy-RuntimeFromSiblingDistro", "--version 2"):
+            self.assertNotIn(gone, inputs, gone)
         self.assertNotIn("prepare WSL once", script)
         self.assertNotRegex(script, r"gh release|git tag|git push|upload-artifact")
         self.assertRegex(script, r"Remove-Item -LiteralPath \$stale\.FullName")
@@ -343,6 +358,9 @@ class ReleaseFlow(unittest.TestCase):
         self.assertIn(r"cache\appimage-runtime\runtime-x86_64", inputs)
         self.assertIn("Remove-Item -LiteralPath $file", inputs)
         importer = raw("tools/import-appimage-runtime.sh")
+        self.assertIn("UB_RUNTIME_STORE", importer)
+        self.assertIn("UB_RUNTIME_STORE", builder)
+        self.assertIn("UB_DL_CACHE", builder)
         self.assertIn("jurassic-park-trespasser-recomp-build/build/appimage/runtime-jpt-x86_64", importer)
         self.assertIn('sha256sum -- "$candidate"', importer)
         self.assertIn('sha256sum -- "$target.part"', importer)
@@ -404,6 +422,41 @@ class ReleaseFlow(unittest.TestCase):
         self.assertIn("if [[ -z ${SOURCE_DATE_EPOCH:-} ]]", package)
         self.assertNotIn("|| date +%s", package)
 
+    def test_linux_entry_scripts_enter_ub_run(self):
+        guard = "[[ -z ${UB_RUN_ID:-} && %s-x /opt/ubuntu-build/bin/ub-run ]] && "
+        entry = 'exec /opt/ubuntu-build/bin/ub-run --project jpt --config %s -- bash "$0" "$@"'
+        scripts = (("tools/package-release-linux.sh", "release", ""), ("tools/package-linux.sh", "release", ""),
+                   ("tools/import-appimage-runtime.sh", "release", ""), ("tools/test-linux.sh", "test", "${1:-} != --stop && "),
+                   ("tools/linux_audio_probe.sh", "test", ""), ("tools/build-linux.sh", "dev", ""))
+        for path, config, extra in scripts:
+            lines = raw(path).splitlines()
+            at = next(index for index, line in enumerate(lines) if re.match(r"set -[a-z]+( pipefail)?$", line))
+            self.assertEqual(lines[at + 1], (guard % extra) + (entry % config), path)
+
+    def test_work_dirs_temporary_files_and_downloads_follow_ubuntu_build(self):
+        self.assertIn("${JPT_WSL_BUILD_DIR:-${UB_WORK:-", raw("tools/package-release-linux.sh"))
+        self.assertIn("${UB_WORK:-${XDG_CACHE_HOME:-$HOME/.cache}/jpt-recomp}/$id-$cc", raw("tools/test-linux.sh"))
+        self.assertIn("${JPT_PROBE_BUILD:-${UB_WORK:-$HOME/.cache}/jpt_audio_probe}", raw("tools/linux_audio_probe.sh"))
+        for path in ("tools/test-linux.sh", "tools/build-linux.sh"):
+            code = [line for line in raw(path).splitlines() if not line.lstrip().startswith("#")]
+            self.assertEqual([line for line in code if "/tmp/" in line], [], path)
+            self.assertTrue(any("${TMPDIR:-/tmp}" in line for line in code), path)
+        self.assertIn("'/tmp/jpt-gate-{0}.pid'", raw("tools/_gate_linux.ps1"), "the stop protocol finds its pid file from a second wsl.exe call")
+        for path in ("tools/package-linux.sh", "tools/build-appimage-runtime.sh", "tools/openssl-bootstrap.sh"):
+            self.assertIn("UB_DL_CACHE", raw(path), path)
+
+    def test_every_wsl_call_names_the_distribution(self):
+        for path in ("tools/test.ps1", "tools/_gate_linux.ps1", "tools/release-inputs.ps1", "tools/package-release.ps1"):
+            for number, line in enumerate(raw(path).splitlines(), 1):
+                code = line.split("#", 1)[0]
+                if re.search(r"(&\s*wsl\.exe\b|'wsl\.exe')", code):
+                    self.assertRegex(code, r"'-l'|-l -q|'-d'|-d \$|@wslArgs|\$arguments\b|\$stageArguments\b", "%s:%d: %s" % (path, number, line.strip()))
+        gate = raw("tools/_gate_linux.ps1")
+        self.assertIn("$arguments = @('-d', $Environment.Name,", gate)
+        self.assertIn("$stopArguments = @('-d', $Environment.Name,", gate)
+        self.assertIn("[string]$LinuxDistro = 'UbuntuBuild'", raw("tools/test.ps1"))
+        self.assertNotIn("Focal", gate)
+
 
 class Docs(unittest.TestCase):
     def test_docs_describe_the_release_command(self):
@@ -441,7 +494,8 @@ class Executed(unittest.TestCase):
     def test_shell_scripts_parse(self):
         for script in ("tools/package-linux.sh", "tools/package-release-linux.sh", "tools/build-appimage-runtime.sh",
                        "tools/import-appimage-runtime.sh", "packaging/linux/ci-deps.sh", "packaging/linux/AppRun",
-                       "packaging/linux/smoke-test.sh", "tools/test-linux.sh"):
+                       "packaging/linux/smoke-test.sh", "tools/test-linux.sh", "tools/build-linux.sh",
+                       "tools/linux_audio_probe.sh", "tools/openssl-bootstrap.sh"):
             done = subprocess.run(["bash", "-n", str(ROOT / script)], capture_output=True, text=True)
             self.assertEqual(done.returncode, 0, script + "\n" + done.stdout + done.stderr)
 

@@ -217,6 +217,48 @@ static inline float jpt_terrain_depth_scale(const jpt_terrain_draw_t* d) {
     return d->depth_scale > 0.0f ? d->depth_scale : 1.0f;
 }
 
+/* Static meshes kept in GPU buffers (mesh_draw.c): every corner of every polygon once, in the mesh's own space, with
+ * its polygon's plane so that the vertex shader drops a polygon facing away from the instance's eye as
+ * CMeshIterator::bBackface does (plane . eye + d - 0.0002 <= 0). */
+typedef struct {
+    float x, y, z, u, v;
+    uint32_t corner; /* the corner's index in its mesh: the instance's colours start at colour_base */
+    float plane[4];
+} jpt_mesh_gpu_vertex_t;
+
+typedef struct {
+    uint32_t serial; /* changes when the arrays start over; until then they only grow */
+    const jpt_mesh_gpu_vertex_t* vertices;
+    uint32_t vertex_count;
+    const uint32_t* indices;
+    uint32_t index_count;
+} jpt_mesh_gpu_store_t;
+
+/* One instance: camera = rows * (x, y, z, 1), the eye in the mesh's space, and where its corners' Direct3D colour and
+ * specular words start in the frame's colours. */
+typedef struct {
+    float row[3][4];
+    float eye[3];
+    uint32_t colour_base;
+} jpt_mesh_gpu_instance_t;
+
+/* An index range of the store drawn once per instance in [first_instance, first_instance + instance_count), as the
+ * terrain range is projected (jpt_terrain_draw_t), with the state's texture. frame changes when the instances or the
+ * colours do. */
+typedef struct {
+    uint32_t frame;
+    const jpt_mesh_gpu_instance_t* instances;
+    uint32_t instance_total;
+    const uint32_t* colours; /* colour_total pairs of diffuse and specular words */
+    uint32_t colour_total;
+    float projection[5];
+    float offset[2];
+    float depth_cap, depth_scale, near_y, far_y;
+    float scale_x, scale_y;
+    uint32_t fog_slot;
+    uint32_t first_index, index_count, first_instance, instance_count;
+} jpt_mesh_gpu_draw_t;
+
 /* The vertex_shade fog tables a terrain range's fog_slot indexes: 1024 entries and 4 constants a table. */
 typedef struct {
     const float* tables;

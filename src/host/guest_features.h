@@ -16,6 +16,8 @@ void guest_features_configure(const jpt_config_t* cfg);
  * official Patch 1.1 and the camera's field of view. */
 void guest_features_install(void);
 void geometry_guest_install(void);
+/* CMesh::Render's override, for the host's mesh drawing as well; once. */
+void geometry_guest_render_hook(void);
 void geometry_guest_hotkey(const char* source, int gameplay, int hardware, uint32_t now_ms);
 /* With --perf-log: CMesh::Render calls, polygons and time by kind of mesh for the level that ran, at a level change or exit. */
 void geometry_guest_summary(void);

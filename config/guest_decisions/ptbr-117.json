@@ -223,6 +223,12 @@
    "to": "004D7CCE",
    "category": "PROVED_CHANGED_EQUIVALENT",
    "evidence": "the instruction after the jump hand-off arms the impulse with z = 1.0: 116 'mov [0x0067AFA8], 0x3f800000' at 0x004F0BF6, ptbr-117 'mov [0x006D1A64], 0x3f800000' at 0x004D7CC4; 1.1 arms on a new press or with nothing pending, the hook only replaces the z just stored"
+  },
+  {
+   "va": "00732F30",
+   "to": "00737050",
+   "category": "PROVED_CHANGED_EQUIVALENT",
+   "evidence": "CPipelineHeap::darpolyPolygons {count, data}: CRenderShape reads the count at [0x732f2c] and the data at [0x732f30] in 116 (0x0051B8C9..0x0051B8DB, dec at 0x0051BCD5); ptbr-117 reads [0x73704c] and [0x737050] at 0x00500CA3..0x00500CAB with the dec at 0x00500EBA; the count maps to 0x0073704C, so the data word is the next dword"
   }
  ]
 }

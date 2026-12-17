@@ -110,6 +110,8 @@ See the [Custom Levels guide](docs/CUSTOM_LEVELS.md), [CE scripting reference](d
 
 The Linux Vulkan build has its own filtering, MSAA, ambient occlusion, water, sky and HD front end, but not the Windows native-resolution and widescreen path. See [Linux and Steam Deck](#linux-and-steam-deck-experimental).
 
+What changed under the hood (64-bit host, renderers, graphics and the 3D work in progress) is summarised in [TECHNICAL_IMPROVEMENTS](docs/TECHNICAL_IMPROVEMENTS.md).
+
 ## Ultrawide
 
 - **Widescreen (Hor+)**: 16:9, 16:10, 21:9 and 32:9 keep the vertical view of the original 4:3 camera and add world to the left and right, with no stretching and no holes at the edges.
@@ -514,7 +516,7 @@ logs/          one log per run (ignored by Git)
 ### Testing
 
 `.\tools\test.ps1` is the one command that validates the whole project on both platforms. It builds only the test
-programs (incrementally), runs every Windows suite, then the Linux gate inside WSL (it finds the distribution, converts the
+programs (incrementally), runs every Windows suite, then the Linux gate inside WSL (it uses the `UbuntuBuild` distribution, converts the
 repository path with `wslpath` and runs `tools/test-linux.sh` itself: no WSL terminal, no `.sh` by hand), then compares the two
 feature by feature against `tests\feature_contract.json`. It ends with `ALL TESTS PASSED` or a list of what failed (exit code 1):
 
@@ -522,7 +524,7 @@ feature by feature against `tests\feature_contract.json`. It ends with `ALL TEST
 .\tools\test.ps1                    # Windows gate, Linux gate in WSL, Windows/Linux feature parity
 .\tools\test.ps1 -WindowsOnly       # the Windows half only (-SkipLinux is the same); parity is then not evaluated
 .\tools\test.ps1 -LinuxOnly         # the Linux half only
-.\tools\test.ps1 -LinuxDistro JptFocalBuild   # the WSL distribution (JptFocalBuild, Ubuntu 20.04, is preferred by default)
+.\tools\test.ps1 -LinuxDistro UbuntuBuild   # the WSL distribution (UbuntuBuild, Ubuntu 20.04, shared by all projects, is the default)
 .\tools\test.ps1 -Sanitize          # Linux-specific suites under AddressSanitizer + UndefinedBehaviorSanitizer (separate, slower)
 .\tools\test.ps1 -Build             # build the test programs incrementally, then exit (no suite, no Linux gate)
 .\tools\test.ps1 -List              # the sections and suites, nothing is built or run

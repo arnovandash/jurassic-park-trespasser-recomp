@@ -194,7 +194,9 @@ game's own `1` (WinMain's success value) is reported as 0; see "Exit codes" in `
 gates), then the Linux gate in WSL (`tools/test-linux.sh`, found and called through `wslpath`), then the Windows/Linux feature
 parity, with one summary and a progress line with an ETA; `-List` shows each suite and what it covers, `-Filter <text>` runs a few. It compiles the test
 programs incrementally and nothing else: no game, launcher, package or release is built; with `-Filter`, both platforms
-compile only what the selected suites read. The commands below are what it runs, for running one suite by hand.
+compile only what the selected suites read. The terminal shows one progress area and a short report; everything is kept under
+`build\logs\validation` (`latest\summary.txt`, `latest\validation.log` and one log per suite in the run's folder), and `-Detail` prints it all
+instead. The commands below are what it runs, for running one suite by hand.
 
 Small programs check the host without a window, a GPU device, the game or audio; they are not
 part of the default build:

@@ -1,0 +1,253 @@
+#ifndef JPT_MESH_H
+#define JPT_MESH_H
+
+#include <stdint.h>
+
+#include "jpt_geometry_bridge.h"
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+/* A whole CMesh (GeomDBase/Mesh.hpp) decoded once per world, and whether the GPU mesh path may draw it in place of the
+ * game's per-polygon pipeline. */
+
+#define JPT_MESH_MAX_ITEMS 65535u
+#define JPT_MESH_MAX_CORNERS 32u
+
+/* SPolygon bit fields, lowest bit first; DEGENERATE marks a polygon without a finite plane, whose mesh stays the game's,
+ * and NO_AREA one whose world area is unusable, which drawing never reads. */
+enum { JPT_MESH_OCCLUDE = 1u, JPT_MESH_CACHE = 2u, JPT_MESH_CURVED = 4u, JPT_MESH_HIDDEN = 8u, JPT_MESH_DEGENERATE = 0x10u,
+       JPT_MESH_NO_AREA = 0x20u };
+#define JPT_MESH_NOT_DRAWN (JPT_MESH_OCCLUDE | JPT_MESH_HIDDEN | JPT_MESH_DEGENERATE)
+/* CShape::rPolyPlaneThicknessDefault: the back face test's margin. */
+#define JPT_MESH_PLANE_THICKNESS 0.0002f
+
+/* ERenderFeature bits of CTexture::seterfFeatures (Renderer/RenderDefs.hpp). */
+enum {
+    JPT_ERF_COPY = 1u << 0,
+    JPT_ERF_LIGHT_SHADE = 1u << 1,
+    JPT_ERF_TEXTURE = 1u << 2,
+    JPT_ERF_TRANSPARENT = 1u << 3,
+    JPT_ERF_BUMP = 1u << 4,
+    JPT_ERF_DRAW_CLIP = 1u << 5,
+    JPT_ERF_ALPHA_COLOUR = 1u << 6,
+    JPT_ERF_SOURCE_TERRAIN = 1u << 23,
+    JPT_ERF_SOURCE_WATER = 1u << 24,
+};
+
+typedef struct {
+    uint8_t polygons, vertex_pointers, vertices, points, surfaces, volume_max;
+    uint8_t cacheable, always_face, unlit;
+    uint8_t polygon_stride, polygon_corners, polygon_plane, polygon_surface, polygon_bits, polygon_bump, polygon_area;
+    uint8_t vertex_stride, vertex_point, vertex_normal, vertex_uv, vertex_index, vertex_point_index;
+    uint8_t surface_stride, texture_features;
+} jpt_mesh_layout_t;
+
+typedef struct {
+    float normal[3], uv[2];
+    uint32_t point;
+} jpt_mesh_vertex_t;
+
+typedef struct {
+    float plane[4], area;
+    uint32_t first, count, surface;
+    uint8_t bits, bump;
+} jpt_mesh_polygon_t;
+
+typedef struct {
+    uint32_t texture, features;
+} jpt_mesh_surface_t;
+
+typedef struct {
+    uint32_t mesh;
+    uint32_t point_count, vertex_count, polygon_count, corner_count, surface_count;
+    float (*points)[3];
+    jpt_mesh_vertex_t* vertices;
+    jpt_mesh_polygon_t* polygons;
+    uint16_t* corners; /* vertex indices, polygon by polygon */
+    jpt_mesh_surface_t* surfaces;
+    float volume_max[3];
+    uint8_t cacheable, always_face, unlit;
+    uint32_t id; /* never the same for two decodes */
+} jpt_mesh_t;
+
+typedef enum {
+    JPT_MESH_DECODED,
+    JPT_MESH_FAIL_HEADER,
+    JPT_MESH_FAIL_COUNTS,
+    JPT_MESH_FAIL_MEMORY,
+    JPT_MESH_FAIL_POINTS,
+    JPT_MESH_FAIL_VERTEX_READ,
+    JPT_MESH_FAIL_VERTEX_POINT,
+    JPT_MESH_FAIL_VERTEX_POINT_INDEX,
+    JPT_MESH_FAIL_VERTEX_VALUES,
+    JPT_MESH_FAIL_SURFACE,
+    JPT_MESH_FAIL_POLYGON_READ,
+    JPT_MESH_FAIL_POLYGON_RING,
+    JPT_MESH_FAIL_POLYGON_SURFACE,
+    JPT_MESH_FAIL_CORNER,
+    JPT_MESH_FAILURES
+} jpt_mesh_failure_t;
+
+typedef enum {
+    JPT_MESH_ACCEPTED,
+    JPT_MESH_REJECT_DECODE,
+    JPT_MESH_REJECT_BUMP,
+    JPT_MESH_REJECT_IMAGE_CACHE,
+    JPT_MESH_REJECT_DRAW_CLIP,
+    JPT_MESH_REJECT_ALPHA,
+    JPT_MESH_REJECT_NO_TEXTURE,
+    JPT_MESH_REJECT_WATER,
+    JPT_MESH_REJECT_NO_PLANE,
+    JPT_MESH_VERDICTS
+} jpt_mesh_verdict_t;
+
+typedef struct {
+    jpt_mesh_verdict_t verdict;
+    uint32_t drawn, skipped, curved, transparent, no_area, rejected[JPT_MESH_VERDICTS];
+} jpt_mesh_review_t;
+
+const jpt_mesh_layout_t* jpt_mesh_layout(unsigned lift);
+const char* jpt_mesh_verdict_name(jpt_mesh_verdict_t verdict);
+const char* jpt_mesh_failure_name(jpt_mesh_failure_t failure);
+
+/* 1 with *out filled (free with jpt_mesh_free); 0 when the mesh is unreadable, inconsistent or too large, with the first
+ * check that failed in *why when why is not NULL. */
+int jpt_mesh_decode(jpt_mesh_t* out, const jpt_mesh_layout_t* layout, jpt_geometry_read_fn read, void* ctx, uint32_t mesh,
+                    jpt_mesh_failure_t* why);
+void jpt_mesh_free(jpt_mesh_t* mesh);
+
+/* Occlusion-only, hidden and degenerate polygons are skipped, not drawn; any polygon only the game's own path draws rejects the mesh,
+ * the first such reason in polygon order naming the verdict. */
+void jpt_mesh_review(const jpt_mesh_t* mesh, jpt_mesh_review_t* out);
+
+/* Decoded meshes and their reviews by mesh address; a new world empties it. */
+typedef struct {
+    uint32_t mesh, polygons_data, points_data, polygon_count;
+    jpt_mesh_t* decoded;
+    jpt_mesh_failure_t failure;
+    jpt_mesh_review_t review;
+} jpt_mesh_entry_t;
+
+typedef struct {
+    jpt_mesh_entry_t* slots;
+    uint32_t capacity, used, world;
+    unsigned long long decodes, failures, refreshes, failed[JPT_MESH_FAILURES];
+} jpt_mesh_cache_t;
+
+const jpt_mesh_entry_t* jpt_mesh_cache_get(jpt_mesh_cache_t* cache, uint32_t world, const jpt_mesh_layout_t* layout,
+                                           jpt_geometry_read_fn read, void* ctx, uint32_t mesh);
+void jpt_mesh_cache_clear(jpt_mesh_cache_t* cache);
+
+/* The game's lighting of one instance of an accepted mesh, captured from the render polygons CRenderShape appends to
+ * CPipelineHeap::darpolyPolygons: a face value or per-vertex values for each corner. A polygon the game clipped or split
+ * for fog lends the corners it kept, and is lit once every corner has been seen. */
+#define JPT_RENDER_LIGHT_SHADE (1u << 1)
+#define JPT_RENDER_LIGHT (1u << 17)
+
+typedef struct {
+    uint8_t polygon_stride, polygon_vertices, polygon_features, polygon_texture, polygon_face_light, polygon_address;
+    uint8_t vertex_camera, vertex_intensity, vertex_uv;
+} jpt_render_layout_t;
+
+typedef struct {
+    uint32_t instance, mesh;
+    uint32_t corner_count, polygon_count, lit_polygons, drawable_polygons;
+    float* light;       /* per corner */
+    uint32_t* features; /* per polygon, the render polygon's features when it was lit */
+    uint8_t* lit;       /* per polygon */
+    uint8_t* address;   /* per polygon, its EAddressMode */
+    uint8_t* seen;      /* per corner */
+    uint32_t* colour;   /* per corner, the Direct3D colour and specular of its light, valid while colour_ok */
+    uint8_t* colour_ok;
+    uint8_t coarse;     /* its textures were drawn from a coarser level than their finest */
+    uint32_t game_frame; /* the last frame the game drew it, and the instance's depth then */
+    float game_depth;
+    uint32_t game_until; /* the game keeps drawing it up to this frame */
+} jpt_mesh_lighting_t;
+
+typedef struct {
+    uint32_t matched, unmatched;
+} jpt_mesh_capture_t;
+
+const jpt_render_layout_t* jpt_render_layout(unsigned lift);
+
+/* Matches the render polygons [first, end) of the array at `data` to the mesh's polygons in order (texture, UVs and
+ * camera-space points through object_to_camera) and stores their lighting; clipped or fog-split polygons match none. */
+jpt_mesh_capture_t jpt_mesh_capture_lighting(jpt_mesh_lighting_t* lighting, const jpt_mesh_t* mesh, const float object_to_camera[12],
+                                             const jpt_render_layout_t* layout, jpt_geometry_read_fn read, void* ctx, uint32_t data,
+                                             uint32_t first, uint32_t end);
+int jpt_mesh_lighting_complete(const jpt_mesh_lighting_t* lighting);
+/* A shaded polygon the game has not lit takes its corners' light from lit shaded polygons on the same mesh vertices (the
+ * game lights each vertex once) and its render features and address mode from a lit one of its surface (the game sets
+ * them per texture); flat polygons keep waiting for the game. */
+void jpt_mesh_lighting_share(jpt_mesh_lighting_t* lighting, const jpt_mesh_t* mesh);
+/* The game's CLightList::cvGetLighting for one corner of a polygon (corner UINT32_MAX: the face, as a flat polygon is
+ * lit); negative when it could not be asked. */
+typedef float (*jpt_mesh_light_fn)(void* ctx, uint32_t polygon, uint32_t corner);
+/* Lights the polygons the game has not lit, through `light`, as CRenderShape would: features and address mode from a lit
+ * polygon of the same surface, per vertex when those features shade, else once for the face. Stops once `budget` lights
+ * were asked (*asked: how many); returns the polygons lit. */
+uint32_t jpt_mesh_lighting_compute(jpt_mesh_lighting_t* lighting, const jpt_mesh_t* mesh, jpt_mesh_light_fn light, void* ctx,
+                                   uint32_t budget, uint32_t* asked);
+/* Whether a lit polygon takes its light from the scene's lights, so that it changes as the instance turns. */
+int jpt_mesh_lighting_varies(const jpt_mesh_lighting_t* lighting, const jpt_mesh_t* mesh);
+/* Lights again every lit polygon whose features light it, as the game does each frame for a mesh that turns to face the
+ * camera; 0 when a light failed or `budget` would be passed. */
+int jpt_mesh_lighting_relight(jpt_mesh_lighting_t* lighting, const jpt_mesh_t* mesh, jpt_mesh_light_fn light, void* ctx,
+                              uint32_t budget, uint32_t* asked);
+
+/* The camera's position in the object's space from object_to_camera (camera = p.x * m[0..2] + p.y * m[3..5] +
+ * p.z * m[6..8] + m[9..11]); 0 when the transform has no inverse. */
+int jpt_mesh_eye(const float object_to_camera[12], float eye[3]);
+
+/* CCamera::ProjectVertices for a perspective camera, in the normalised camera space object_to_camera leads to. */
+typedef struct {
+    float scale[2], origin[2]; /* tlr2Project x and y */
+    float near_clip, far_clip, inv_z;
+} jpt_mesh_camera_t;
+
+typedef struct {
+    float x, y, rhw, depth;
+    float cx, cz; /* camera space, with depth its y */
+} jpt_mesh_screen_t;
+
+/* Every point of the mesh on the screen; points nearer than near_clip keep only their camera position, for clipping.
+ * 0 when none lies past the near plane. */
+int jpt_mesh_project(const jpt_mesh_t* mesh, const float object_to_camera[12], const jpt_mesh_camera_t* camera,
+                     jpt_mesh_screen_t* out);
+
+/* The drawable polygons facing `eye` (CMeshIterator::bBackface) and, given the projected points, not wholly off one
+ * edge of the camera's screen, written to out; *unlit counts those without captured lighting, which only the game's
+ * own path can light. */
+uint32_t jpt_mesh_visible(const jpt_mesh_t* mesh, const jpt_mesh_lighting_t* lighting, const float eye[3],
+                          const jpt_mesh_screen_t* screens, const jpt_mesh_camera_t* camera, uint32_t* out, uint32_t* unlit);
+
+/* A screen rectangle and the farthest depth inside it, as CRenderPolygon keeps v2ScreenMinInt, v2ScreenMaxInt and fMaxZ. */
+typedef struct {
+    int32_t x0, y0, x1, y1;
+    float near_depth, far_depth;
+} jpt_mesh_rect_t;
+
+/* A point nearer than near_clip makes the rectangle the whole plane. */
+void jpt_mesh_screen_rect(const jpt_mesh_screen_t* screens, uint32_t count, float near_clip, jpt_mesh_rect_t* out);
+/* RemovePrerasterized's rule: whether a polygon drawn ahead of the depth sort would be painted over by one of these
+ * software polygons, grown by margin pixels, that overlaps it and reaches behind it. */
+int jpt_mesh_rects_hit(const jpt_mesh_rect_t* software, uint32_t count, const jpt_mesh_rect_t* drawn, int32_t margin);
+
+typedef struct {
+    jpt_mesh_lighting_t* slots;
+    uint32_t capacity, used, world;
+    uint32_t moves; /* counts the times slots moved or a slot's arrays were freed */
+} jpt_mesh_lightings_t;
+
+/* The lighting record of (instance, mesh), created empty for `mesh`; NULL when out of memory. A new world empties it. */
+jpt_mesh_lighting_t* jpt_mesh_lighting_get(jpt_mesh_lightings_t* table, uint32_t world, uint32_t instance, const jpt_mesh_t* mesh);
+void jpt_mesh_lightings_clear(jpt_mesh_lightings_t* table);
+
+#ifdef __cplusplus
+}
+#endif
+
+#endif

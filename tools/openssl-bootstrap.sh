@@ -48,6 +48,10 @@ if [ -n "${JPT_OPENSSL_SOURCE:-}" ]; then
   src=$JPT_OPENSSL_SOURCE
 elif [ ! -f "$src/Configure" ]; then
   tarball=${JPT_OPENSSL_TARBALL:-$cache/openssl-$version.tar.gz}
+  if [ ! -f "$tarball" ] && [ -n "${UB_DL_CACHE:-}" ] && [ -f "$UB_DL_CACHE/$sha256" ] &&
+     [ "$(sha256sum "$UB_DL_CACHE/$sha256" | awk '{print $1}')" = "$sha256" ]; then
+    cp -p "$UB_DL_CACHE/$sha256" "$tarball"
+  fi
   if [ ! -f "$tarball" ]; then
     if ! command -v curl >/dev/null 2>&1; then
       echo "openssl-bootstrap: curl is not installed and JPT_OPENSSL_TARBALL is not set" >&2
@@ -63,6 +67,9 @@ elif [ ! -f "$src/Configure" ]; then
   if [ "$(sha256sum "$tarball" | awk '{print $1}')" != "$sha256" ]; then
     echo "openssl-bootstrap: $tarball is not OpenSSL $version ($sha256)" >&2
     exit 4
+  fi
+  if [ -n "${UB_DL_CACHE:-}" ] && [ ! -f "$UB_DL_CACHE/$sha256" ]; then
+    mkdir -p "$UB_DL_CACHE" && cp -p "$tarball" "$UB_DL_CACHE/$sha256.part.$$" && mv -f "$UB_DL_CACHE/$sha256.part.$$" "$UB_DL_CACHE/$sha256"
   fi
   rm -rf "$src" && mkdir -p "$src" && tar -xzf "$tarball" -C "$src" --strip-components=1 || exit 4
 fi

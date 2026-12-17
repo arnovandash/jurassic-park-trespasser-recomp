@@ -136,6 +136,8 @@ set(HOST_SOURCES
   src/host/polygon_submit.c src/host/vertex_shade.c
   src/host/render_bounds.c
   src/host/polygon_partition.c
+  src/host/early_transparent.c
+  src/host/mesh_draw.c
   src/host/polygon_sort.c
   src/host/geometry_kernels.c
   src/host/lift_regions.c
@@ -284,7 +286,7 @@ add_library(jpt_common STATIC src/common/jpt_hash.c src/common/jpt_game_version.
   src/common/jpt_render_queue.c src/common/jpt_worker_pool.c src/common/jpt_blob_cache.c src/common/jpt_frame_pacer.c src/common/jpt_perf_policy.c src/common/jpt_prompt_text.c src/common/jpt_monitors.c src/common/jpt_user_data.c src/common/jpt_port.c src/common/jpt_l10n.c src/common/jpt_tr.c src/common/jpt_fs_win.c
   src/common/jpt_custom_level.c src/common/jpt_endgame.c src/common/jpt_sky.c src/common/jpt_picture.c src/common/jpt_lit.c src/common/jpt_texhw.c src/common/jpt_szdd.c src/common/jpt_scene.c src/common/jpt_level_features.c src/common/jpt_level_compat.c src/common/jpt_content_exclusion.c src/common/jpt_alloc.c src/common/jpt_groff.c src/common/jpt_level_world.c src/common/jpt_save.c src/common/jpt_level_gate.c src/common/jpt_video_subtitles.c src/common/jpt_level_session.c src/common/jpt_launch_handoff.c)
 target_include_directories(jpt_common PUBLIC src/common)
-target_sources(jpt_common PRIVATE src/common/jpt_geometry_bridge.c src/common/jpt_guest_dep.c src/common/jpt_wtd.c)
+target_sources(jpt_common PRIVATE src/common/jpt_geometry_bridge.c src/common/jpt_mesh.c src/common/jpt_guest_dep.c src/common/jpt_wtd.c)
 target_link_libraries(jpt_common PUBLIC d3d11 dxgi dxguid)
 target_compile_options(jpt_common PRIVATE /W4)
 target_compile_definitions(jpt_common PRIVATE _CRT_SECURE_NO_WARNINGS)
@@ -955,7 +957,7 @@ add_executable(level_session_tests EXCLUDE_FROM_ALL tests/level_session_tests.c)
 add_executable(geometry_bridge_tests EXCLUDE_FROM_ALL tests/geometry_bridge_tests.c)
 target_sources(geometry_bridge_tests PRIVATE src/host/geometry_guest.c src/host/continuous_3d.c src/host/host_policy.c src/host/override_registry.c
   src/host/stable_terrain.c src/host/terrain_native.c src/host/vertex_shade.c src/host/minimap_terrain.c src/host/minimap.c
-  src/host/ddraw/d3d_translate.c src/host/resource_workers.c)
+  src/host/ddraw/d3d_translate.c src/host/resource_workers.c src/host/early_transparent.c src/host/mesh_draw.c)
 target_include_directories(geometry_bridge_tests PRIVATE src/host src/vulkan ${PCRECOMP}/runtime/native32 ${PCRECOMP}/runtime/recomp32)
 target_compile_definitions(geometry_bridge_tests PRIVATE _CRT_SECURE_NO_WARNINGS)
 set_source_files_properties(tests/geometry_bridge_tests.c PROPERTIES COMPILE_OPTIONS "/W4")

@@ -1,10 +1,11 @@
 #!/usr/bin/env bash
 # Builds and runs the Linux audio probe (tests/linux) with GCC and, when present, Clang. Headless: SDL's dummy audio
-# driver, no window, no sound. Builds outside the repository (JPT_PROBE_BUILD, default ~/.cache/jpt_audio_probe_<cc>).
+# driver, no window, no sound. Builds outside the repository (JPT_PROBE_BUILD, default ${UB_WORK:-~/.cache}/jpt_audio_probe_<cc>).
 # FFmpeg for the Smacker boundary test: pkg-config, or JPT_FFMPEG_ROOT (include/ and lib/); otherwise that suite says
 # DATA UNAVAILABLE.
 #   usage: tools/linux_audio_probe.sh <repository root> [compile jobs, default 1]
 set -u
+[[ -z ${UB_RUN_ID:-} && -x /opt/ubuntu-build/bin/ub-run ]] && exec /opt/ubuntu-build/bin/ub-run --project jpt --config test -- bash "$0" "$@"
 repo=${1:?usage: linux_audio_probe.sh <repository root> [jobs]}
 jobs=${2:-1}
 export SDL_AUDIODRIVER=dummy
@@ -18,7 +19,7 @@ for cc in gcc clang; do
     echo "linux audio probe: $cc: skipped - DATA UNAVAILABLE ($cc is not installed)"
     continue
   fi
-  build=${JPT_PROBE_BUILD:-$HOME/.cache/jpt_audio_probe}_$cc
+  build=${JPT_PROBE_BUILD:-${UB_WORK:-$HOME/.cache}/jpt_audio_probe}_$cc
   mkdir -p "$(dirname "$build")"
   extra=()
   [ -n "${JPT_FFMPEG_ROOT:-}" ] && extra+=("-DFFMPEG_ROOT=$JPT_FFMPEG_ROOT")

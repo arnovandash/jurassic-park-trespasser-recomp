@@ -6,11 +6,12 @@
 #   tools/package-release-linux.sh [--clean] [--skip-build]
 #
 # A Windows drive is slow to build on and has no Unix file modes, so the sources are mirrored (only what changed) into
-# ${JPT_WSL_BUILD_DIR:-~/.cache/jurassic-park-trespasser-recomp-build}, where tools/package-linux.sh builds and
+# ${JPT_WSL_BUILD_DIR:-${UB_WORK:-~/.cache/jurassic-park-trespasser-recomp-build}}, where tools/package-linux.sh builds and
 # packages them. --skip-build also copies the canonical Linux artifact and its manifest from the checkout's
-# build/linux/bin, so packaging can be validated without a full rebuild. Needs the build environment of
-# packaging/linux/ci-deps.sh and rsync; nothing is installed here.
+# build/linux/bin, so packaging can be validated without a full rebuild. Needs the build environment of UbuntuBuild
+# (elsewhere packaging/linux/ci-deps.sh) and rsync; nothing is installed here.
 set -euo pipefail
+[[ -z ${UB_RUN_ID:-} && -x /opt/ubuntu-build/bin/ub-run ]] && exec /opt/ubuntu-build/bin/ub-run --project jpt --config release -- bash "$0" "$@"
 source=$(cd -- "$(dirname -- "$0")/.." && pwd)
 clean=0 skip_build=0
 while (($#)); do
@@ -27,9 +28,9 @@ step() { printf '\n==> %s\n' "$*"; }
 die() { echo "ERROR: $*" >&2; exit 1; }
 
 [[ $(uname -s) == Linux && $(uname -m) == x86_64 ]] || die 'This needs Linux x86_64 (WSL2 on a 64-bit PC).'
-command -v rsync >/dev/null || die 'rsync is missing. Install it (sudo apt-get install rsync) or run packaging/linux/ci-deps.sh.'
+command -v rsync >/dev/null || die 'rsync is missing. UbuntuBuild is provisioned once for all projects (ub-doctor checks it); on another Ubuntu 20.04 machine run packaging/linux/ci-deps.sh.'
 
-mirror=${JPT_WSL_BUILD_DIR:-${XDG_CACHE_HOME:-$HOME/.cache}/jurassic-park-trespasser-recomp-build}
+mirror=${JPT_WSL_BUILD_DIR:-${UB_WORK:-${XDG_CACHE_HOME:-$HOME/.cache}/jurassic-park-trespasser-recomp-build}}
 mkdir -p "$mirror"
 mirror=$(cd -- "$mirror" && pwd)
 [[ $mirror != "$source" && $mirror != "$source"/* ]] || die "The build folder $mirror is inside the checkout."

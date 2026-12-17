@@ -62,45 +62,23 @@ function Test-LinuxDistro([string]$Name) {
     }
 }
 
-# The explicit choice, else JptFocalBuild, else any other distribution that looks like Ubuntu 20.04 (glibc 2.31), else a newer one
-# (development only: the glibc baseline is then not proven).
+# UbuntuBuild, or the distribution named with -LinuxDistro: nothing else is probed. The distribution is provisioned once for
+# all projects and this project never creates it.
 function Find-LinuxEnvironment([string]$Requested) {
-    $names = @(Get-WslDistros)
     if (-not (Get-Command wsl.exe -ErrorAction SilentlyContinue)) { return [pscustomobject]@{ Found = $false; Reason = 'wsl.exe is not installed' } }
+    $name = if ($Requested) { $Requested } else { 'UbuntuBuild' }
+    $names = @(Get-WslDistros)
     if (-not $names.Count) { return [pscustomobject]@{ Found = $false; Reason = 'wsl.exe lists no installed distribution' } }
-    if ($Requested) {
-        if ($names -notcontains $Requested) { return [pscustomobject]@{ Found = $false; Reason = "no WSL distribution named $Requested (installed: $($names -join ', '))" } }
-        $candidate = Test-LinuxDistro $Requested
-        if ($candidate.Usable) {
-            $candidate = $candidate | Add-Member -NotePropertyName Found -NotePropertyValue $true -PassThru |
-                Add-Member -NotePropertyName Why -NotePropertyValue 'chosen with -LinuxDistro' -PassThru
-            return $candidate
-        }
-        return [pscustomobject]@{ Found = $false; Reason = "$Requested is not usable: $($candidate.Reason)" }
+    if ($names -notcontains $name) {
+        return [pscustomobject]@{ Found = $false; Reason = "no WSL distribution named $name (installed: $($names -join ', ')). UbuntuBuild is provisioned once for all projects (ubuntu-build/docs/MIGRATION.md; check it with ub-doctor); this project does not create it" }
     }
-    $preferred = @($names | Where-Object { $_ -eq 'JptFocalBuild' })
-    $focal = @($names | Where-Object { $_ -match 'Focal' -and $_ -ne 'JptFocalBuild' } | Sort-Object)
-    $others = @($names | Where-Object { $_ -notmatch 'Focal' } | Sort-Object)
-    $rejected = New-Object System.Collections.Generic.List[string]
-    foreach ($group in @(@($preferred + $focal), $others)) {
-        $development = $null
-        foreach ($name in $group) {
-            $candidate = Test-LinuxDistro $name
-            if (-not $candidate.Usable) { $rejected.Add("${name}: $($candidate.Reason)"); continue }
-            if ($candidate.Baseline) {
-                $why = if ($name -eq 'JptFocalBuild') { 'preferred baseline environment (Ubuntu 20.04, glibc 2.31)' } else { 'first usable glibc 2.31 distribution' }
-                $candidate | Add-Member -NotePropertyName Found -NotePropertyValue $true; $candidate | Add-Member -NotePropertyName Why -NotePropertyValue $why
-                return $candidate
-            }
-            if (-not $development) { $development = $candidate }
-        }
-        if ($development) {
-            $development | Add-Member -NotePropertyName Found -NotePropertyValue $true
-            $development | Add-Member -NotePropertyName Why -NotePropertyValue "no usable glibc 2.31 distribution: development environment only (glibc $($development.Glibc)); the glibc baseline is NOT proven"
-            return $development
-        }
-    }
-    return [pscustomobject]@{ Found = $false; Reason = "no distribution has cmake, ninja, python3 and a C compiler: $($rejected -join '; ')" }
+    $candidate = Test-LinuxDistro $name
+    if (-not $candidate.Usable) { return [pscustomobject]@{ Found = $false; Reason = "$name is not usable: $($candidate.Reason)" } }
+    $why = if ($name -ne 'UbuntuBuild') { 'chosen with -LinuxDistro' } else { 'shared build environment (Ubuntu 20.04, glibc 2.31)' }
+    if (-not $candidate.Baseline) { $why = "$why; glibc $($candidate.Glibc) is newer than 2.31: the glibc baseline is NOT proven" }
+    $candidate | Add-Member -NotePropertyName Found -NotePropertyValue $true
+    $candidate | Add-Member -NotePropertyName Why -NotePropertyValue $why
+    return $candidate
 }
 
 # Reads the new lines of a file a process is still writing, until the process ends; returns the exit code.

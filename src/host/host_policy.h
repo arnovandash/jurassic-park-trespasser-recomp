@@ -164,6 +164,11 @@ void activation_delivered(activation_defer_t* a, int active);
  * not in front, so a load that began inactive would wait for a change the load itself defers. 1 when the game must now
  * get WM_ACTIVATEAPP(TRUE); what Windows last said is delivered after the load, as for a change during it. */
 int activation_load_begin(activation_defer_t* a, int guest_active);
+/* CMainWnd::OnActivateApp drops the screen raster on deactivation and rebuilds DirectDraw and Direct3D on activation,
+ * for exclusive mode, whose surfaces Windows takes away. Exclusive mode is emulated, nothing is ever lost, so the host
+ * holds one more reference around a deactivation and puts the screen back: activation then finds it built and rebuilds
+ * nothing. 1 when the screen `display` (with `refs` references) is to be kept around this message. */
+int display_keep_wanted(uint32_t msg, uint32_t wparam, uint32_t display, uint32_t released, uint32_t refs);
 void open_press_keydown(open_press_t* p, unsigned vk, int repeat, int gameplay, unsigned depth);
 /* 1 when this key-up belongs to the press that opened a window (the game's window stack grew). */
 int open_press_keyup(open_press_t* p, unsigned vk, unsigned depth_now);

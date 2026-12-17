@@ -41,6 +41,7 @@ enum {
     D3D11_SHADER_PS_TERRAIN_MATERIAL_AO,
     D3D11_SHADER_PS_TERRAIN_MATERIAL_MESH,
     D3D11_SHADER_PS_TERRAIN_MATERIAL_MESH_AO,
+    D3D11_SHADER_VS_MESH,
     D3D11_SHADER_COUNT
 };
 
@@ -72,7 +73,9 @@ enum {
     D3D11_DEVICE_SAMPLER = 4,
     D3D11_SHADE_SLOT = 5, /* materials and the fog constants; the fog tables follow in the next slot */
     D3D11_SHADE_FOG_SLOT = 6,
-    D3D11_TERRAIN_SLOT = 7 /* vs_terrain's constants */
+    D3D11_TERRAIN_SLOT = 7, /* vs_terrain's constants */
+    D3D11_MESH_SLOT = 9,    /* vs_mesh's constants */
+    D3D11_MESH_COLOURS = 31 /* vs_mesh's corner colours */
 };
 
 typedef struct {

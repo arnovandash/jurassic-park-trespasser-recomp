@@ -43,7 +43,7 @@
    "to": "0040E5F0",
    "function": "0040E4D0",
    "via": "hash",
-   "where": "src/host/host_policy.h:332"
+   "where": "src/host/host_policy.h:337"
   },
   "0040FD80": {
    "class": "identical",
@@ -85,7 +85,7 @@
    "to": "004122D0",
    "function": "004121B0",
    "via": "hash",
-   "where": "src/host/host_policy.h:291"
+   "where": "src/host/host_policy.h:296"
   },
   "004128A0": {
    "class": "identical",
@@ -774,28 +774,28 @@
    "to": "0045D1A0",
    "function": "00477A40",
    "via": "hash",
-   "where": "src/host/engine_limits.c:34"
+   "where": "src/host/engine_limits.c:35"
   },
   "00477B30": {
    "class": "identical",
    "to": "0045D280",
    "function": "00477B30",
    "via": "hash",
-   "where": "src/host/engine_limits.c:36"
+   "where": "src/host/engine_limits.c:37"
   },
   "00477E00": {
    "class": "identical",
    "to": "0045D550",
    "function": "00477E00",
    "via": "hash",
-   "where": "src/host/engine_limits.c:32"
+   "where": "src/host/engine_limits.c:33"
   },
   "00478A30": {
    "class": "identical",
    "to": "0045E180",
    "function": "00478A30",
    "via": "hash",
-   "where": "src/host/engine_limits.c:37"
+   "where": "src/host/engine_limits.c:38"
   },
   "00478D10": {
    "class": "identical",
@@ -810,6 +810,13 @@
    "function": "00478DB0",
    "via": "hash",
    "where": "src/host/continuous_3d.c:79"
+  },
+  "00479890": {
+   "class": "identical",
+   "to": "0045F000",
+   "function": "00479890",
+   "via": "hash",
+   "where": "src/host/mesh_draw.h:56"
   },
   "00487300": {
    "class": "identical",
@@ -844,7 +851,7 @@
    "to": "00470B70",
    "function": "00492200",
    "via": "hash",
-   "where": "src/host/engine_limits.c:23"
+   "where": "src/host/engine_limits.c:24"
   },
   "00492730": {
    "class": "identical",
@@ -893,7 +900,7 @@
    "to": "00481280",
    "function": "004A24B0",
    "via": "hash",
-   "where": "src/host/engine_limits.c:33"
+   "where": "src/host/engine_limits.c:34"
   },
   "004CCCE0": {
    "class": "identical",
@@ -909,19 +916,26 @@
    "via": "hash",
    "where": "src/host/patch117_player.c:70"
   },
+  "004CE2E0": {
+   "class": "identical",
+   "to": "004B3E50",
+   "function": "004CE2E0",
+   "via": "hash",
+   "where": "src/host/mesh_draw.h:57"
+  },
   "004DDEFD": {
    "class": "absent",
    "category": "NO_EQUIVALENT",
    "evidence": "hook site 'broad phase pair wake': the 116 instruction window around it does not occur in es-117 (hooks are written for the 116 code); the build has its own code here and the 116-to-1.1 port is not applied to it",
    "was": "unresolved",
-   "where": "src/host/lift_hook_list.h:30"
+   "where": "src/host/lift_hook_list.h:32"
   },
   "004E78D2": {
    "class": "absent",
    "category": "NO_EQUIVALENT",
    "evidence": "hook site 'Foot_IDOF failed jump check': the 116 instruction window around it does not occur in es-117 (hooks are written for the 116 code); the build has its own code here and the 116-to-1.1 port is not applied to it",
    "was": "candidate",
-   "where": "src/host/lift_hook_list.h:31"
+   "where": "src/host/lift_hook_list.h:33"
   },
   "004E85A0": {
    "class": "identical",
@@ -942,56 +956,56 @@
    "to": "004BA49B",
    "function": "004EACCB",
    "via": "hash",
-   "where": "src/host/lift_hook_list.h:32"
+   "where": "src/host/lift_hook_list.h:34"
   },
   "004EB781": {
    "class": "identical",
    "to": "004BA7B1",
    "function": "004EACCB",
    "via": "hash",
-   "where": "src/host/lift_hook_list.h:33"
+   "where": "src/host/lift_hook_list.h:35"
   },
   "004EBA7B": {
    "class": "identical",
    "to": "004BAAAB",
    "function": "004EACCB",
    "via": "hash",
-   "where": "src/host/lift_hook_list.h:34"
+   "where": "src/host/lift_hook_list.h:36"
   },
   "004EBD85": {
    "class": "identical",
    "to": "004BADB5",
    "function": "004EACCB",
    "via": "hash",
-   "where": "src/host/lift_hook_list.h:35"
+   "where": "src/host/lift_hook_list.h:37"
   },
   "004EC07C": {
    "class": "identical",
    "to": "004BB0AC",
    "function": "004EACCB",
    "via": "hash",
-   "where": "src/host/lift_hook_list.h:36"
+   "where": "src/host/lift_hook_list.h:38"
   },
   "004EC386": {
    "class": "identical",
    "to": "004BB3B6",
    "function": "004EACCB",
    "via": "hash",
-   "where": "src/host/lift_hook_list.h:37"
+   "where": "src/host/lift_hook_list.h:39"
   },
   "004EC586": {
    "class": "identical",
    "to": "004BB5B6",
    "function": "004EACCB",
    "via": "hash",
-   "where": "src/host/lift_hook_list.h:38"
+   "where": "src/host/lift_hook_list.h:40"
   },
   "004EC5A2": {
    "class": "identical",
    "to": "004BB5D2",
    "function": "004EACCB",
    "via": "hash",
-   "where": "src/host/lift_hook_list.h:39"
+   "where": "src/host/lift_hook_list.h:41"
   },
   "004EDFA0": {
    "class": "identical",
@@ -1013,7 +1027,7 @@
    "evidence": "the instruction after the jump hand-off arms the impulse with z = 1.0: 116 'mov [0x0067AFA8], 0x3f800000' at 0x004F0BF6, es-117 'mov [0x006D02B4], 0x3f800000' at 0x004D6914; 1.1 arms on a new press or with nothing pending, the hook only replaces the z just stored",
    "was": "unresolved",
    "to": "004D691E",
-   "where": "src/host/lift_hook_list.h:40"
+   "where": "src/host/lift_hook_list.h:42"
   },
   "004F3FB0": {
    "class": "identical",
@@ -1041,56 +1055,56 @@
    "to": "004E92B0",
    "function": "00503400",
    "via": "hash",
-   "where": "src/host/cpu_polygons.c:16"
+   "where": "src/host/cpu_polygons.c:17"
   },
   "005035B0": {
    "class": "identical",
    "to": "004E9460",
    "function": "005035B0",
    "via": "hash",
-   "where": "src/host/host_policy.h:293"
+   "where": "src/host/host_policy.h:298"
   },
   "00504D20": {
    "class": "identical",
    "to": "004EABD0",
    "function": "00504D20",
    "via": "hash",
-   "where": "src/host/cpu_polygons.c:20"
+   "where": "src/host/cpu_polygons.c:21"
   },
   "00504D40": {
    "class": "identical",
    "to": "004EABF0",
    "function": "00504D40",
    "via": "hash",
-   "where": "src/host/ddraw/d3d11_renderer.c:63"
+   "where": "src/host/ddraw/d3d11_renderer.c:66"
   },
   "00506270": {
    "class": "identical",
    "to": "004EC150",
    "function": "00506270",
    "via": "hash",
-   "where": "src/host/engine_limits.c:27"
+   "where": "src/host/engine_limits.c:28"
   },
   "00506C00": {
    "class": "identical",
    "to": "004ECAE0",
    "function": "00506C00",
    "via": "hash",
-   "where": "src/host/engine_limits.c:29"
+   "where": "src/host/engine_limits.c:30"
   },
   "00506EB0": {
    "class": "identical",
    "to": "004ECD90",
    "function": "00506EB0",
    "via": "hash",
-   "where": "src/host/engine_limits.c:28"
+   "where": "src/host/engine_limits.c:29"
   },
   "005072D0": {
    "class": "identical",
    "to": "004ED1B0",
    "function": "005072D0",
    "via": "hash",
-   "where": "src/host/engine_limits.c:21"
+   "where": "src/host/engine_limits.c:22"
   },
   "0050C9C0": {
    "class": "identical",
@@ -1134,35 +1148,35 @@
    "to": "004F9620",
    "function": "00513660",
    "via": "hash",
-   "where": "src/host/host_policy.c:428"
+   "where": "src/host/host_policy.c:432"
   },
   "00514070": {
    "class": "identical",
    "to": "004FA030",
    "function": "00514070",
    "via": "hash",
-   "where": "src/host/host_policy.c:428"
+   "where": "src/host/host_policy.c:432"
   },
   "00514150": {
    "class": "identical",
    "to": "004FA110",
    "function": "00514150",
    "via": "hash",
-   "where": "src/host/host_policy.c:428"
+   "where": "src/host/host_policy.c:432"
   },
   "00514FE0": {
    "class": "identical",
    "to": "004FAFA0",
    "function": "00514FE0",
    "via": "hash",
-   "where": "src/host/engine_limits.c:31"
+   "where": "src/host/engine_limits.c:32"
   },
   "005194F0": {
    "class": "identical",
    "to": "004FF480",
    "function": "005194F0",
    "via": "hash",
-   "where": "src/host/geometry_guest.c:208"
+   "where": "src/host/geometry_guest.c:446"
   },
   "00519B77": {
    "class": "aligned",
@@ -1206,6 +1220,13 @@
    "via": "hash",
    "where": "src/host/continuous_3d.c:182"
   },
+  "0051BFE0": {
+   "class": "identical",
+   "to": "00501F70",
+   "function": "0051BFE0",
+   "via": "hash",
+   "where": "src/host/mesh_draw.h:55"
+  },
   "0051FD90": {
    "class": "aligned",
    "to": "00505D60",
@@ -1240,6 +1261,20 @@
    "function": "0052B3B0",
    "via": "hash",
    "where": "src/host/guest_override_list.h:75"
+  },
+  "00538FD0": {
+   "class": "identical",
+   "to": "0051EF20",
+   "function": "00538FD0",
+   "via": "hash",
+   "where": "src/host/mesh_draw.h:53"
+  },
+  "00539190": {
+   "class": "identical",
+   "to": "0051F0E0",
+   "function": "00539190",
+   "via": "hash",
+   "where": "src/host/mesh_draw.h:54"
   },
   "0053A4A0": {
    "class": "identical",
@@ -1281,21 +1316,21 @@
    "to": "00529810",
    "function": "00543830",
    "via": "hash",
-   "where": "src/host/engine_limits.c:35"
+   "where": "src/host/engine_limits.c:36"
   },
   "00547710": {
    "class": "identical",
    "to": "0052D6F0",
    "function": "00547710",
    "via": "hash",
-   "where": "src/host/engine_limits.c:30"
+   "where": "src/host/engine_limits.c:31"
   },
   "005477E0": {
    "class": "identical",
    "to": "0052D7C0",
    "function": "005477E0",
    "via": "hash",
-   "where": "src/host/engine_limits.c:22"
+   "where": "src/host/engine_limits.c:23"
   },
   "00548150": {
    "class": "identical",
@@ -1309,7 +1344,21 @@
    "to": "0053BB70",
    "function": "00555AB0",
    "via": "hash",
-   "where": "src/host/host_policy.h:281"
+   "where": "src/host/host_policy.h:286"
+  },
+  "00555B00": {
+   "class": "identical",
+   "to": "0053BBC0",
+   "function": "00555B00",
+   "via": "hash",
+   "where": "src/host/mesh_draw.h:16"
+  },
+  "00555BB0": {
+   "class": "identical",
+   "to": "0053BC70",
+   "function": "00555BB0",
+   "via": "hash",
+   "where": "src/host/early_transparent.h:20"
   },
   "0055904E": {
    "class": "identical",
@@ -1407,49 +1456,49 @@
    "to": "00545290",
    "function": "0055F1D0",
    "via": "hash",
-   "where": "src/host/host_policy.h:280"
+   "where": "src/host/host_policy.h:285"
   },
   "0055F540": {
    "class": "aligned",
    "to": "00545610",
    "function": "0055F540",
    "via": "vtable",
-   "where": "src/host/cpu_polygons.c:15"
+   "where": "src/host/cpu_polygons.c:16"
   },
   "00563890": {
    "class": "identical",
    "to": "00549960",
    "function": "00563890",
    "via": "hash",
-   "where": "src/host/cpu_polygons.c:39"
+   "where": "src/host/cpu_polygons.c:40"
   },
   "005668C0": {
    "class": "identical",
    "to": "0054C990",
    "function": "005668C0",
    "via": "hash",
-   "where": "src/host/cpu_polygons.c:37"
+   "where": "src/host/cpu_polygons.c:38"
   },
   "00568EF0": {
    "class": "identical",
    "to": "0054EFC0",
    "function": "00568EF0",
    "via": "hash",
-   "where": "src/host/cpu_polygons.c:38"
+   "where": "src/host/cpu_polygons.c:39"
   },
   "0057B7B0": {
    "class": "identical",
    "to": "00561880",
    "function": "0057B7B0",
    "via": "hash",
-   "where": "src/host/cpu_polygons.c:35"
+   "where": "src/host/cpu_polygons.c:36"
   },
   "0057DB50": {
    "class": "identical",
    "to": "00563C20",
    "function": "0057DB50",
    "via": "hash",
-   "where": "src/host/cpu_polygons.c:36"
+   "where": "src/host/cpu_polygons.c:37"
   },
   "005F6100": {
    "class": "identical",
@@ -1905,7 +1954,7 @@
    "class": "data",
    "to": "0064E428",
    "votes": 55,
-   "where": "src/host/geometry_kernels.c:21"
+   "where": "src/host/geometry_kernels.c:26"
   },
   "00647B54": {
    "class": "data",
@@ -1965,13 +2014,13 @@
    "class": "data",
    "to": "0064C490",
    "votes": 35006,
-   "where": "src/host/host_policy.h:490"
+   "where": "src/host/host_policy.h:495"
   },
   "0064B3C8": {
    "class": "data",
    "to": "0064C62C",
    "votes": 35002,
-   "where": "src/host/host_policy.h:487"
+   "where": "src/host/host_policy.h:492"
   },
   "0064B990": {
    "class": "data",
@@ -1995,19 +2044,19 @@
    "class": "data",
    "to": "0064DDA8",
    "votes": 35003,
-   "where": "src/host/host_policy.h:488"
+   "where": "src/host/host_policy.h:493"
   },
   "0064CC54": {
    "class": "data",
    "to": "0064DF10",
    "votes": 35002,
-   "where": "src/host/host_policy.h:489"
+   "where": "src/host/host_policy.h:494"
   },
   "0064CEA8": {
    "class": "data",
    "to": "0064E164",
    "votes": 35002,
-   "where": "src/host/host_policy.h:491"
+   "where": "src/host/host_policy.h:496"
   },
   "0064D644": {
    "class": "data",
@@ -2031,7 +2080,7 @@
    "class": "data",
    "to": "0064EE54",
    "votes": 35002,
-   "where": "src/host/cpu_polygons.c:21"
+   "where": "src/host/cpu_polygons.c:22"
   },
   "0064DBCC": {
    "class": "data",
@@ -2043,7 +2092,7 @@
    "class": "data",
    "to": "0064F760",
    "votes": 1,
-   "where": "src/host/engine_limits.c:18"
+   "where": "src/host/engine_limits.c:19"
   },
   "0064E6C4": {
    "class": "data",
@@ -2199,13 +2248,13 @@
    "class": "data",
    "to": "00664FCC",
    "votes": 4,
-   "where": "src/host/engine_limits.c:24"
+   "where": "src/host/engine_limits.c:25"
   },
   "006648F4": {
    "class": "data",
    "to": "006656A4",
    "votes": 5,
-   "where": "src/host/engine_limits.c:52"
+   "where": "src/host/engine_limits.c:53"
   },
   "00664D50": {
    "class": "data",
@@ -2429,7 +2478,7 @@
    "class": "data",
    "to": "006710C0",
    "votes": 2,
-   "where": "src/host/engine_limits.c:54"
+   "where": "src/host/engine_limits.c:55"
   },
   "0066F9B0": {
    "class": "data",
@@ -2641,7 +2690,7 @@
    "class": "data",
    "to": "006D3808",
    "votes": 43,
-   "where": "src/host/engine_limits.c:39"
+   "where": "src/host/engine_limits.c:40"
   },
   "006D0E99": {
    "class": "data",
@@ -2653,7 +2702,7 @@
    "class": "data",
    "to": "006D380C",
    "votes": 695,
-   "where": "src/host/polygon_submit.c:17"
+   "where": "src/host/mesh_draw.c:13"
   },
   "006D0F14": {
    "class": "data",
@@ -2665,7 +2714,13 @@
    "class": "data",
    "to": "006D388C",
    "votes": 4,
-   "where": "src/host/engine_limits.c:20"
+   "where": "src/host/engine_limits.c:21"
+  },
+  "006D1460": {
+   "class": "data",
+   "to": "006D3DD0",
+   "votes": 2,
+   "where": "src/host/mesh_draw.c:15"
   },
   "006D1461": {
    "class": "data",
@@ -2689,7 +2744,13 @@
    "class": "data",
    "to": "006D49B0",
    "votes": 21,
-   "where": "src/host/engine_limits.c:42"
+   "where": "src/host/engine_limits.c:43"
+  },
+  "006D2100": {
+   "class": "data",
+   "to": "006D4A70",
+   "votes": 64,
+   "where": "src/host/mesh_draw.c:14"
   },
   "006D2101": {
    "class": "data",
@@ -2767,37 +2828,49 @@
    "class": "data",
    "to": "0073586C",
    "votes": 3,
-   "where": "src/host/engine_limits.c:57"
+   "where": "src/host/engine_limits.c:58"
   },
   "00732F1C": {
    "class": "data",
    "to": "0073588C",
    "votes": 6,
-   "where": "src/host/host_policy.c:594"
+   "where": "src/host/host_policy.c:599"
+  },
+  "00732F2C": {
+   "class": "data",
+   "to": "0073589C",
+   "votes": 83,
+   "where": "src/host/geometry_guest.c:45"
+  },
+  "00732F30": {
+   "class": "data",
+   "to": "007358A0",
+   "votes": 26,
+   "where": "src/host/geometry_guest.c:46"
   },
   "00732F34": {
    "class": "data",
    "to": "007358A4",
    "votes": 7,
-   "where": "src/host/engine_limits.c:56"
+   "where": "src/host/engine_limits.c:57"
   },
   "00732F4C": {
    "class": "data",
    "to": "007358BC",
    "votes": 3,
-   "where": "src/host/host_policy.c:592"
+   "where": "src/host/host_policy.c:597"
   },
   "00737190": {
    "class": "data",
    "to": "00739B00",
    "votes": 1,
-   "where": "src/host/engine_limits.c:53"
+   "where": "src/host/engine_limits.c:54"
   },
   "007371A0": {
    "class": "data",
    "to": "00739B10",
    "votes": 12,
-   "where": "src/host/engine_limits.c:38"
+   "where": "src/host/engine_limits.c:39"
   },
   "007373D8": {
    "class": "data",
@@ -2845,7 +2918,7 @@
    "class": "data",
    "to": "00739DA8",
    "votes": 11249,
-   "where": "src/host/cpu_polygons.c:24"
+   "where": "src/host/cpu_polygons.c:25"
   },
   "00737E40": {
    "class": "data",
@@ -2941,7 +3014,7 @@
    "class": "data",
    "to": "0073A85C",
    "votes": 2459,
-   "where": "src/host/cpu_polygons.c:25"
+   "where": "src/host/cpu_polygons.c:26"
   },
   "00737F00": {
    "class": "data",
@@ -3165,6 +3238,12 @@
    "votes": 2,
    "where": "src/host/span_kernels.c:114"
   },
+  "00738290": {
+   "class": "data",
+   "to": "0073AC00",
+   "votes": 59,
+   "where": "src/host/early_transparent.h:19"
+  },
   "007382B8": {
    "class": "data",
    "to": "0073AC28",
@@ -3175,7 +3254,7 @@
    "class": "data",
    "to": "0073AC2C",
    "votes": 144,
-   "where": "src/host/polygon_submit.c:26"
+   "where": "src/host/mesh_draw.c:20"
   },
   "00738340": {
    "class": "data",

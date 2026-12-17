@@ -43,7 +43,7 @@
    "to": "0040E810",
    "function": "0040E4D0",
    "via": "hash",
-   "where": "src/host/host_policy.h:332"
+   "where": "src/host/host_policy.h:337"
   },
   "0040FD80": {
    "class": "identical",
@@ -85,7 +85,7 @@
    "to": "004124B0",
    "function": "004121B0",
    "via": "hash",
-   "where": "src/host/host_policy.h:291"
+   "where": "src/host/host_policy.h:296"
   },
   "004128A0": {
    "class": "identical",
@@ -775,28 +775,28 @@
    "to": "0045D490",
    "function": "00477A40",
    "via": "hash",
-   "where": "src/host/engine_limits.c:34"
+   "where": "src/host/engine_limits.c:35"
   },
   "00477B30": {
    "class": "identical",
    "to": "0045D570",
    "function": "00477B30",
    "via": "hash",
-   "where": "src/host/engine_limits.c:36"
+   "where": "src/host/engine_limits.c:37"
   },
   "00477E00": {
    "class": "identical",
    "to": "0045D840",
    "function": "00477E00",
    "via": "hash",
-   "where": "src/host/engine_limits.c:32"
+   "where": "src/host/engine_limits.c:33"
   },
   "00478A30": {
    "class": "identical",
    "to": "0045E470",
    "function": "00478A30",
    "via": "hash",
-   "where": "src/host/engine_limits.c:37"
+   "where": "src/host/engine_limits.c:38"
   },
   "00478D10": {
    "class": "identical",
@@ -811,6 +811,13 @@
    "function": "00478DB0",
    "via": "hash",
    "where": "src/host/continuous_3d.c:79"
+  },
+  "00479890": {
+   "class": "identical",
+   "to": "0045F2F0",
+   "function": "00479890",
+   "via": "hash",
+   "where": "src/host/mesh_draw.h:56"
   },
   "00487300": {
    "class": "identical",
@@ -845,7 +852,7 @@
    "to": "00470EA0",
    "function": "00492200",
    "via": "hash",
-   "where": "src/host/engine_limits.c:23"
+   "where": "src/host/engine_limits.c:24"
   },
   "00492730": {
    "class": "decided",
@@ -895,7 +902,7 @@
    "to": "00481900",
    "function": "004A24B0",
    "via": "hash",
-   "where": "src/host/engine_limits.c:33"
+   "where": "src/host/engine_limits.c:34"
   },
   "004CCCE0": {
    "class": "identical",
@@ -911,19 +918,26 @@
    "via": "hash",
    "where": "src/host/patch117_player.c:70"
   },
+  "004CE2E0": {
+   "class": "identical",
+   "to": "004B57E0",
+   "function": "004CE2E0",
+   "via": "hash",
+   "where": "src/host/mesh_draw.h:57"
+  },
   "004DDEFD": {
    "class": "absent",
    "category": "NO_EQUIVALENT",
    "evidence": "hook site of the 116-to-1.1 port: this build contains the official 1.1 code natively (CPlayer::Process, Foot_IDOF and the box-box functions are identical to the official executable), so no hook applies",
    "was": "unresolved",
-   "where": "src/host/lift_hook_list.h:30"
+   "where": "src/host/lift_hook_list.h:32"
   },
   "004E78D2": {
    "class": "absent",
    "category": "NO_EQUIVALENT",
    "evidence": "hook site of the 116-to-1.1 port: this build contains the official 1.1 code natively (CPlayer::Process, Foot_IDOF and the box-box functions are identical to the official executable), so no hook applies",
    "was": "candidate",
-   "where": "src/host/lift_hook_list.h:31"
+   "where": "src/host/lift_hook_list.h:33"
   },
   "004E85A0": {
    "class": "aligned",
@@ -944,56 +958,56 @@
    "category": "NO_EQUIVALENT",
    "evidence": "hook site of the 116-to-1.1 port: this build contains the official 1.1 code natively (CPlayer::Process, Foot_IDOF and the box-box functions are identical to the official executable), so no hook applies",
    "was": "unresolved",
-   "where": "src/host/lift_hook_list.h:32"
+   "where": "src/host/lift_hook_list.h:34"
   },
   "004EB781": {
    "class": "absent",
    "category": "NO_EQUIVALENT",
    "evidence": "hook site of the 116-to-1.1 port: this build contains the official 1.1 code natively (CPlayer::Process, Foot_IDOF and the box-box functions are identical to the official executable), so no hook applies",
    "was": "unresolved",
-   "where": "src/host/lift_hook_list.h:33"
+   "where": "src/host/lift_hook_list.h:35"
   },
   "004EBA7B": {
    "class": "absent",
    "category": "NO_EQUIVALENT",
    "evidence": "hook site of the 116-to-1.1 port: this build contains the official 1.1 code natively (CPlayer::Process, Foot_IDOF and the box-box functions are identical to the official executable), so no hook applies",
    "was": "unresolved",
-   "where": "src/host/lift_hook_list.h:34"
+   "where": "src/host/lift_hook_list.h:36"
   },
   "004EBD85": {
    "class": "absent",
    "category": "NO_EQUIVALENT",
    "evidence": "hook site of the 116-to-1.1 port: this build contains the official 1.1 code natively (CPlayer::Process, Foot_IDOF and the box-box functions are identical to the official executable), so no hook applies",
    "was": "unresolved",
-   "where": "src/host/lift_hook_list.h:35"
+   "where": "src/host/lift_hook_list.h:37"
   },
   "004EC07C": {
    "class": "absent",
    "category": "NO_EQUIVALENT",
    "evidence": "hook site of the 116-to-1.1 port: this build contains the official 1.1 code natively (CPlayer::Process, Foot_IDOF and the box-box functions are identical to the official executable), so no hook applies",
    "was": "unresolved",
-   "where": "src/host/lift_hook_list.h:36"
+   "where": "src/host/lift_hook_list.h:38"
   },
   "004EC386": {
    "class": "absent",
    "category": "NO_EQUIVALENT",
    "evidence": "hook site of the 116-to-1.1 port: this build contains the official 1.1 code natively (CPlayer::Process, Foot_IDOF and the box-box functions are identical to the official executable), so no hook applies",
    "was": "unresolved",
-   "where": "src/host/lift_hook_list.h:37"
+   "where": "src/host/lift_hook_list.h:39"
   },
   "004EC586": {
    "class": "absent",
    "category": "NO_EQUIVALENT",
    "evidence": "hook site of the 116-to-1.1 port: this build contains the official 1.1 code natively (CPlayer::Process, Foot_IDOF and the box-box functions are identical to the official executable), so no hook applies",
    "was": "unresolved",
-   "where": "src/host/lift_hook_list.h:38"
+   "where": "src/host/lift_hook_list.h:40"
   },
   "004EC5A2": {
    "class": "absent",
    "category": "NO_EQUIVALENT",
    "evidence": "hook site of the 116-to-1.1 port: this build contains the official 1.1 code natively (CPlayer::Process, Foot_IDOF and the box-box functions are identical to the official executable), so no hook applies",
    "was": "unresolved",
-   "where": "src/host/lift_hook_list.h:39"
+   "where": "src/host/lift_hook_list.h:41"
   },
   "004EDFA0": {
    "class": "aligned",
@@ -1015,7 +1029,7 @@
    "evidence": "the instruction after the jump hand-off arms the impulse with z = 1.0: 116 'mov [0x0067AFA8], 0x3f800000' at 0x004F0BF6, ptbr-117 'mov [0x006D1A64], 0x3f800000' at 0x004D7CC4; 1.1 arms on a new press or with nothing pending, the hook only replaces the z just stored",
    "was": "unresolved",
    "to": "004D7CCE",
-   "where": "src/host/lift_hook_list.h:40"
+   "where": "src/host/lift_hook_list.h:42"
   },
   "004F3FB0": {
    "class": "decided",
@@ -1044,56 +1058,56 @@
    "to": "004EA6F0",
    "function": "00503400",
    "via": "hash",
-   "where": "src/host/cpu_polygons.c:16"
+   "where": "src/host/cpu_polygons.c:17"
   },
   "005035B0": {
    "class": "identical",
    "to": "004EA8A0",
    "function": "005035B0",
    "via": "hash",
-   "where": "src/host/host_policy.h:293"
+   "where": "src/host/host_policy.h:298"
   },
   "00504D20": {
    "class": "identical",
    "to": "004EC010",
    "function": "00504D20",
    "via": "hash",
-   "where": "src/host/cpu_polygons.c:20"
+   "where": "src/host/cpu_polygons.c:21"
   },
   "00504D40": {
    "class": "identical",
    "to": "004EC030",
    "function": "00504D40",
    "via": "hash",
-   "where": "src/host/ddraw/d3d11_renderer.c:63"
+   "where": "src/host/ddraw/d3d11_renderer.c:66"
   },
   "00506270": {
    "class": "identical",
    "to": "004ED580",
    "function": "00506270",
    "via": "hash",
-   "where": "src/host/engine_limits.c:27"
+   "where": "src/host/engine_limits.c:28"
   },
   "00506C00": {
    "class": "identical",
    "to": "004EDF10",
    "function": "00506C00",
    "via": "hash",
-   "where": "src/host/engine_limits.c:29"
+   "where": "src/host/engine_limits.c:30"
   },
   "00506EB0": {
    "class": "identical",
    "to": "004EE1C0",
    "function": "00506EB0",
    "via": "hash",
-   "where": "src/host/engine_limits.c:28"
+   "where": "src/host/engine_limits.c:29"
   },
   "005072D0": {
    "class": "identical",
    "to": "004EE5E0",
    "function": "005072D0",
    "via": "hash",
-   "where": "src/host/engine_limits.c:21"
+   "where": "src/host/engine_limits.c:22"
   },
   "0050C9C0": {
    "class": "identical",
@@ -1137,35 +1151,35 @@
    "to": "004FAA70",
    "function": "00513660",
    "via": "hash",
-   "where": "src/host/host_policy.c:428"
+   "where": "src/host/host_policy.c:432"
   },
   "00514070": {
    "class": "identical",
    "to": "004FB480",
    "function": "00514070",
    "via": "hash",
-   "where": "src/host/host_policy.c:428"
+   "where": "src/host/host_policy.c:432"
   },
   "00514150": {
    "class": "identical",
    "to": "004FB560",
    "function": "00514150",
    "via": "hash",
-   "where": "src/host/host_policy.c:428"
+   "where": "src/host/host_policy.c:432"
   },
   "00514FE0": {
    "class": "identical",
    "to": "004FC3F0",
    "function": "00514FE0",
    "via": "hash",
-   "where": "src/host/engine_limits.c:31"
+   "where": "src/host/engine_limits.c:32"
   },
   "005194F0": {
    "class": "identical",
    "to": "005008D0",
    "function": "005194F0",
    "via": "hash",
-   "where": "src/host/geometry_guest.c:208"
+   "where": "src/host/geometry_guest.c:446"
   },
   "00519B77": {
    "class": "identical",
@@ -1209,6 +1223,13 @@
    "via": "hash",
    "where": "src/host/continuous_3d.c:182"
   },
+  "0051BFE0": {
+   "class": "identical",
+   "to": "00503540",
+   "function": "0051BFE0",
+   "via": "hash",
+   "where": "src/host/mesh_draw.h:55"
+  },
   "0051FD90": {
    "class": "aligned",
    "to": "005073A0",
@@ -1243,6 +1264,20 @@
    "function": "0052B3B0",
    "via": "hash",
    "where": "src/host/guest_override_list.h:75"
+  },
+  "00538FD0": {
+   "class": "identical",
+   "to": "00520BF0",
+   "function": "00538FD0",
+   "via": "hash",
+   "where": "src/host/mesh_draw.h:53"
+  },
+  "00539190": {
+   "class": "aligned",
+   "to": "00520DB0",
+   "function": "00539190",
+   "via": "call",
+   "where": "src/host/mesh_draw.h:54"
   },
   "0053A4A0": {
    "class": "identical",
@@ -1284,21 +1319,21 @@
    "to": "0052B740",
    "function": "00543830",
    "via": "hash",
-   "where": "src/host/engine_limits.c:35"
+   "where": "src/host/engine_limits.c:36"
   },
   "00547710": {
    "class": "identical",
    "to": "0052F6E0",
    "function": "00547710",
    "via": "hash",
-   "where": "src/host/engine_limits.c:30"
+   "where": "src/host/engine_limits.c:31"
   },
   "005477E0": {
    "class": "identical",
    "to": "0052F7B0",
    "function": "005477E0",
    "via": "hash",
-   "where": "src/host/engine_limits.c:22"
+   "where": "src/host/engine_limits.c:23"
   },
   "00548150": {
    "class": "identical",
@@ -1312,7 +1347,21 @@
    "to": "0053DA80",
    "function": "00555AB0",
    "via": "hash",
-   "where": "src/host/host_policy.h:281"
+   "where": "src/host/host_policy.h:286"
+  },
+  "00555B00": {
+   "class": "identical",
+   "to": "0053DAD0",
+   "function": "00555B00",
+   "via": "hash",
+   "where": "src/host/mesh_draw.h:16"
+  },
+  "00555BB0": {
+   "class": "identical",
+   "to": "0053DB80",
+   "function": "00555BB0",
+   "via": "hash",
+   "where": "src/host/early_transparent.h:20"
   },
   "0055904E": {
    "class": "identical",
@@ -1411,49 +1460,49 @@
    "to": "005471A0",
    "function": "0055F1D0",
    "via": "hash",
-   "where": "src/host/host_policy.h:280"
+   "where": "src/host/host_policy.h:285"
   },
   "0055F540": {
    "class": "aligned",
    "to": "005474F0",
    "function": "0055F540",
    "via": "vtable",
-   "where": "src/host/cpu_polygons.c:15"
+   "where": "src/host/cpu_polygons.c:16"
   },
   "00563890": {
    "class": "identical",
    "to": "0054B840",
    "function": "00563890",
    "via": "hash",
-   "where": "src/host/cpu_polygons.c:39"
+   "where": "src/host/cpu_polygons.c:40"
   },
   "005668C0": {
    "class": "identical",
    "to": "0054E870",
    "function": "005668C0",
    "via": "hash",
-   "where": "src/host/cpu_polygons.c:37"
+   "where": "src/host/cpu_polygons.c:38"
   },
   "00568EF0": {
    "class": "identical",
    "to": "00550EA0",
    "function": "00568EF0",
    "via": "hash",
-   "where": "src/host/cpu_polygons.c:38"
+   "where": "src/host/cpu_polygons.c:39"
   },
   "0057B7B0": {
    "class": "identical",
    "to": "00563760",
    "function": "0057B7B0",
    "via": "hash",
-   "where": "src/host/cpu_polygons.c:35"
+   "where": "src/host/cpu_polygons.c:36"
   },
   "0057DB50": {
    "class": "identical",
    "to": "00565B00",
    "function": "0057DB50",
    "via": "hash",
-   "where": "src/host/cpu_polygons.c:36"
+   "where": "src/host/cpu_polygons.c:37"
   },
   "005F6100": {
    "class": "identical",
@@ -1909,7 +1958,7 @@
    "class": "data",
    "to": "00650428",
    "votes": 55,
-   "where": "src/host/geometry_kernels.c:21"
+   "where": "src/host/geometry_kernels.c:26"
   },
   "00647B54": {
    "class": "data",
@@ -1969,13 +2018,13 @@
    "class": "data",
    "to": "0064E490",
    "votes": 35006,
-   "where": "src/host/host_policy.h:490"
+   "where": "src/host/host_policy.h:495"
   },
   "0064B3C8": {
    "class": "data",
    "to": "0064E62C",
    "votes": 35002,
-   "where": "src/host/host_policy.h:487"
+   "where": "src/host/host_policy.h:492"
   },
   "0064B990": {
    "class": "data",
@@ -1999,19 +2048,19 @@
    "class": "data",
    "to": "0064FDA8",
    "votes": 35003,
-   "where": "src/host/host_policy.h:488"
+   "where": "src/host/host_policy.h:493"
   },
   "0064CC54": {
    "class": "data",
    "to": "0064FF10",
    "votes": 35002,
-   "where": "src/host/host_policy.h:489"
+   "where": "src/host/host_policy.h:494"
   },
   "0064CEA8": {
    "class": "data",
    "to": "00650164",
    "votes": 35002,
-   "where": "src/host/host_policy.h:491"
+   "where": "src/host/host_policy.h:496"
   },
   "0064D644": {
    "class": "data",
@@ -2035,7 +2084,7 @@
    "class": "data",
    "to": "00650E54",
    "votes": 35002,
-   "where": "src/host/cpu_polygons.c:21"
+   "where": "src/host/cpu_polygons.c:22"
   },
   "0064DBCC": {
    "class": "data",
@@ -2047,7 +2096,7 @@
    "class": "data",
    "to": "00651760",
    "votes": 1,
-   "where": "src/host/engine_limits.c:18"
+   "where": "src/host/engine_limits.c:19"
   },
   "0064E6C4": {
    "class": "data",
@@ -2203,13 +2252,13 @@
    "class": "data",
    "to": "00666FFC",
    "votes": 4,
-   "where": "src/host/engine_limits.c:24"
+   "where": "src/host/engine_limits.c:25"
   },
   "006648F4": {
    "class": "data",
    "to": "006676D4",
    "votes": 5,
-   "where": "src/host/engine_limits.c:52"
+   "where": "src/host/engine_limits.c:53"
   },
   "00664D50": {
    "class": "data",
@@ -2433,7 +2482,7 @@
    "class": "data",
    "to": "006730F8",
    "votes": 2,
-   "where": "src/host/engine_limits.c:54"
+   "where": "src/host/engine_limits.c:55"
   },
   "0066F9B0": {
    "class": "data",
@@ -2645,7 +2694,7 @@
    "class": "data",
    "to": "006D4FB8",
    "votes": 43,
-   "where": "src/host/engine_limits.c:39"
+   "where": "src/host/engine_limits.c:40"
   },
   "006D0E99": {
    "class": "data",
@@ -2657,7 +2706,7 @@
    "class": "data",
    "to": "006D4FBC",
    "votes": 642,
-   "where": "src/host/polygon_submit.c:17"
+   "where": "src/host/mesh_draw.c:13"
   },
   "006D0F14": {
    "class": "data",
@@ -2669,7 +2718,13 @@
    "class": "data",
    "to": "006D503C",
    "votes": 4,
-   "where": "src/host/engine_limits.c:20"
+   "where": "src/host/engine_limits.c:21"
+  },
+  "006D1460": {
+   "class": "data",
+   "to": "006D5580",
+   "votes": 2,
+   "where": "src/host/mesh_draw.c:15"
   },
   "006D1461": {
    "class": "data",
@@ -2693,7 +2748,13 @@
    "class": "data",
    "to": "006D6160",
    "votes": 25,
-   "where": "src/host/engine_limits.c:42"
+   "where": "src/host/engine_limits.c:43"
+  },
+  "006D2100": {
+   "class": "data",
+   "to": "006D6220",
+   "votes": 64,
+   "where": "src/host/mesh_draw.c:14"
   },
   "006D2101": {
    "class": "data",
@@ -2771,7 +2832,7 @@
    "class": "data",
    "to": "0073701C",
    "votes": 3,
-   "where": "src/host/engine_limits.c:57"
+   "where": "src/host/engine_limits.c:58"
   },
   "00732F1C": {
    "class": "decided",
@@ -2779,31 +2840,45 @@
    "evidence": "darppolyPolygons: its neighbours 0x732EFC, 0x732F34 and 0x732F4C all move by +0x4120 and 3 aligned references agree",
    "was": "unresolved",
    "to": "0073703C",
-   "where": "src/host/host_policy.c:594"
+   "where": "src/host/host_policy.c:599"
+  },
+  "00732F2C": {
+   "class": "data",
+   "to": "0073704C",
+   "votes": 43,
+   "where": "src/host/geometry_guest.c:45"
+  },
+  "00732F30": {
+   "class": "decided",
+   "category": "PROVED_CHANGED_EQUIVALENT",
+   "evidence": "CPipelineHeap::darpolyPolygons {count, data}: CRenderShape reads the count at [0x732f2c] and the data at [0x732f30] in 116 (0x0051B8C9..0x0051B8DB, dec at 0x0051BCD5); ptbr-117 reads [0x73704c] and [0x737050] at 0x00500CA3..0x00500CAB with the dec at 0x00500EBA; the count maps to 0x0073704C, so the data word is the next dword",
+   "was": "unresolved",
+   "to": "00737050",
+   "where": "src/host/geometry_guest.c:46"
   },
   "00732F34": {
    "class": "data",
    "to": "00737054",
    "votes": 4,
-   "where": "src/host/engine_limits.c:56"
+   "where": "src/host/engine_limits.c:57"
   },
   "00732F4C": {
    "class": "data",
    "to": "0073706C",
    "votes": 3,
-   "where": "src/host/host_policy.c:592"
+   "where": "src/host/host_policy.c:597"
   },
   "00737190": {
    "class": "data",
    "to": "0073B2B0",
    "votes": 1,
-   "where": "src/host/engine_limits.c:53"
+   "where": "src/host/engine_limits.c:54"
   },
   "007371A0": {
    "class": "data",
    "to": "0073B2C0",
    "votes": 12,
-   "where": "src/host/engine_limits.c:38"
+   "where": "src/host/engine_limits.c:39"
   },
   "007373D8": {
    "class": "data",
@@ -2851,7 +2926,7 @@
    "class": "data",
    "to": "0073B558",
    "votes": 11453,
-   "where": "src/host/cpu_polygons.c:24"
+   "where": "src/host/cpu_polygons.c:25"
   },
   "00737E40": {
    "class": "data",
@@ -2947,7 +3022,7 @@
    "class": "data",
    "to": "0073C00C",
    "votes": 2481,
-   "where": "src/host/cpu_polygons.c:25"
+   "where": "src/host/cpu_polygons.c:26"
   },
   "00737F00": {
    "class": "data",
@@ -3171,6 +3246,12 @@
    "votes": 2,
    "where": "src/host/span_kernels.c:114"
   },
+  "00738290": {
+   "class": "data",
+   "to": "0073C3B0",
+   "votes": 57,
+   "where": "src/host/early_transparent.h:19"
+  },
   "007382B8": {
    "class": "data",
    "to": "0073C3D8",
@@ -3181,7 +3262,7 @@
    "class": "data",
    "to": "0073C3DC",
    "votes": 143,
-   "where": "src/host/polygon_submit.c:26"
+   "where": "src/host/mesh_draw.c:20"
   },
   "00738340": {
    "class": "data",

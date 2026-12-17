@@ -64,6 +64,8 @@ typedef struct {
      * with the state's texture and the fog tables given to shade_fog. */
     int (*terrain_mesh)(const jpt_terrain_mesh_t* mesh);
     int (*terrain_draw)(const jpt_render_state_t* state, const jpt_terrain_draw_t* draw);
+    /* Optional: a range of the static mesh store drawn for a run of instances (mesh_draw.c), with the state's texture. */
+    int (*mesh_draw)(const jpt_render_state_t* state, const jpt_mesh_gpu_store_t* store, const jpt_mesh_gpu_draw_t* draw);
 } lx_gpu_ops_t;
 
 void lx_d3d_set_gpu(const lx_gpu_ops_t* ops);
@@ -107,6 +109,14 @@ const lx_gpu_ops_t* lx_d3d_gpu(void);
 void lx_d3d_set_draw_skip(int (*skip)(uint32_t type, uint32_t fvf, uint32_t vertices_va, uint32_t count));
 /* A range of the terrain mesh drawn through the guest device IDirect3DDevice3 `device`; 0 when it was not drawn. */
 int lx_d3d_draw_terrain(uint32_t device, const jpt_terrain_mesh_t* mesh, jpt_terrain_draw_t* draw);
+/* A run of static mesh instances drawn through the guest device `device` with its current states; with draw NULL,
+ * whether the renderer can draw them. 0 when nothing was drawn. */
+int lx_d3d_draw_meshes(uint32_t device, const jpt_mesh_gpu_store_t* store, jpt_mesh_gpu_draw_t* draw);
+/* Around what is drawn before the depth sort: a depth-writing alpha-tested draw does not blend, so a filtered edge
+ * holds no colour of what was drawn before it in place of what is drawn behind it later. */
+void lx_d3d_early_cutout(int on);
+/* Optional: called after the guest made an IDirect3DDevice3 (also when the game restores Direct3D after Alt+Tab). */
+extern void (*lx_d3d_device_created)(void);
 /* Whether the DirectDraw surface `surface` is the render target of the guest device `device` inside a scene. */
 int lx_d3d_scene_surface(uint32_t device, uint32_t surface);
 /* Direct3D is offered to the guest. */

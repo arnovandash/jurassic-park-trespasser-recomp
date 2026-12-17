@@ -65,7 +65,7 @@ static int rec_overlay(const uint32_t* b, size_t pitch, const jpt_render_rect_t*
 static unsigned rec_generation(void) { return 1; }
 static const lx_gpu_ops_t k_recorder = { "Recorder", rec_yes, rec_begin, rec_size, rec_yes, rec_create, rec_update, rec_alive, rec_destroy, rec_scissor, rec_draw,
                                          rec_clear, rec_select, rec_water, rec_sky, rec_ao, rec_read, rec_read_last, rec_overlay, rec_generation,
-                                         NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL };
+                                         NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL };
 
 #define CHECK(cond, ...)                                                                                                \
     do {                                                                                                                \

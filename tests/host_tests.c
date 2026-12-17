@@ -4845,6 +4845,13 @@ static void test_inactive_load_start(void) {
     activation_defer_init(&a);
     CHECK(!activation_load_begin(&a, 1) && a.game_active == 1 && !a.deferred);
 
+    /* Alt+Tab keeps the game's screen: only a deactivation, of a built screen the game still counts references to. */
+    CHECK(display_keep_wanted(0x1C, 0, 0x01000000u, 0x00669B90u, 1));
+    CHECK(!display_keep_wanted(0x1C, 1, 0x01000000u, 0x00669B90u, 1));
+    CHECK(!display_keep_wanted(0x06, 0, 0x01000000u, 0x00669B90u, 1));
+    CHECK(!display_keep_wanted(0x1C, 0, 0x00669B90u, 0x00669B90u, 0x3FFFFFFFu));
+    CHECK(!display_keep_wanted(0x1C, 0, 0, 0x00669B90u, 1) && !display_keep_wanted(0x1C, 0, 0x01000000u, 0x00669B90u, 0));
+
     /* Closing during the load: the game that began inactive was only released by the way out; started active it needs none. */
     loader_run_517(&m, 0);
     CHECK(m.steps == 0 && !m.guest_active);

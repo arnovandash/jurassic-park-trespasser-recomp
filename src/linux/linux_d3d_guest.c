@@ -3,6 +3,7 @@
 #include <string.h>
 
 #include "ce_effects.h"
+#include "early_transparent.h"
 #include "engine_mode.h"
 #include "frame_metrics.h"
 #include "game_text_platform.h"
@@ -10,18 +11,23 @@
 #include "guest_abi.h"
 #include "guest_features.h"
 #include "host_policy.h"
+#include "jpt_level_session.h"
 #include "jpt_render_queue.h"
 #include "linux_d3d.h"
 #include "linux_features.h"
 #include "linux_gdi32.h"
 #include "linux_spine.h"
+#include "mesh_draw.h"
 #include "perf_sections.h"
 #include "planar_gradient.h"
+#include "polygon_partition.h"
 #include "scene_options.h"
 #include "sky_layers.h"
 #include "stable_terrain.h"
 #include "texhw_guest.h"
 #include "water_kernels.h"
+#include "jpt_mesh.h"
+#include "recomp_types.h"
 
 #define SKY_DRAW_D3D GVA(0x005242C0)
 #define SKY_FOG_HIGH 0x2Cu
@@ -125,6 +131,116 @@ static void draw_polygon(void) {
     texhw_lit_end();
     s_drawing--;
     perf_section_commit(PS_CPU_POLYGONS, begin, perf_section_begin());
+}
+
+/* A regular transparent polygon drawn before the depth sort, wrapped as draw_polygon wraps the sort's Direct3D draws. */
+static int draw_early(uint32_t polygon, void* ctx) {
+    uint32_t drawn = 0, previous;
+    int ok;
+    (void)ctx;
+    texhw_lit_begin(polygon);
+    previous = stable_terrain_set_polygon(polygon);
+    ok = guest_call_keep(EARLY_TRANSPARENT_DRAW, EARLY_TRANSPARENT_RENDERER, &polygon, 1, &drawn);
+    stable_terrain_polygon_drawn(polygon, 0);
+    stable_terrain_set_polygon(previous);
+    texhw_lit_end();
+    return ok && (drawn & 0xFFu);
+}
+
+static void flush_meshes(uint32_t list) {
+    uint32_t frame = 0;
+    guest_read32(GVA(0x006648F4), &frame);
+    mesh_draw_flush(list, frame, jpt_session_world_generation());
+}
+
+#define CONTEXT_LIGHTS 0x3Cu
+#define SETTINGS_LIGHTING 0x20000u
+#define TEXTURE_PAL_CLUT 0x2Cu
+#define PAL_CLUT_CLUT 0x08u
+#define LIGHTS_PER_FRAME 4096u
+
+typedef struct {
+    const jpt_mesh_t* mesh;
+    const jpt_mesh_layout_t* layout;
+    uint32_t lights, vertices, polygons;
+} host_light_t;
+
+static uint32_t s_light_scratch, s_light_frame, s_light_spent;
+
+static int copy_presence(uint32_t to, uint32_t from) {
+    for (uint32_t i = 0; i < 32u; i += 4u) {
+        uint32_t v;
+        if (!guest_read32(from + i, &v) || !guest_write32(to + i, v)) return 0;
+    }
+    return 1;
+}
+
+/* What CRenderShape does first with lighting on (0x0051B5B7): the shape's world and camera presences, made once, and
+ * the light list put in the object's space. */
+static int shape_light_context(uint32_t context, uint32_t shape, uint32_t lights) {
+    uint32_t a, b, flags, word, made = 0, held;
+    if (!guest_read32(context, &a) || !guest_read32(a, &b) || !guest_read32(b, &flags) || !(flags & SETTINGS_LIGHTING) ||
+        !guest_read32(shape, &word))
+        return 0;
+    if (!(word & 0xFF00u)) {
+        uint32_t args[3];
+        if (!guest_write32(shape, word |= 0x100u) || !guest_call(MESH_SHAPE_WORLD, shape, NULL, 0, 0, &made) ||
+            !guest_read32(shape + 0x48u, &held))
+            return 0;
+        args[0] = s_light_scratch, args[1] = held, args[2] = made;
+        if (!guest_call(MESH_PRESENCE_COMPOSE, 0, args, 3, 1, &made) || !copy_presence(shape + 0x24u, made)) return 0;
+    }
+    if (!(word & 0xFFu)) {
+        if (!guest_write32(shape, word | 1u) || !guest_read32(shape + 0x44u, &held) ||
+            !guest_call(MESH_PRESENCE_CAMERA, held, &s_light_scratch, 1, 0, &made) || !copy_presence(shape + 4u, made))
+            return 0;
+    }
+    {
+        const uint32_t args[2] = { shape + 4u, shape + 0x24u };
+        return guest_call(MESH_LIGHTS_SET_CONTEXT, lights, args, 2, 0, NULL);
+    }
+}
+
+static float host_light(void* ctx, uint32_t polygon, uint32_t corner) {
+    const host_light_t* h = (const host_light_t*)ctx;
+    const jpt_mesh_layout_t* L = h->layout;
+    const jpt_mesh_polygon_t* p = &h->mesh->polygons[polygon];
+    const uint32_t index = h->mesh->corners[p->first + (corner == UINT32_MAX ? 0u : corner)];
+    const uint32_t vertex = h->vertices + index * L->vertex_stride, face = h->polygons + polygon * L->polygon_stride;
+    uint32_t args[3], pal, texture = h->mesh->surfaces[p->surface].texture;
+    if (!texture || !guest_read32(vertex + L->vertex_point, &args[0]) || !guest_read32(texture + TEXTURE_PAL_CLUT, &pal) || !pal ||
+        !guest_read32(pal + PAL_CLUT_CLUT, &args[2]) || !args[2])
+        return -1.0f;
+    args[1] = corner == UINT32_MAX ? face + L->polygon_plane : vertex + L->vertex_normal;
+    if (!guest_call(MESH_LIGHTS_GET, h->lights, args, 3, 0, NULL)) return -1.0f;
+    return (float)fp_pop_ring();
+}
+
+static uint32_t light_instance(uint32_t context, uint32_t shape, const jpt_mesh_t* mesh, jpt_mesh_lighting_t* lighting,
+                               int again) {
+    host_light_t h;
+    guest_regs_t regs;
+    uint32_t frame = 0, lit = 0;
+    guest_read32(GVA(0x006648F4), &frame);
+    if (frame != s_light_frame) s_light_frame = frame, s_light_spent = 0;
+    if (!context || !shape || s_light_spent >= LIGHTS_PER_FRAME || (!s_light_scratch && !(s_light_scratch = guest_persist(0x40u))))
+        return 0;
+    memset(&h, 0, sizeof h);
+    h.mesh = mesh;
+    h.layout = jpt_mesh_layout((unsigned)jpt_active_lift());
+    if (!h.layout || !guest_read32(context + CONTEXT_LIGHTS, &h.lights) || !h.lights ||
+        !guest_read32(mesh->mesh + h.layout->vertices + 4u, &h.vertices) || !guest_read32(mesh->mesh + h.layout->polygons + 4u, &h.polygons))
+        return 0;
+    guest_regs_save(&regs);
+    if (shape_light_context(context, shape, h.lights)) {
+        const uint32_t budget = LIGHTS_PER_FRAME - s_light_spent;
+        uint32_t asked = 0;
+        lit = again ? (uint32_t)jpt_mesh_lighting_relight(lighting, mesh, host_light, &h, budget, &asked)
+                    : jpt_mesh_lighting_compute(lighting, mesh, host_light, &h, budget, &asked);
+        s_light_spent += asked + 1u;
+    }
+    guest_regs_restore(&regs);
+    return lit;
 }
 
 static void raster_lock(void) {
@@ -257,6 +373,11 @@ void texture_streaming_log(void) {
                  ENGINE_UPLOAD_BUDGET_MS, ENGINE_UPLOAD_BACKLOG_MS, ENGINE_UPLOAD_MS_ORIGINAL);
 }
 
+static void early_phase(int on) {
+    mesh_draw_early_phase(on);
+    lx_d3d_early_cutout(on);
+}
+
 static void install_polygons(void) {
     static const recomp_func_t entries[STORE_ONLY_COUNT] = { store_only_0, store_only_1, store_only_2, store_only_3, store_only_4 };
     if (!guest_override_install(DRAW_POLYGON_VA, draw_polygon, &s_draw_lifted) ||
@@ -268,6 +389,14 @@ static void install_polygons(void) {
     if (!planar_gradient_install()) host_log("host", "software polygons: the trapezoid gradient limit was left as the game has it");
     gpu_polygons_init(jpt_active_lift() == JPT_LIFT_116);
     s_gpu_polygons = 1;
+    early_transparent_install(draw_early);
+    mesh_draw_install(polygon_partition_lifted != NULL);
+    mesh_draw_set_gpu(mesh_draw_enabled() ? lx_d3d_draw_meshes : NULL);
+    polygon_partition_meshes = mesh_draw_enabled() ? flush_meshes : NULL;
+    polygon_partition_early = early_phase;
+    mesh_draw_set_lighter(mesh_draw_enabled() ? light_instance : NULL);
+    lx_d3d_device_created = mesh_draw_enabled() ? mesh_draw_device_restored : NULL;
+    if (mesh_draw_enabled()) geometry_guest_render_hook();
 }
 
 void lx_d3d_guest_install(const jpt_config_t* cfg) {
@@ -291,6 +420,14 @@ void lx_d3d_guest_install(const jpt_config_t* cfg) {
 }
 
 void lx_d3d_guest_remove(void) {
+    early_transparent_install(NULL);
+    polygon_partition_meshes = NULL;
+    polygon_partition_early = NULL;
+    lx_d3d_device_created = NULL;
+    lx_d3d_early_cutout(0);
+    mesh_draw_set_lighter(NULL);
+    mesh_draw_set_gpu(NULL);
+    mesh_draw_install(0);
     if (s_gpu_polygons) gpu_polygons_summary();
     s_gpu_polygons = 0;
     gpu_polygons_host_intercept(NULL);

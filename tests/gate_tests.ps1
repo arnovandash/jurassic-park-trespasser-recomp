@@ -63,6 +63,7 @@ function Invoke-Bounded([string]$Label, [string]$File, [string[]]$Arguments, [st
 }
 
 function Invoke-Gate([string]$Script, [string[]]$Arguments, [string]$Path = $env:PATH, [string]$WorkDir = $root, [int]$TimeoutSec = 240) {
+    $env:JPT_VALIDATION_CHILD = '1'
     $label = 'gate ' + ((@($Arguments) -join ' ') -replace [regex]::Escape($root), '.')
     return Invoke-Bounded $label $shell (@('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $Script) + @($Arguments)) $WorkDir $TimeoutSec $Path
 }
@@ -103,6 +104,14 @@ try {
     Check ($text -match 'Enter-Msvc \$Arch' -and $build -match 'Enter-Msvc \$Arch' -and $text -notmatch '(?i)vcvarsall|vswhere\.exe\s+-' ) 'the gate and build.ps1 enter MSVC through the same Enter-Msvc helper, with no toolchain discovery of their own'
     Check ($common -match '(?s)function Enter-Msvc.*Reset-MsvcEnvironment.*vcvarsall' -and $common.Contains('amd64_x86')) 'Enter-Msvc resets the environment before vcvarsall and keeps the x64-hosted x86 cross tools'
     Check ($text -notmatch "[`t]") 'tools\test.ps1 has no TAB that a broken path escape could have left'
+    $validationPath = Join-Path $root 'tools\_validation.ps1'
+    $validationErrors = $null
+    [void][System.Management.Automation.Language.Parser]::ParseFile($validationPath, [ref]$null, [ref]$validationErrors)
+    Check (@($validationErrors).Count -eq 0) 'tools\_validation.ps1 parses'
+    Check ($text.Contains("Invoke-CompactScript `$PSCommandPath") -and $text.Contains('JPT_VALIDATION_CHILD') -and $text.Contains('@@jpt-plan') -and $text.Contains('@@jpt-result')) 'the gate runs itself as one captured step with a progress area and reports each suite to it, unless -Detail, -List, CI, a nested gate or a captured child'
+    . $validationPath
+    Check ((ConvertTo-ValidationArguments @('-File', 'C:\a b\t.ps1', '', '-Filter', 'a|b')) -eq '-File "C:\a b\t.ps1" "" -Filter a|b') 'the captured run quotes the arguments it passes on: spaces, empty values and pipes survive'
+    Check ((Format-ValidationExit 1) -eq 'exit code 1' -and (Format-ValidationExit -1073741819) -eq 'exit code 0xC0000005') 'the captured run names a crash by its NTSTATUS code'
     $long = (1..400 | ForEach-Object { "C:\jpt\entry$($_ % 40)" }) -join ';'
     $probe = ". '$($root)\tools\_common.ps1'; `$env:PATH = '$long'; Reset-MsvcEnvironment; `$env:PATH.Split(';').Count"
     $probed = (Invoke-Bounded 'PATH de-duplication probe' $shell @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-Command', $probe) $root 60).Text.Trim()
@@ -144,7 +153,8 @@ Write-Output "RESULT code=$code same=$($before -eq (Get-State)) passed=$($output
     [void][System.Management.Automation.Language.Parser]::ParseInput($linuxHelper, [ref]$tokens, [ref]$linuxErrors)
     Check (@($linuxErrors).Count -eq 0) 'tools\_gate_linux.ps1 parses'
     Check ($linuxHelper -match 'wsl\.exe' -and $linuxHelper -match "'wslpath'" -and $linuxHelper -match '--native-build' -and $linuxHelper -match 'test-linux\.sh') 'the Linux half goes PowerShell -> wsl.exe -> wslpath -> bash -> tools/test-linux.sh'
-    Check ($linuxHelper -match "JptFocalBuild" -and $linuxHelper -match '2\.31') 'JptFocalBuild and the glibc 2.31 baseline are what the distribution choice prefers'
+    Check ($linuxHelper -match 'UbuntuBuild' -and $linuxHelper -match '2\.31' -and $linuxHelper -notmatch 'Focal') 'UbuntuBuild and the glibc 2.31 baseline are what the distribution choice uses: no other distribution is probed'
+    Check ($text.Contains("[string]`$LinuxDistro = 'UbuntuBuild'") -and @([regex]::Matches($text, "Invoke-Process 'wsl\.exe' @\('(?!-d')")).Count -eq 0) 'tools\test.ps1 defaults to UbuntuBuild and every wsl.exe call names a distribution'
     Check ($linuxHelper -notmatch '(?i)/mnt/[a-z]/' -and $linuxHelper -notmatch '(?i)Start-Process|Invoke-WebRequest|wine|proton') 'no hard-coded /mnt path, no process shell-out and no Wine in the Linux half'
     Check ($text -notmatch '(?i)trespasser_recomp(\.exe)?\s+--run|--run') 'the gate never runs the game'
     Check ($text.Contains('[switch]$WindowsOnly') -and $text.Contains('[switch]$LinuxOnly') -and $text.Contains('[switch]$SkipLinux') -and $text.Contains('[string]$LinuxDistro') -and $text.Contains('[switch]$Sanitize')) 'the options of the two halves exist'
@@ -476,7 +486,7 @@ Write-Output "RESULT code=$code same=$($before -eq (Get-State)) passed=$($output
     if ($git) {
         $fixture = Join-Path $work 'fixture'
         New-Item -ItemType Directory -Force -Path (Join-Path $fixture 'tools'), (Join-Path $fixture 'tests') | Out-Null
-        $helpers = @('_common.ps1', '_gate_linux.ps1', '_progress.ps1', '_test_history.ps1', '_test_runner.ps1') | ForEach-Object { Join-Path $root "tools\$_" }
+        $helpers = @('_common.ps1', '_gate_linux.ps1', '_progress.ps1', '_test_history.ps1', '_test_runner.ps1', '_validation.ps1') | ForEach-Object { Join-Path $root "tools\$_" }
         Copy-Item -LiteralPath (@($gate) + $helpers) -Destination (Join-Path $fixture 'tools')
         $fixtureGate = Join-Path $fixture 'tools\test.ps1'
         & git -C $fixture init --quiet 2>&1 | Out-Null

@@ -24,6 +24,9 @@
 #define SORT_MIN_OCCLUDERS_SCALAR 512u
 
 recomp_func_t polygon_partition_lifted;
+void (*polygon_partition_prepass)(uint32_t list);
+void (*polygon_partition_meshes)(uint32_t list);
+void (*polygon_partition_early)(int on);
 
 typedef struct {
     int32_t *x0, *y0, *x1, *y1;
@@ -291,6 +294,10 @@ void polygon_partition(void) {
         fall_back(POLYGON_PARTITION_FALLBACK_ALIAS);
         return;
     }
+    if (polygon_partition_early) polygon_partition_early(1);
+    if (polygon_partition_meshes) polygon_partition_meshes(object);
+    if (polygon_partition_prepass) polygon_partition_prepass(object);
+    if (polygon_partition_early) polygon_partition_early(0);
     if (n > MAX_POLYGONS || !reserve(n)) {
         fall_back(POLYGON_PARTITION_FALLBACK_CAPACITY);
         return;

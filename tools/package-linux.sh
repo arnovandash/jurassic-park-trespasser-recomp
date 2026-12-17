@@ -12,11 +12,12 @@
 #
 # The version comes from project VERSION in CMakeLists.txt; the asset prefix and suffix come from config/release.json.
 # The canonical artifact is build/linux/bin/trespasser_recomp with its build manifest; an ELF
-# from build/linux-work or any other path is never packaged. Build on Ubuntu 20.04 (packaging/linux/ci-deps.sh): no
+# from build/linux-work or any other path is never packaged. Build on Ubuntu 20.04 (UbuntuBuild; elsewhere packaging/linux/ci-deps.sh): no
 # shipped ELF may need a newer glibc than 2.31. GPU drivers, the Vulkan loader, X11/Wayland, the audio servers and
 # glibc come from the player's system. The patched AppImage runtime is built by tools/build-appimage-runtime.sh,
 # which needs root or passwordless sudo (docs/LINUX.md).
 set -euo pipefail
+[[ -z ${UB_RUN_ID:-} && -x /opt/ubuntu-build/bin/ub-run ]] && exec /opt/ubuntu-build/bin/ub-run --project jpt --config release -- bash "$0" "$@"
 root=$(cd -- "$(dirname -- "$0")/.." && pwd)
 skip_build=0 clean=0 verify_dir= verify_file= out_dir= self_test=0
 while (($#)); do
@@ -397,11 +398,11 @@ fi
 
 [[ $(uname -s) == Linux && $(uname -m) == x86_64 ]] || die 'Packaging needs Linux x86_64 (Windows: tools\package.ps1).'
 for tool in python3 git patchelf objcopy readelf strip curl dpkg dpkg-query ldd sha256sum cmp desktop-file-validate appstreamcli; do
-    command -v "$tool" >/dev/null || die "Missing $tool (packaging/linux/ci-deps.sh installs the release environment)"
+    command -v "$tool" >/dev/null || die "Missing $tool (UbuntuBuild is provisioned once for all projects, ub-doctor checks it; elsewhere packaging/linux/ci-deps.sh installs the release environment)"
 done
 host_glibc=$(getconf GNU_LIBC_VERSION | cut -d' ' -f2)
 newer_than "$host_glibc" "$max_glibc" &&
-    die "This system has glibc $host_glibc. Release AppImages are built on Ubuntu 20.04 (glibc $max_glibc): see packaging/linux/ci-deps.sh."
+    die "This system has glibc $host_glibc. Release AppImages are built on Ubuntu 20.04 (glibc $max_glibc): UbuntuBuild, or see packaging/linux/ci-deps.sh."
 
 release_date=${JPT_RELEASE_DATE:-$(date -u +%Y-%m-%d)}
 [[ $release_date =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}$ ]] || die "JPT_RELEASE_DATE is not YYYY-MM-DD: $release_date"
@@ -570,9 +571,18 @@ check_appdir "$appdir"
 step 'Writing the AppImage'
 tool=$work/appimagetool-$appimagetool_version-x86_64.AppImage
 if [[ ! -x $tool ]]; then
-    curl -fL --retry 3 -o "$tool.part" \
-        "https://github.com/AppImage/appimagetool/releases/download/$appimagetool_version/appimagetool-x86_64.AppImage"
+    dl_cache=${UB_DL_CACHE:-}
+    if [[ -n $dl_cache && -f $dl_cache/$appimagetool_sha256 ]] && echo "$appimagetool_sha256  $dl_cache/$appimagetool_sha256" | sha256sum -c --status -; then
+        cp -p -- "$dl_cache/$appimagetool_sha256" "$tool.part"
+    else
+        curl -fL --retry 3 -o "$tool.part" \
+            "https://github.com/AppImage/appimagetool/releases/download/$appimagetool_version/appimagetool-x86_64.AppImage"
+    fi
     echo "$appimagetool_sha256  $tool.part" | sha256sum -c - || die 'appimagetool does not match the pinned checksum'
+    if [[ -n $dl_cache ]]; then
+        mkdir -p -- "$dl_cache"
+        cp -p -- "$tool.part" "$dl_cache/$appimagetool_sha256.part.$$" && mv -f -- "$dl_cache/$appimagetool_sha256.part.$$" "$dl_cache/$appimagetool_sha256"
+    fi
     chmod +x "$tool.part"
     mv "$tool.part" "$tool"
 fi

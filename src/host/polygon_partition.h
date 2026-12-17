@@ -16,6 +16,12 @@
 void polygon_partition(void);
 
 extern recomp_func_t polygon_partition_lifted;
+/* Runs on the polygon array before the pass (early_transparent.c); NULL: none. */
+extern void (*polygon_partition_prepass)(uint32_t list);
+/* Runs first, before the prepass (mesh_draw.c); NULL: none. */
+extern void (*polygon_partition_meshes)(uint32_t list);
+/* Called with 1 before the meshes and the prepass and with 0 after them; NULL: none. */
+extern void (*polygon_partition_early)(int on);
 
 enum { POLYGON_PARTITION_SCALAR, POLYGON_PARTITION_SSE2, POLYGON_PARTITION_AVX2 };
 enum { POLYGON_PARTITION_AUTO, POLYGON_PARTITION_SCAN, POLYGON_PARTITION_SORTED };

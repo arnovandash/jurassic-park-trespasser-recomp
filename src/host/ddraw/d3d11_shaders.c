@@ -140,8 +140,7 @@ const char d3d11_shader_source[] =
     "  float4 clip : SV_ClipDistance0;\n"
     "  float4 edges : SV_ClipDistance1;\n"
     "};\n"
-    "float terrain_fog_alpha(float depth) {\n"
-    "  uint slot = terrain_misc.y;\n"
+    "float fog_alpha_at(float depth, uint slot) {\n"
     "  if (slot == 0xFFFFFFFFu) return 1.0;\n"
     "  float at = max(depth * 1024.0, 0.0);\n"
     "  uint i = (uint)at;\n"
@@ -157,6 +156,7 @@ const char d3d11_shader_source[] =
     "  if (bits >= asuint(p.z)) return 1.0;\n"
     "  return float(uint(factor * p.w)) / 255.0;\n"
     "}\n"
+    "float terrain_fog_alpha(float depth) { return fog_alpha_at(depth, terrain_misc.y); }\n"
     "TerrainOut vs_terrain(float3 q : POSITION) {\n"
     "  TerrainOut o;\n"
     "  float4 p = float4(q, 1.0);\n"
@@ -176,6 +176,36 @@ const char d3d11_shader_source[] =
     "  float4 c = float4(x, z, y, 1.0);\n"
     "  o.clip = float4(y - terrain_depth.z, terrain_depth.w - y, dot(terrain_edges[0], c), dot(terrain_edges[1], c));\n"
     "  o.edges = float4(dot(terrain_edges[2], c), dot(terrain_edges[3], c), dot(terrain_edges[4], c), dot(terrain_edges[5], c));\n"
+    "  return o;\n"
+    "}\n"
+    /* Static meshes in GPU buffers (mesh_draw.c), projected as vs_terrain projects the ground, one instance per object:
+     * the corner's colours as the game lit it, and a polygon facing away from the eye clipped away (bBackface). */
+    "cbuffer Mesh : register(b9) { float4 mesh_proj; float4 mesh_depth; uint4 mesh_misc; };\n"
+    "Buffer<uint2> mesh_colours : register(t31);\n"
+    "struct MeshIn {\n"
+    "  float3 p : POSITION; float2 uv : TEXCOORD0; uint corner : TEXCOORD1; float4 plane : TEXCOORD2;\n"
+    "  float4 rx : TEXCOORD3; float4 ry : TEXCOORD4; float4 rz : TEXCOORD5; float3 eye : TEXCOORD6; uint colour_base : TEXCOORD7;\n"
+    "};\n"
+    "float4 d3d_colour(uint c) { return float4((c >> 16) & 255u, (c >> 8) & 255u, c & 255u, c >> 24) / 255.0; }\n"
+    "TerrainOut vs_mesh(MeshIn i) {\n"
+    "  TerrainOut o;\n"
+    "  float4 p = float4(i.p, 1.0);\n"
+    "  float x = dot(i.rx, p), y = dot(i.ry, p), z = dot(i.rz, p);\n"
+    "  float k = mesh_depth.x;\n"
+    "  float sxy = x * mesh_proj.x + y * mesh_proj.y, syy = z * mesh_proj.z + y * mesh_proj.w;\n"
+    "  float w = y / k;\n"
+    "  o.pos = float4(((sxy + 0.5 * y) * target.z * 2.0 - y) / k, (y - (syy + 0.5 * y) * target.w * 2.0) / k,\n"
+    "                 min(1.0, mesh_depth.y * max(w, mesh_depth.z / k)) * asfloat(mesh_misc.z), w);\n"
+    "  uint2 c = mesh_colours[i.colour_base + i.corner];\n"
+    "  float4 diffuse = d3d_colour(c.x), specular = float4(d3d_colour(c.y).rgb, fog_alpha_at(y, mesh_misc.y));\n"
+    "  o.diffuse = diffuse; o.flat_diffuse = diffuse;\n"
+    "  o.specular = specular; o.flat_specular = specular;\n"
+    "  o.uv = i.uv;\n"
+    "  o.layer = mesh_misc.x;\n"
+    "  o.rhw = k / max(y, 1e-6);\n"
+    "  float facing = dot(i.plane.xyz, i.eye) + i.plane.w - 0.0002;\n"
+    "  o.clip = float4(y - mesh_depth.z, mesh_depth.w - y, facing, 1.0);\n"
+    "  o.edges = float4(1.0, 1.0, 1.0, 1.0);\n"
     "  return o;\n"
     "}\n"
     "float4 sample_array(uint slot, float3 c, float2 gx, float2 gy, SamplerState s) {\n"
@@ -591,6 +621,7 @@ const d3d11_shader_entry_t d3d11_shader_entries[D3D11_SHADER_COUNT] = {
     { "ps_terrain_material_ao", "ps_4_0" },
     { "ps_terrain_material_mesh", "ps_4_0" },
     { "ps_terrain_material_mesh_ao", "ps_4_0" },
+    { "vs_mesh", "vs_4_0" },
 };
 
 /* Bump-mapped spans of the software renderer (bump_spans.c), one instance per span record: the texel index by the

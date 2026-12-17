@@ -355,6 +355,21 @@ static struct {
         uint32_t world[JPT_TERRAIN_PAGE_SLOTS], region[JPT_TERRAIN_PAGE_SLOTS], revision[JPT_TERRAIN_PAGE_SLOTS];
         unsigned long long draws, triangles;
     } terrain;
+    /* Static meshes (mesh_draw.c): every mesh the level has shown, kept until the store's serial changes, and each
+     * batch's instances and corner colours. */
+    struct {
+        ID3D11VertexShader* vs;
+        ID3D11InputLayout* layout;
+        ID3D11Buffer *vb, *ib, *cb, *inst, *colours;
+        ID3D11ShaderResourceView* colours_srv;
+        UINT inst_size, colour_size, vb_size, ib_size;
+        uint32_t serial, vertex_count, index_count, batch;
+        unsigned epoch;
+        int pending, drawn, uploaded;
+        UINT layer;
+        jpt_mesh_gpu_draw_t draw;
+        unsigned long long draws, instances, triangles;
+    } mesh;
     /* The level's original ground materials (terrain_native.c): the fixed distribution grid, the triangles' affine
      * maps, the materials with their mip chains, the base texture and the light, apart from the pixels. */
     struct {
@@ -918,6 +933,51 @@ static void create_terrain_objects(void) {
     }
 }
 
+/* Without these the static meshes stay on the transformed-vertex path. */
+static void create_mesh_objects(void) {
+    static const D3D11_INPUT_ELEMENT_DESC e[] = {
+        { "POSITION", 0, DXGI_FORMAT_R32G32B32_FLOAT, 0, 0, D3D11_INPUT_PER_VERTEX_DATA, 0 },
+        { "TEXCOORD", 0, DXGI_FORMAT_R32G32_FLOAT, 0, 12, D3D11_INPUT_PER_VERTEX_DATA, 0 },
+        { "TEXCOORD", 1, DXGI_FORMAT_R32_UINT, 0, 20, D3D11_INPUT_PER_VERTEX_DATA, 0 },
+        { "TEXCOORD", 2, DXGI_FORMAT_R32G32B32A32_FLOAT, 0, 24, D3D11_INPUT_PER_VERTEX_DATA, 0 },
+        { "TEXCOORD", 3, DXGI_FORMAT_R32G32B32A32_FLOAT, 1, 0, D3D11_INPUT_PER_INSTANCE_DATA, 1 },
+        { "TEXCOORD", 4, DXGI_FORMAT_R32G32B32A32_FLOAT, 1, 16, D3D11_INPUT_PER_INSTANCE_DATA, 1 },
+        { "TEXCOORD", 5, DXGI_FORMAT_R32G32B32A32_FLOAT, 1, 32, D3D11_INPUT_PER_INSTANCE_DATA, 1 },
+        { "TEXCOORD", 6, DXGI_FORMAT_R32G32B32_FLOAT, 1, 48, D3D11_INPUT_PER_INSTANCE_DATA, 1 },
+        { "TEXCOORD", 7, DXGI_FORMAT_R32_UINT, 1, 60, D3D11_INPUT_PER_INSTANCE_DATA, 1 },
+    };
+    ID3DBlob* code = R.code[D3D11_SHADER_VS_MESH];
+    if (!code ||
+        FAILED(ID3D11Device_CreateVertexShader(R.dev, ID3D10Blob_GetBufferPointer(code), ID3D10Blob_GetBufferSize(code), NULL,
+                                               &R.mesh.vs)) ||
+        FAILED(ID3D11Device_CreateInputLayout(R.dev, e, (UINT)(sizeof e / sizeof e[0]), ID3D10Blob_GetBufferPointer(code),
+                                              ID3D10Blob_GetBufferSize(code), &R.mesh.layout)) ||
+        !(R.mesh.cb = make_buffer(sizeof(float) * 4 * 3, D3D11_BIND_CONSTANT_BUFFER))) {
+        SAFE_RELEASE(R.mesh.vs);
+        SAFE_RELEASE(R.mesh.layout);
+        SAFE_RELEASE(R.mesh.cb);
+    }
+}
+
+static void release_mesh_store(void) {
+    SAFE_RELEASE(R.mesh.vb);
+    SAFE_RELEASE(R.mesh.ib);
+    R.mesh.serial = R.mesh.vertex_count = R.mesh.index_count = 0;
+    R.mesh.vb_size = R.mesh.ib_size = 0;
+}
+
+static void release_mesh_objects(void) {
+    release_mesh_store();
+    SAFE_RELEASE(R.mesh.inst);
+    SAFE_RELEASE(R.mesh.colours_srv);
+    SAFE_RELEASE(R.mesh.colours);
+    R.mesh.inst_size = R.mesh.colour_size = 0;
+    R.mesh.uploaded = 0;
+    SAFE_RELEASE(R.mesh.vs);
+    SAFE_RELEASE(R.mesh.layout);
+    SAFE_RELEASE(R.mesh.cb);
+}
+
 static void destroy_texture(d3dr_texture_t* t);
 static void terrain_mat_release(void);
 static int terrain_mat_ready(const jpt_terrain_materials_t* m);
@@ -982,7 +1042,8 @@ static int create_static_objects(void) {
                                              ID3D10Blob_GetBufferSize(R.code[D3D11_SHADER_VS_POLY]), NULL, &R.vs_poly);
     for (int i = D3D11_SHADER_PS_FIXED; i < D3D11_SHADER_COUNT && SUCCEEDED(hr); i++)
         if (i != D3D11_SHADER_VS_QUAD && i != D3D11_SHADER_VS_POLY && i != D3D11_SHADER_VS_LIT &&
-            i != D3D11_SHADER_VS_GEOMETRY && i != D3D11_SHADER_VS_TL_SHADED && i != D3D11_SHADER_VS_TERRAIN)
+            i != D3D11_SHADER_VS_GEOMETRY && i != D3D11_SHADER_VS_TL_SHADED && i != D3D11_SHADER_VS_TERRAIN &&
+            i != D3D11_SHADER_VS_MESH)
             hr = ID3D11Device_CreatePixelShader(R.dev, ID3D10Blob_GetBufferPointer(R.code[i]),
                                                 ID3D10Blob_GetBufferSize(R.code[i]), NULL, &R.ps[i]);
     if (SUCCEEDED(hr))
@@ -1015,6 +1076,7 @@ static int create_static_objects(void) {
     }
     create_shade_objects(elements);
     create_terrain_objects();
+    create_mesh_objects();
     R.vb_size = VB_INITIAL;
     R.ib_size = IB_INITIAL;
     R.vb = make_buffer(R.vb_size, D3D11_BIND_VERTEX_BUFFER);
@@ -1116,6 +1178,7 @@ static void release_static_objects(void) {
     SAFE_RELEASE(R.terrain.vs);
     SAFE_RELEASE(R.terrain.layout);
     SAFE_RELEASE(R.terrain.cb);
+    release_mesh_objects();
     for (int a = 0; a < 2; a++)
         for (int b = 0; b < 14; b++)
             for (int c = 0; c < 14; c++) SAFE_RELEASE(R.blend[a][b][c]);
@@ -3485,6 +3548,9 @@ static void record_water_mask(d3d_device_t* dev, d3dr_target_t* t, int has_depth
     ID3D11DeviceContext_PSSetShader(RCTX, R.ps[shader], NULL, 0);
     if (effect == EFFECT_LIT) draw_lit(vb, lit, ib);
     else if (R.terrain.pending) ID3D11DeviceContext_DrawIndexed(RCTX, R.terrain.draw.count, R.terrain.draw.first, 0);
+    else if (R.mesh.pending)
+        ID3D11DeviceContext_DrawIndexedInstanced(RCTX, R.mesh.draw.index_count, R.mesh.draw.instance_count, R.mesh.draw.first_index,
+                                                 0, R.mesh.draw.first_instance);
     else ID3D11DeviceContext_DrawIndexed(RCTX, R.nindices, ib / 4u, (INT)(vb / sizeof(tl_vertex_t)));
     ID3D11DeviceContext_OMSetRenderTargets(RCTX, 1, &t->rtv, R.bound.dsv);
     ID3D11DeviceContext_OMSetDepthStencilState(RCTX, R.bound.depth, 0);
@@ -3567,6 +3633,32 @@ static void bind_terrain(void) {
     R.bound.vb = R.bound.ib = NULL;
 }
 
+/* The level's meshes and the batch's instances in place of the streamed vertices, with vs_mesh. */
+static void bind_mesh(void) {
+    const jpt_mesh_gpu_draw_t* d = &R.mesh.draw;
+    const UINT strides[2] = { sizeof(jpt_mesh_gpu_vertex_t), sizeof(jpt_mesh_gpu_instance_t) }, offsets[2] = { 0, 0 };
+    ID3D11Buffer* vbs[2] = { R.mesh.vb, R.mesh.inst };
+    float c[3][4] = {
+        { d->projection[0], d->projection[1] + d->offset[0], d->projection[2], d->projection[3] + d->offset[1] },
+        { d->projection[4], d->depth_cap, d->near_y, d->far_y },
+        { 0 },
+    };
+    memcpy(&c[2][0], &R.mesh.layer, 4);
+    memcpy(&c[2][1], &d->fog_slot, 4);
+    memcpy(&c[2][2], &d->depth_scale, 4);
+    upload_shade_constants();
+    update_constants(R.mesh.cb, c, sizeof c);
+    ID3D11DeviceContext_IASetInputLayout(RCTX, R.mesh.layout);
+    ID3D11DeviceContext_VSSetShader(RCTX, R.mesh.vs, NULL, 0);
+    ID3D11DeviceContext_VSSetConstantBuffers(RCTX, D3D11_SHADE_SLOT, 1, &R.shade.cb);
+    ID3D11DeviceContext_VSSetConstantBuffers(RCTX, D3D11_SHADE_FOG_SLOT, 1, &R.shade.fog_cb);
+    ID3D11DeviceContext_VSSetConstantBuffers(RCTX, D3D11_MESH_SLOT, 1, &R.mesh.cb);
+    ID3D11DeviceContext_VSSetShaderResources(RCTX, D3D11_MESH_COLOURS, 1, &R.mesh.colours_srv);
+    ID3D11DeviceContext_IASetVertexBuffers(RCTX, 0, 2, vbs, strides, offsets);
+    ID3D11DeviceContext_IASetIndexBuffer(RCTX, R.mesh.ib, DXGI_FORMAT_R32_UINT, 0);
+    R.bound.vb = R.bound.ib = NULL;
+}
+
 static void flush(void) {
     d3d_device_t* dev = R.batch_dev;
     d3dr_target_t* t = dev ? dev->backend : NULL;
@@ -3586,8 +3678,8 @@ static void flush(void) {
         R.bound.valid = 0;
         R.draw_cb_valid = R.frame_cb_valid = 0;
     }
-    const int terrain = R.terrain.pending;
-    if ((!R.nindices && !terrain) || !t || !t->surface || !target_ready(t)) {
+    const int terrain = R.terrain.pending, mesh = R.mesh.pending, resident = terrain || mesh;
+    if ((!R.nindices && !resident) || !t || !t->surface || !target_ready(t)) {
         R.break_pending = 0;
         end_batch();
         return;
@@ -3617,7 +3709,7 @@ static void flush(void) {
         R.draw_cb_valid = 1;
     }
     bind_frame_constants(t);
-    if (!terrain &&
+    if (!resident &&
         (!stream(&R.vb, &R.vb_size, &R.vb_pos, &R.vb_epoch, D3D11_BIND_VERTEX_BUFFER, R.verts, R.nverts * stride, &vb_offset) ||
          !stream(&R.ib, &R.ib_size, &R.ib_pos, &R.ib_epoch, D3D11_BIND_INDEX_BUFFER, R.indices, R.nindices * 4, &ib_offset) ||
          (effect == EFFECT_LIT && !stream_lit(&lit_offset)))) {
@@ -3648,6 +3740,7 @@ static void flush(void) {
     }
     note_batch_break(&dc, effect);
     if (terrain) bind_terrain();
+    else if (mesh) bind_mesh();
     else if (R.batch_shaded) bind_shaded();
     if (terrain && R.terrain.material) terrain_mat_bind(1);
     record_water_mask(dev, t, has_depth, effect, effect_views, vb_offset, lit_offset, ib_offset);
@@ -3663,13 +3756,21 @@ static void flush(void) {
             ID3D11DeviceContext_PSSetShaderResources(RCTX, 25, 6, none);
             R.bound.valid = 0;
         }
+    } else if (mesh) {
+        const jpt_mesh_gpu_draw_t* d = &R.mesh.draw;
+        ID3D11DeviceContext_DrawIndexedInstanced(RCTX, d->index_count, d->instance_count, d->first_index, 0, d->first_instance);
+        R.mesh.drawn = 1;
+        R.mesh.draws++;
+        R.mesh.instances += d->instance_count;
+        R.mesh.triangles += (unsigned long long)(d->index_count / 3u) * d->instance_count;
+        R.perf.triangles += (d->index_count / 3u) * d->instance_count;
     } else if (effect == EFFECT_LIT) {
         draw_lit(vb_offset, lit_offset, ib_offset);
     } else {
         ID3D11DeviceContext_DrawIndexed(RCTX, R.nindices, ib_offset / 4u, (INT)(vb_offset / stride));
     }
     if (effect) effect_unbind(effect);
-    if (R.batch_shaded || terrain) {
+    if (R.batch_shaded || resident) {
         ID3D11DeviceContext_IASetInputLayout(RCTX, R.layout);
         ID3D11DeviceContext_VSSetShader(RCTX, R.vs_tl, NULL, 0);
     }
@@ -3824,6 +3925,160 @@ static int draw_terrain(d3d_device_t* dev, const jpt_terrain_draw_t* d) {
     flush();
     R.terrain.pending = 0;
     return R.terrain.drawn;
+}
+
+static UINT mesh_capacity(UINT bytes) {
+    UINT size = 64u * 1024u;
+    while (size < bytes && size < 0x40000000u) size <<= 1;
+    return size;
+}
+
+/* Bytes [from, to) of data appended to a default-usage buffer by GPU copies, growing it by copying what it held. */
+static int append_mesh_buffer(ID3D11Buffer** buffer, UINT* capacity, UINT bind, const uint8_t* data, UINT from, UINT to) {
+    D3D11_BUFFER_DESC bd;
+    D3D11_SUBRESOURCE_DATA init;
+    ID3D11Buffer* tail = NULL;
+    if (to <= from) return 1;
+    memset(&bd, 0, sizeof bd);
+    bd.BindFlags = bind;
+    if (!*buffer || to > *capacity) {
+        ID3D11Buffer* grown = NULL;
+        bd.Usage = D3D11_USAGE_DEFAULT;
+        bd.ByteWidth = mesh_capacity(to);
+        if (bd.ByteWidth < to || FAILED(ID3D11Device_CreateBuffer(R.dev, &bd, NULL, &grown))) return 0;
+        if (*buffer && from) {
+            const D3D11_BOX held = { 0, 0, 0, from, 1, 1 };
+            ID3D11DeviceContext_CopySubresourceRegion(RCTX, (ID3D11Resource*)grown, 0, 0, 0, 0, (ID3D11Resource*)*buffer, 0, &held);
+        }
+        SAFE_RELEASE(*buffer);
+        *buffer = grown;
+        *capacity = bd.ByteWidth;
+    }
+    memset(&init, 0, sizeof init);
+    bd.Usage = D3D11_USAGE_IMMUTABLE;
+    bd.ByteWidth = to - from;
+    init.pSysMem = data + from;
+    if (FAILED(ID3D11Device_CreateBuffer(R.dev, &bd, &init, &tail))) return 0;
+    ID3D11DeviceContext_CopySubresourceRegion(RCTX, (ID3D11Resource*)*buffer, 0, from, 0, 0, (ID3D11Resource*)tail, 0, NULL);
+    ID3D11Buffer_Release(tail);
+    d3d11rt_note_snapshot(to - from, D3D11RT_DATA_GEOMETRY);
+    return 1;
+}
+
+/* The store only grows until its serial changes: what came since the last draw is appended. */
+static int upload_mesh_store(const jpt_mesh_gpu_store_t* s) {
+    const UINT vsize = (UINT)sizeof(jpt_mesh_gpu_vertex_t);
+    if (!s->vertices || !s->indices || !s->vertex_count || !s->index_count || s->vertex_count > 0x200000u ||
+        s->index_count > 0x1000000u)
+        return 0;
+    if (!R.mesh.vb || !R.mesh.ib || R.mesh.serial != s->serial || s->vertex_count < R.mesh.vertex_count ||
+        s->index_count < R.mesh.index_count) {
+        release_mesh_store();
+        R.mesh.serial = s->serial;
+    }
+    if (!append_mesh_buffer(&R.mesh.vb, &R.mesh.vb_size, D3D11_BIND_VERTEX_BUFFER, (const uint8_t*)s->vertices,
+                            R.mesh.vertex_count * vsize, s->vertex_count * vsize) ||
+        !append_mesh_buffer(&R.mesh.ib, &R.mesh.ib_size, D3D11_BIND_INDEX_BUFFER, (const uint8_t*)s->indices,
+                            R.mesh.index_count * 4u, s->index_count * 4u)) {
+        release_mesh_store();
+        return 0;
+    }
+    R.mesh.vertex_count = s->vertex_count;
+    R.mesh.index_count = s->index_count;
+    return 1;
+}
+
+static int map_into(ID3D11Buffer* buffer, const void* data, UINT bytes) {
+    D3D11_MAPPED_SUBRESOURCE m;
+    if (FAILED(ID3D11DeviceContext_Map(RCTX, (ID3D11Resource*)buffer, 0, D3D11_MAP_WRITE_DISCARD, 0, &m))) return 0;
+    memcpy(m.pData, data, bytes);
+    ID3D11DeviceContext_Unmap(RCTX, (ID3D11Resource*)buffer, 0);
+    d3d11rt_note_snapshot(bytes, D3D11RT_DATA_GEOMETRY);
+    return 1;
+}
+
+/* One batch's instances and colours, uploaded once for all its draws, and again in a new command list. */
+static int upload_mesh_batch(const jpt_mesh_gpu_draw_t* d) {
+    const UINT inst_bytes = d->instance_total * (UINT)sizeof(jpt_mesh_gpu_instance_t), colour_bytes = d->colour_total * 8u;
+    if (R.mesh.uploaded && R.mesh.batch == d->frame && R.mesh.epoch == d3d11rt_epoch()) return 1;
+    R.mesh.uploaded = 0;
+    if (!d->instances || !d->colours || !inst_bytes || !colour_bytes || d->instance_total > 0x100000u || d->colour_total > 0x1000000u)
+        return 0;
+    if (inst_bytes > R.mesh.inst_size) {
+        SAFE_RELEASE(R.mesh.inst);
+        R.mesh.inst_size = 0;
+        if (!(R.mesh.inst = make_buffer(mesh_capacity(inst_bytes), D3D11_BIND_VERTEX_BUFFER))) return 0;
+        R.mesh.inst_size = mesh_capacity(inst_bytes);
+    }
+    if (colour_bytes > R.mesh.colour_size) {
+        D3D11_SHADER_RESOURCE_VIEW_DESC view;
+        const UINT size = mesh_capacity(colour_bytes);
+        SAFE_RELEASE(R.mesh.colours_srv);
+        SAFE_RELEASE(R.mesh.colours);
+        R.mesh.colour_size = 0;
+        if (!(R.mesh.colours = make_buffer(size, D3D11_BIND_SHADER_RESOURCE))) return 0;
+        memset(&view, 0, sizeof view);
+        view.Format = DXGI_FORMAT_R32G32_UINT;
+        view.ViewDimension = D3D11_SRV_DIMENSION_BUFFER;
+        view.Buffer.FirstElement = 0;
+        view.Buffer.NumElements = size / 8u;
+        if (FAILED(ID3D11Device_CreateShaderResourceView(R.dev, (ID3D11Resource*)R.mesh.colours, &view, &R.mesh.colours_srv))) {
+            SAFE_RELEASE(R.mesh.colours);
+            return 0;
+        }
+        R.mesh.colour_size = size;
+    }
+    if (!map_into(R.mesh.inst, d->instances, inst_bytes) || !map_into(R.mesh.colours, d->colours, colour_bytes)) return 0;
+    R.mesh.batch = d->frame;
+    R.mesh.epoch = d3d11rt_epoch();
+    R.mesh.uploaded = 1;
+    return 1;
+}
+
+static int draw_mesh(d3d_device_t* dev, const jpt_mesh_gpu_store_t* s, const jpt_mesh_gpu_draw_t* d) {
+    d3dr_target_t* t = dev->backend;
+    d3dr_texture_t* tex;
+    ID3D11ShaderResourceView* srv;
+    int slot = 0, overlay;
+    if (!t || !dev->in_scene || !target_ready(t) || !R.mesh.vs) return 0;
+    tex = dev->texture ? texture_for(dev->texture) : NULL;
+    srv = tex ? texture_view(tex) : NULL;
+    if (dev->texture && !srv) return 0;
+    if (draw_effect(dev) != EFFECT_NONE) return 0;
+    overlay = R.ao.marking &&
+              ao_overlay_draw(dev->target->zbuffer != NULL && dev->render[D3DRENDERSTATE_ZENABLE] != D3DZB_FALSE && dev->render[D3DRENDERSTATE_ZWRITEENABLE],
+                              dev->render[D3DRENDERSTATE_ALPHABLENDENABLE], dev->render[D3DRENDERSTATE_SRCBLEND],
+                              dev->render[D3DRENDERSTATE_DESTBLEND], srv != NULL, tex && tex->alpha_kind == D3DT_ALPHA_BLENDED);
+    count_flush(FLUSH_EFFECT);
+    flush();
+    if (!upload_mesh_store(s) || !upload_mesh_batch(d)) return 0;
+    if ((uint64_t)d->first_index + d->index_count > R.mesh.index_count ||
+        (uint64_t)d->first_instance + d->instance_count > d->instance_total)
+        return 0;
+    R.batch_dev = dev;
+    R.batch_topology = D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST;
+    if (srv && (slot = array_slot(srv)) < 0) return 0;
+    R.batch_effect = EFFECT_NONE;
+    R.batch_water = NULL;
+    R.batch_overlay = overlay;
+    R.batch_tex = tex;
+    if (srv) R.batch_has_texture = 1;
+    if (tex) tex->batch = R.batch_serial;
+    R.mesh.layer = d3dt_world_layer(tex && tex->pool ? tex->slice : 0, (uint32_t)slot, srv ? texture_flags(dev, tex) : 0,
+                                    d3dt_vertex_sampler(dev->stage[0][D3DTSS_ADDRESSU], dev->stage[0][D3DTSS_ADDRESSV]));
+    R.mesh.draw = *d;
+    R.mesh.draw.instances = NULL;
+    R.mesh.draw.colours = NULL;
+    R.mesh.drawn = 0;
+    R.mesh.pending = 1;
+    if (t->gpu_box_known) {
+        const d3dt_rect_t whole = { 0, 0, (long)t->legacy_w, (long)t->legacy_h };
+        gpu_box_add(t, &whole);
+    }
+    if (!seam_device(dev)) gpu_write(t);
+    flush();
+    R.mesh.pending = 0;
+    return R.mesh.drawn;
 }
 
 static HRESULT draw_translate(d3d_device_t* dev, int type, DWORD fvf, const void* vertices, DWORD count,
@@ -7439,6 +7694,22 @@ int d3d11_seam_terrain_draw(const jpt_render_state_t* st, const jpt_terrain_draw
     if (R.fx.sky_drawing) d3d11_be_sky_end();
     S.dev.texture = tex ? &tex->surface : NULL;
     drawn = draw_terrain(&S.dev, d);
+    S.dev.texture = NULL;
+    return drawn;
+}
+
+int d3d11_seam_mesh_draw(const jpt_render_state_t* st, const jpt_mesh_gpu_store_t* s, const jpt_mesh_gpu_draw_t* d) {
+    seam_texture_t* tex = NULL;
+    int drawn;
+    if (!S.frame_open || !S.t || !target_usable(S.t) || !st || !s || !d || !d->index_count || d->index_count % 3u ||
+        !d->instance_count || st->sky_mode || st->water_mode || st->shaded || st->lit || !R.shade.cb || !R.mesh.vs ||
+        (d->fog_slot != JPT_TERRAIN_NO_FOG && d->fog_slot >= R.shade.fog_count))
+        return 0;
+    if (st->has_texture && ((tex = seam_texture(st->texture_id)) == NULL || !seam_gpu(tex))) return 0;
+    seam_apply_state(st);
+    if (R.fx.sky_drawing) d3d11_be_sky_end();
+    S.dev.texture = tex ? &tex->surface : NULL;
+    drawn = draw_mesh(&S.dev, s, d);
     S.dev.texture = NULL;
     return drawn;
 }

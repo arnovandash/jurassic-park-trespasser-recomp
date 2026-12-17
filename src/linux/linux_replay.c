@@ -153,6 +153,9 @@ static void w_shade_materials(const uint32_t (*materials)[4], uint32_t count) { 
 static void w_shade_fog(const float* tables, const float* params, uint32_t count) { lx_replay_wait(), R.real->shade_fog(tables, params, count); }
 static int w_terrain_mesh(const jpt_terrain_mesh_t* m) { return lx_replay_wait(), R.real->terrain_mesh(m); }
 static int w_terrain_draw(const jpt_render_state_t* s, const jpt_terrain_draw_t* d) { return lx_replay_wait(), R.real->terrain_draw(s, d); }
+static int w_mesh_draw(const jpt_render_state_t* s, const jpt_mesh_gpu_store_t* m, const jpt_mesh_gpu_draw_t* d) {
+    return lx_replay_wait(), R.real->mesh_draw(s, m, d);
+}
 
 void lx_replay_enable(int on) {
     if (on == 0) lx_replay_stop();
@@ -198,6 +201,7 @@ const lx_gpu_ops_t* lx_replay_wrap(const lx_gpu_ops_t* real) {
     WAITS(shade_fog, w_shade_fog);
     WAITS(terrain_mesh, w_terrain_mesh);
     WAITS(terrain_draw, w_terrain_draw);
+    WAITS(mesh_draw, w_mesh_draw);
 #undef WAITS
     return &R.ops;
 }

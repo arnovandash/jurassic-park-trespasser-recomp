@@ -289,6 +289,10 @@ int activation_load_begin(activation_defer_t* a, int guest_active) {
     return !guest_active;
 }
 
+int display_keep_wanted(uint32_t msg, uint32_t wparam, uint32_t display, uint32_t released, uint32_t refs) {
+    return msg == 0x1Cu && !wparam && display && display != released && refs && refs < 0x3FFFFFFFu;
+}
+
 void open_press_keydown(open_press_t* p, unsigned vk, int repeat, int gameplay, unsigned depth) {
     if (repeat || (vk != VK_ESC && vk != VK_F1_)) return;
     p->armed = gameplay != 0;

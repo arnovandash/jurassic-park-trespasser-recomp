@@ -272,6 +272,11 @@ int lx_d3d_draw_terrain(uint32_t device, const jpt_terrain_mesh_t* mesh, jpt_ter
     return dev && lx_target_draw_terrain(dev, mesh, draw);
 }
 
+int lx_d3d_draw_meshes(uint32_t device, const jpt_mesh_gpu_store_t* store, jpt_mesh_gpu_draw_t* draw) {
+    lx_device_t* dev = device_of(device);
+    return dev && lx_target_draw_meshes(dev, store, draw);
+}
+
 int lx_d3d_scene_surface(uint32_t device, uint32_t surface) {
     const lx_device_t* dev = device_of(device);
     return dev && dev->in_scene && surface && lx_ddraw_surface_from(surface) == dev->target;
@@ -455,6 +460,8 @@ static void default_states(lx_device_t* dev, int zbuffer) {
         for (int k = 0; k < 4; k++) dev->transforms[i][k * 5] = 1.0f;
 }
 
+void (*lx_d3d_device_created)(void);
+
 static uint64_t d3_CreateDevice(const uint32_t* a, void* u) {
     static const char k_method[] = "IDirect3D3::CreateDevice";
     int dd = lx_ddraw_device_from(a[0]), target = lx_ddraw_surface_from(a[2]);
@@ -486,6 +493,7 @@ static uint64_t d3_CreateDevice(const uint32_t* a, void* u) {
     lx_log("d3d", "CreateDevice: IDirect3DDevice3 at guest 0x%08X draws into a %ux%u surface%s through %s", dev->guest, view.width,
            view.height, view.zbuffer ? " with its z-buffer" : "", s_gpu->name);
     out_u32(a[3], dev->guest);
+    if (lx_d3d_device_created) lx_d3d_device_created();
     RET(LX_D3D_OK);
 }
 

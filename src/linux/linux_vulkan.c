@@ -934,6 +934,7 @@ static const lx_gpu_ops_t k_gpu_ops = {
     NULL,              gpu_draw_tl,
     gpu_shade_ready,   gpu_shade_materials,
     gpu_shade_fog,     gpu_terrain_mesh,  gpu_terrain_draw,
+    NULL,
 };
 
 

@@ -9,6 +9,7 @@
 #include "gamepad.h"
 #include "guest_memory.h"
 #include "guest_ptr.h"
+#include "host_policy.h"
 #include "jpt_sync.h"
 #include "l10n.h"
 #include "linux_features.h"
@@ -101,6 +102,7 @@ static char s_message_name[MAX_MESSAGE_NAMES][64];
 static int s_message_names;
 static uint32_t s_main, s_active, s_focus, s_capture;
 static int s_quit_posted;
+static unsigned s_display_keeps;
 static uint32_t s_quit_code;
 static int s_cursor_x, s_cursor_y, s_cursor_count;
 static uint32_t s_cursor;
@@ -208,10 +210,37 @@ int lx_user32_client_size(uint32_t hwnd, int* w, int* h) {
 
 /* ---- calling the guest ---- */
 
+#define DISPLAY_OBJECT GVA(0x0073DC40)
+#define DISPLAY_RELEASED GVA(0x00669B90)
+
+/* display_keep_wanted: 0, or the screen given one more reference for the call. */
+static uint32_t display_keep_begin(uint32_t msg, uint32_t wparam) {
+    uint32_t display = 0, refs = 0;
+    if (msg != WM_ACTIVATEAPP || wparam || !guest_read32(DISPLAY_OBJECT, &display) || !display ||
+        !guest_read32(display + 4u, &refs) || !display_keep_wanted(msg, wparam, display, DISPLAY_RELEASED, refs))
+        return 0;
+    *(uint32_t*)ADDR(display + 4u) = refs + 1u;
+    return display;
+}
+
+static void display_keep_end(uint32_t display) {
+    uint32_t now = 0, refs = 0;
+    if (!display || !guest_read32(DISPLAY_OBJECT, &now)) return;
+    if (now == DISPLAY_RELEASED) {
+        *(uint32_t*)ADDR(DISPLAY_OBJECT) = display;
+        if (s_display_keeps++ < 4) lx_log("focus", "deactivation: the game's screen kept (exclusive mode is emulated, nothing was lost)");
+        return;
+    }
+    if (guest_read32(display + 4u, &refs) && refs) *(uint32_t*)ADDR(display + 4u) = refs - 1u;
+}
+
 static uint32_t call_proc(uint32_t proc, uint32_t hwnd, uint32_t msg, uint32_t wparam, uint32_t lparam) {
-    uint32_t args[4];
+    uint32_t args[4], result;
+    const uint32_t kept = display_keep_begin(msg, wparam);
     args[0] = hwnd, args[1] = msg, args[2] = wparam, args[3] = lparam;
-    return lx_call_guest(proc, LX_STDCALL, 4, args, 0, NULL);
+    result = lx_call_guest(proc, LX_STDCALL, 4, args, 0, NULL);
+    display_keep_end(kept);
+    return result;
 }
 
 static uint32_t def_window_proc(uint32_t hwnd, uint32_t msg, uint32_t wparam, uint32_t lparam);

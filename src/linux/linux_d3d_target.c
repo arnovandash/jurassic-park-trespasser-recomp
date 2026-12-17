@@ -80,6 +80,7 @@ static tpark_t s_park;
 static int s_park_ready;
 static int s_front_from_gpu = -1;
 static int s_sky_on, s_ao_level, s_water_on = 1;
+static int s_early_cutout;
 static int s_sky_drawing, s_sky_usable, s_sky_layers, s_water_lock;
 static float s_sky[5];
 static int (*s_scene_shown)(void);
@@ -1341,7 +1342,10 @@ static void state_of(const lx_device_t* dev, jpt_render_state_t* st) {
     st->tex_mag_filter = s[LX_TSS_MAGFILTER];
     st->tex_min_filter = s[LX_TSS_MINFILTER];
     st->tex_mip_filter = s[LX_TSS_MIPFILTER];
+    if (s_early_cutout && st->alpha_test && st->z_enable && st->z_write) st->alpha_blend = 0;
 }
+
+void lx_d3d_early_cutout(int on) { s_early_cutout = on != 0; }
 
 static uint32_t skipped(uint32_t hr) {
     s_stats.skipped_draws++;
@@ -2175,6 +2179,43 @@ int lx_target_draw_terrain(lx_device_t* dev, const jpt_terrain_mesh_t* mesh, jpt
         frame.dev = dev;
         frame.st = st;
     }
+    if (st.z_enable) note_scene_view(vp, rt_w, rt_h);
+    if (st.z_write) t->ao_scene = 1;
+    s_stats.draws++;
+    return 1;
+}
+
+int lx_target_draw_meshes(lx_device_t* dev, const jpt_mesh_gpu_store_t* store, jpt_mesh_gpu_draw_t* d) {
+    target_t* t = dev ? target_of(dev->target) : NULL;
+    const lx_gpu_ops_t* gpu;
+    jpt_render_state_t st;
+    uint32_t rt_w = 0, rt_h = 0;
+    int32_t vp[4];
+    if (!d) {
+        gpu = lx_d3d_gpu();
+        return gpu && gpu->mesh_draw && gpu->shade_fog;
+    }
+    if (!t || !dev->in_scene || !store || s_sky_layers || s_sky_drawing) return 0;
+    if (d->fog_slot != JPT_TERRAIN_NO_FOG && d->fog_slot >= vertex_shade_fog.count) return 0;
+    flush_draws_for(LX_BATCH_FLUSH_DIRECT);
+    gpu = begin(t);
+    if (!gpu || !gpu->mesh_draw || !gpu->shade_fog) return 0;
+    gpu->target_size(&rt_w, &rt_h);
+    if (!rt_w || !rt_h) return 0;
+    viewport_box(dev, t, rt_w, rt_h, vp);
+    gpu->scissor(1, vp[0], vp[1], (uint32_t)(vp[2] - vp[0]), (uint32_t)(vp[3] - vp[1]));
+    state_of(dev, &st);
+    if (dev->texture[0] >= 0) {
+        st.texture_id = texture_for(gpu, dev->texture[0]);
+        if (!st.texture_id) return 0;
+        st.has_texture = 1;
+    }
+    if (vertex_shade_fog.count)
+        gpu->shade_fog(&vertex_shade_fog.tables[0][0], &vertex_shade_fog.params[0].base, vertex_shade_fog.count);
+    d->scale_x = (float)rt_w / (float)t->w;
+    d->scale_y = (float)rt_h / (float)t->h;
+    gpu_write(t);
+    if (!gpu->mesh_draw(&st, store, d)) return 0;
     if (st.z_enable) note_scene_view(vp, rt_w, rt_h);
     if (st.z_write) t->ao_scene = 1;
     s_stats.draws++;

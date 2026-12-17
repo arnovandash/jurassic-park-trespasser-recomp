@@ -8,7 +8,7 @@
 #                       [--machine] [--filter TEXT] [--list] [--sanitize] [--stage] [--import-dir DIR] [--jobs N] [--test-jobs N]
 #                       [--pid-file FILE] | --stop FILE
 #
-# --native-build builds under ~/.cache/jpt-recomp, on the Linux file system, which is much faster than a Windows drive in WSL.
+# --native-build builds under ${UB_WORK:-~/.cache/jpt-recomp}, on the Linux file system, which is much faster than a Windows drive in WSL.
 # --import-dir imports the supported disc images it finds into the checkout's game/ before the suites (read only on the images).
 # --stage copies the validated executable to build/linux/bin (with its build manifest) when every row passed.
 # --sanitize builds a separate AddressSanitizer + UndefinedBehaviorSanitizer tree and runs only the Linux-specific suites in it.
@@ -16,6 +16,7 @@
 # suite programs (default 0: one process at a time). --pid-file records this run's PID; --stop FILE kills that run's process tree only.
 # Exit code 0 when every row passes; a suite that needs data that is absent says DATA UNAVAILABLE and is never counted as a pass.
 set -uo pipefail
+[[ -z ${UB_RUN_ID:-} && ${1:-} != --stop && -x /opt/ubuntu-build/bin/ub-run ]] && exec /opt/ubuntu-build/bin/ub-run --project jpt --config test -- bash "$0" "$@"
 
 repo=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 build_dir=$repo/build/linux-work
@@ -85,7 +86,7 @@ fi
 
 if [ "$native" = 1 ]; then
   id=$(. /etc/os-release 2>/dev/null; echo "${ID:-linux}-${VERSION_ID:-0}")
-  build_dir=${XDG_CACHE_HOME:-$HOME/.cache}/jpt-recomp/$id-$cc
+  build_dir=${UB_WORK:-${XDG_CACHE_HOME:-$HOME/.cache}/jpt-recomp}/$id-$cc
   [ "$sanitize" = 1 ] && build_dir=$build_dir-san
 fi
 mkdir -p "$build_dir"
@@ -102,19 +103,19 @@ emit "INFO|build_dir|$build_dir"
 if [ "${JPT_FFMPEG_PINNED:-0}" = 1 ] ||
    { [ "${JPT_FFMPEG_BOOTSTRAP:-1}" = 1 ] && [ -z "${JPT_CMAKE_ARGS:-}" ] && ! pkg-config --exists libavformat libavcodec libavutil 2>/dev/null; }; then
   started=$(date +%s)
-  if ffmpeg_prefix=$(bash "$repo/tools/ffmpeg-bootstrap.sh" --cc "$cc" "${jobs[@]}" 2>/tmp/jpt-ffmpeg-bootstrap.$$); then
+  if ffmpeg_prefix=$(bash "$repo/tools/ffmpeg-bootstrap.sh" --cc "$cc" "${jobs[@]}" 2>"${TMPDIR:-/tmp}/jpt-ffmpeg-bootstrap.$$"); then
     emit "INFO|ffmpeg|$(basename "$ffmpeg_prefix") ($(( $(date +%s) - started )) s)"
     export JPT_CMAKE_ARGS="-DFFMPEG_ROOT=$ffmpeg_prefix"
   else
     code=$?
-    emit "NOTE|ffmpeg bootstrap did not complete (exit $code): $(tail -1 /tmp/jpt-ffmpeg-bootstrap.$$ | cut -c1-200); the Smacker video rows are BLOCKED"
+    emit "NOTE|ffmpeg bootstrap did not complete (exit $code): $(tail -1 "${TMPDIR:-/tmp}/jpt-ffmpeg-bootstrap.$$" | cut -c1-200); the Smacker video rows are BLOCKED"
     if [ "${JPT_FFMPEG_PINNED:-0}" = 1 ]; then
-      rm -f /tmp/jpt-ffmpeg-bootstrap.$$
+      rm -f "${TMPDIR:-/tmp}/jpt-ffmpeg-bootstrap.$$"
       emit "FAIL|ffmpeg|the release needs the pinned LGPL-only FFmpeg build"
       exit 2
     fi
   fi
-  rm -f /tmp/jpt-ffmpeg-bootstrap.$$
+  rm -f "${TMPDIR:-/tmp}/jpt-ffmpeg-bootstrap.$$"
 fi
 
 # A release must ship an LGPL-only FFmpeg, whether it came from the bootstrap or from the machine.

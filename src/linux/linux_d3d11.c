@@ -276,6 +276,7 @@ static const lx_gpu_ops_t k_gpu_ops = {
     d3d11_seam_shade_fog,
     d3d11_seam_terrain_mesh,
     d3d11_seam_terrain_draw,
+    d3d11_seam_mesh_draw,
 };
 
 const lx_gpu_ops_t* lx_d3d11_gpu(void) { return &k_gpu_ops; }

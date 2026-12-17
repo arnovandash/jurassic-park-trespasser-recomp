@@ -18,7 +18,9 @@
   Lists the sections and suites and exits; nothing is built or run.
 
 .PARAMETER Detail
-  Shows the output of passing suites too.
+  Prints everything to the terminal instead of the compact view (one progress area, the report, and the logs under build\logs\validation:
+  latest\summary.txt, latest\validation.log and one file per suite under the run's suites folder). Also shows the output of passing suites, and a failing suite's whole output (otherwise its failure lines and last lines are shown and
+  the rest is kept in build\test-history\failures\<suite>.log).
 
 .PARAMETER Filter
   Runs only the suites whose section, name or description contains this text (the run is marked partial).
@@ -50,8 +52,9 @@
   The same as -WindowsOnly.
 
 .PARAMETER LinuxDistro
-  The WSL distribution to use. Without it JptFocalBuild (Ubuntu 20.04, glibc 2.31) is preferred, then any other distribution
-  with glibc 2.31, then a newer one for development only; the summary names the one used and whether the baseline is proven.
+  The existing WSL distribution to use (default UbuntuBuild: Ubuntu 20.04, glibc 2.31, provisioned once for all projects, see
+  ubuntu-build/docs/MIGRATION.md). No other distribution is probed and none is created; the summary names the one used and
+  whether the baseline is proven.
 
 .PARAMETER GameIsoDir
   Folder of disc images to import headlessly before the Linux suites (default: TRESPASSER_ISO_DIR, the disc named by
@@ -108,7 +111,7 @@ param(
     [switch]$WindowsOnly,
     [switch]$LinuxOnly,
     [switch]$SkipLinux,
-    [string]$LinuxDistro = '',
+    [string]$LinuxDistro = 'UbuntuBuild',
     [string]$GameIsoDir = '',
     [switch]$Sanitize,
     [ValidateRange(0, 64)][int]$TestJobs = 0,
@@ -130,6 +133,25 @@ function Test-SamePath([string]$A, [string]$B) {
     try { return [string]::Equals([IO.Path]::GetFullPath($A).TrimEnd('\', '/'), [IO.Path]::GetFullPath($B).TrimEnd('\', '/'), [StringComparison]::OrdinalIgnoreCase) } catch { return $false }
 }
 $nestedGate = [bool]$env:JPT_GATE_OWNER_ROOT -and (Test-SamePath $env:JPT_GATE_OWNER_ROOT $root)
+# One captured run with a progress area and a log folder (build\logs\validation\latest); -Detail, -List, CI and a nested gate print everything.
+. (Join-Path $PSScriptRoot '_validation.ps1')
+if (-not ($env:JPT_VALIDATION_CHILD -or $env:CI -or $Detail -or $List -or $nestedGate)) {
+    exit (Invoke-CompactScript $PSCommandPath $PSBoundParameters 'Tests' 'Tests' 'WINDOWS' 'tests.log')
+}
+$script:ValidationSuiteDir = $env:JPT_VALIDATION_SUITES
+Remove-Item Env:\JPT_VALIDATION_SUITES -ErrorAction SilentlyContinue
+# What a captured run reports to its parent for each finished suite: the suite's own log file and one marker line.
+function Write-SuiteMarker([string]$Platform, [string]$Status, $Seconds, [string]$Name, [string[]]$Lines, [string]$Detail = '') {
+    if (-not $script:ValidationSuiteDir) { return }
+    $word = switch ($Status) { 'PASS' { 'passed' } 'FAIL' { 'failed' } default { 'skipped' } }
+    $log = Join-Path $script:ValidationSuiteDir ((($Name -replace '[^A-Za-z0-9._-]+', '_').Trim('_')) + '.log')
+    try {
+        New-Item -ItemType Directory -Force -Path $script:ValidationSuiteDir | Out-Null
+        [IO.File]::WriteAllLines($log, [string[]]@($Lines), (New-Object Text.UTF8Encoding($false)))
+    } catch { $log = '' }
+    [Console]::WriteLine([string]::Format([Globalization.CultureInfo]::InvariantCulture, '@@jpt-result|{0}|{1}|{2:0.#}|{3}|{4}|{5}',
+        $Platform, $word, [double]$Seconds, $Name, $log, ($Detail -replace '[\r\n|]+', ' ')))
+}
 $buildDir = if (-not $BuildDir) { Join-Path $root 'build\cmake\msvc-x86' } elseif ([IO.Path]::IsPathRooted($BuildDir)) { $BuildDir } else { Join-Path $root $BuildDir }
 $buildDir = [IO.Path]::GetFullPath($buildDir)
 $buildDir64 = Join-Path $root 'build\cmake\clangcl-x64'
@@ -280,7 +302,7 @@ foreach ($row in @(
         , @('d3d11_seam_tests', 'Direct3D 11 behind the 64-bit host''s GPU operations on WARP with an offscreen target (no window): draws, overlays, presentation, sky, water, ASSAO, MSAA, filtering, textures, device loss, restarts, render thread, video pixels on the swap chain, the cost of a draw after other code used the caches', 350)
         , @('texture_simd_tests', 'vectorised mip downsample (opaque, binary and graded alpha), transparent-key fringe fill and coverage count against the per-texel reference; mip chains in row bands on the resource workers against one thread, with upload preparation timings', 60)
         , @('win64_timing_tests', 'Windows AMD64 sleep of the machine lock hand-over: a high-resolution wait, not the scheduler tick', 1)
-        , @('geometry_bridge_tests', 'CONTINUOUS-3D-R6E9C4, CONTINUOUS-3D-B8F4D7, STABLE-WORLD-E7B4C9, STABLE-TERRAIN-TEXTURES-F9C2B7, TERRAIN-VISUAL-FIX-A8D3C6, TERRAIN-FIXED-ATLAS-E8C4B2, TERRAIN-ATLAS-QUALITY-C7F2A9, TERRAIN-NATIVE-MATERIALS-D8F3A6, static geometry selection, cache lifetime, LOD and submission across retail profiles', 120)
+        , @('geometry_bridge_tests', 'CONTINUOUS-3D-R6E9C4, CONTINUOUS-3D-B8F4D7, STABLE-WORLD-E7B4C9, STABLE-TERRAIN-TEXTURES-F9C2B7, TERRAIN-VISUAL-FIX-A8D3C6, TERRAIN-FIXED-ATLAS-E8C4B2, TERRAIN-ATLAS-QUALITY-C7F2A9, TERRAIN-NATIVE-MATERIALS-D8F3A6, static geometry selection, cache lifetime, LOD and submission across retail profiles, regular transparent polygons drawn before the depth sort, whole-mesh decode, GPU mesh review and cache, captured lighting, host mesh drawing (eye, back faces, off-screen polygons, projection, software-polygon overlap, GPU store corners and instance rows)', 120)
         , @('linux_overrides_tests', 'CONTINUOUS-3D-R6E9C4, CONTINUOUS-3D-B8F4D7, the shared overrides and kernels over stub lifts: install sets, call forms, threads; polygon submission through the override with the lift''s GSUB callees bound and a thunk Direct3D device', 130)
         , @('linux_gamepad_tests', 'CONTINUOUS-3D-R6E9C4, SDL3 gamepad layer over a fake backend: mapping, gameplay, menus, video skip through PeekMessageA (A, B, Start; held, unfocused, held into the next menu), hotplug, rumble', 70)
         , @('linux_hotkey_tests', 'host hotkeys and settings', 37)
@@ -529,6 +551,7 @@ $toolRole = @{
     'tools\_progress.ps1' = 'progress line, ETA and timing report of this script; dot-sourced, tested by tests\gate_tests.ps1'
     'tools\_test_history.ps1' = 'the local duration history of this script (build\test-history); dot-sourced, tested by tests\gate_tests.ps1'
     'tools\_test_runner.ps1' = 'processes, job policy and the suite scheduler of this script; dot-sourced, tested by tests\gate_tests.ps1'
+    'tools\_validation.ps1' = 'the compact view of this script: one captured run, a progress area, a log folder and a report under build\logs\validation; dot-sourced, tested by tests\gate_tests.ps1'
     'tools\linux_gate.py' = 'the Linux gate runner: run in WSL by tools/test-linux.sh'
     'tools\linux_probe.sh' = 'what a WSL distribution offers the Linux gate: run in WSL by this script'
     'tools\build.ps1' = 'builds the game: never run by the gate; checked statically by tests\build_script_tests.ps1'
@@ -601,8 +624,8 @@ $toolRole = @{
     'tools\community_level_compatibility.py' = 'maintainer: the compatibility report of a downloaded corpus through custom_level_scan; its rules are tested by tests\test_community_levels.py'
     'tools\linux_inventory.py' = 'maintainer: classifies the guest imports for the Linux port'
     'tools\linux_lifted_link_report.py' = 'maintainer: what the lifted guest needs from a Linux host, run by tools/test-linux.sh'
-    'tools\import-appimage-runtime.sh' = 'packaging helper: copies the pinned AppImage runtime from a WSL packaging cache; run by tools\package-release.ps1 in WSL, checked by tests\test_linux_packaging.py, never by this gate'
-    'tools\release-inputs.ps1' = 'packaging helper dot-sourced by tools\package-release.ps1: the reviewed AppImage runtime and the WSL build environment; checked by tests\test_linux_packaging.py, never run by this gate'
+    'tools\import-appimage-runtime.sh' = 'packaging helper: copies the pinned AppImage runtime from the UbuntuBuild runtime store or a WSL packaging cache; run by tools\package-release.ps1 in WSL, checked by tests\test_linux_packaging.py, never by this gate'
+    'tools\release-inputs.ps1' = 'packaging helper dot-sourced by tools\package-release.ps1: the reviewed AppImage runtime and the check that UbuntuBuild exists (nothing is imported or created); checked by tests\test_linux_packaging.py, never run by this gate'
     'tools\linux_suite_scan.py' = 'maintainer: which suites compile on Linux'
     'tools\lift_module.py' = 'maintainer: lifts the guest DLLs of config/guest_modules.json; run by tools/run_lift.py, checked by tests\test_guest_module_lift.py'
     'tools\lift_selfmod.py' = 'maintainer: lifts the SelfMod section; run by tools/run_lift.py, checked by tests\test_selfmod_lift.py'
@@ -664,6 +687,7 @@ if ($List) {
     exit 0
 }
 
+if ($script:ValidationSuiteDir) { [Console]::WriteLine("@@jpt-plan|$($suites.Count + $linuxMatchingSuites.Count + 1)") }
 if ($Filter -and @($suites | Where-Object { -not $_.Options['Always'] }).Count -eq 0 -and
     -not ($runLinux -and $linuxMatchingSuites.Count)) {
     Write-Host "FAILED: no suite matches '$Filter' (tools\test.ps1 -List shows them)" -ForegroundColor Red
@@ -996,12 +1020,13 @@ function Test-LinuxAudioProbe {
     $wsl = Get-Command wsl.exe -ErrorAction SilentlyContinue
     if (-not $wsl) { return New-Result 0 @('linux audio probe: skipped - DATA UNAVAILABLE (wsl.exe is not installed)') }
     $clean = { param($lines) @($lines | ForEach-Object { ($_ -replace "`0", '').TrimEnd() } | Where-Object { $_ -ne '' }) }
-    $probe = Invoke-Process 'wsl.exe' @('--', 'bash', '-c', 'command -v cmake >/dev/null && command -v ninja >/dev/null && (command -v gcc >/dev/null || command -v clang >/dev/null) && echo toolchain-ready') $root 120
-    if (-not (@(& $clean $probe.Lines) -contains 'toolchain-ready')) { return New-Result 0 @('linux audio probe: skipped - DATA UNAVAILABLE (no WSL distribution with cmake, ninja and gcc or clang)') }
-    $script = @(& $clean (Invoke-Process 'wsl.exe' @('wslpath', '-a', ((Join-Path $root 'tools\linux_audio_probe.sh') -replace '\\', '/')) $root 60).Lines)
-    $repo = @(& $clean (Invoke-Process 'wsl.exe' @('wslpath', '-a', ($root -replace '\\', '/')) $root 60).Lines)
+    $distro = if ($LinuxDistro) { $LinuxDistro } else { 'UbuntuBuild' }
+    $probe = Invoke-Process 'wsl.exe' @('-d', $distro, '--', 'bash', '-c', 'command -v cmake >/dev/null && command -v ninja >/dev/null && (command -v gcc >/dev/null || command -v clang >/dev/null) && echo toolchain-ready') $root 120
+    if (-not (@(& $clean $probe.Lines) -contains 'toolchain-ready')) { return New-Result 0 @("linux audio probe: skipped - DATA UNAVAILABLE ($distro is missing or has no cmake, ninja and gcc or clang)") }
+    $script = @(& $clean (Invoke-Process 'wsl.exe' @('-d', $distro, 'wslpath', '-a', ((Join-Path $root 'tools\linux_audio_probe.sh') -replace '\\', '/')) $root 60).Lines)
+    $repo = @(& $clean (Invoke-Process 'wsl.exe' @('-d', $distro, 'wslpath', '-a', ($root -replace '\\', '/')) $root 60).Lines)
     if ($script.Count -ne 1 -or $repo.Count -ne 1) { return New-Result 1 @('linux audio probe: wslpath did not answer') }
-    $run = Invoke-Process 'wsl.exe' @('--', 'bash', $script[0], $repo[0], "$($script:Policy.BuildJobs)") $root 1500 'linux audio probe'
+    $run = Invoke-Process 'wsl.exe' @('-d', $distro, '--', 'bash', $script[0], $repo[0], "$($script:Policy.BuildJobs)") $root 1500 'linux audio probe'
     $lines = @(& $clean $run.Lines)
     if ($run.Code -ne 0) { return [pscustomobject]@{ Code = 1; Lines = $lines; Command = $run.Command } }
     $summary = @($lines | Where-Object { $_ -match '^linux audio probe: ' })
@@ -1297,6 +1322,30 @@ function Limit-RetainedLines([string]$Status, [string[]]$Lines, [bool]$KeepAll) 
     return @($Lines | Select-Object -Last $script:FailLinesKept)
 }
 
+# A failing suite's whole output goes to a log file; the terminal gets its failure lines, its last lines and the file's path (-Detail prints it all).
+function Write-FailedOutput([string]$Label, [string[]]$Lines, [string]$Suffix = '') {
+    $folder = Join-Path $root 'build\test-history\failures'
+    $file = Join-Path $folder ((($Label + $Suffix) -replace '[^A-Za-z0-9._-]+', '_').Trim('_') + '.log')
+    $kept = $false
+    try {
+        New-Item -ItemType Directory -Force -Path $folder | Out-Null
+        [IO.File]::WriteAllLines($file, [string[]]@($Lines), (New-Object Text.UTF8Encoding($false)))
+        $kept = $true
+    } catch { }
+    Write-Host "  ----- output of $Label$Suffix -----" -ForegroundColor Red
+    if ($Detail -or -not $kept -or $script:ValidationSuiteDir) {
+        $Lines | ForEach-Object { Write-Host "        $_" }
+    } else {
+        $failure = '^\s*(FAIL\b|FAILED|.*\bfailed\b|.*\berror\b|.*\bwarning:|.*[0-9]+ failures?\b|.*: assertion)'
+        $matching = @($Lines | Where-Object { "$_" -match $failure } | Select-Object -First 25)
+        $matching | ForEach-Object { Write-Host "        $_" -ForegroundColor Red }
+        $tail = @($Lines | Select-Object -Last 6 | Where-Object { $matching -notcontains $_ })
+        if ($tail.Count) { Write-Host '        ...' ; $tail | ForEach-Object { Write-Host "        $_" } }
+        Write-Host "  full output ($($Lines.Count) lines): $file" -ForegroundColor Red
+    }
+    Write-Host '  ----- end of output -----' -ForegroundColor Red
+}
+
 function Write-Line([string]$Text, [string]$Color = '') {
     Clear-ProgressLine $script:Progress
     if ($Color) { Write-Host $Text -ForegroundColor $Color } else { Write-Host $Text }
@@ -1579,6 +1628,7 @@ try {
         $unavailable = ($status -eq 'PASS' -and $checks -le 2 -and @($lines | Where-Object { $_ -match 'DATA UNAVAILABLE' }).Count -gt 0)
         $results.Add([pscustomobject]@{ Section = $section; Platform = 'windows'; Name = $label; Status = $status; Seconds = $seconds; Checks = $checks; Summary = $summary; Lines = (Limit-RetainedLines $status $lines ([bool]$suite.Options['KeepOutput'])); Skipped = $skipNotes.Count; Unavailable = $unavailable })
         Complete-ProgressGroup $script:Progress $label $status (Get-GateNow) $checks $seconds
+        Write-SuiteMarker 'windows' $status $seconds $label @($lines) $(if ($status -eq 'PASS') { '' } else { $summary })
         if ((Add-CheckpointResult $script:Checkpoint $label 'windows' $status $checks $(if ($suite.Options['KeepOutput']) { $lines } else { @() })) -or $status -ne 'PASS') {
             Save-RunCheckpoint $script:Checkpoint $checkpointPath
             if ($status -eq 'PASS') { Copy-ReportFiles $reportDir $checkpointReports }
@@ -1600,9 +1650,7 @@ try {
                 $moved = @(Compare-TreeSnapshots $script:SnapshotBefore (Get-TreeSnapshot))
                 if ($moved.Count) { Write-Host "        files that differ from the snapshot taken before the run: $($moved.Count)" -ForegroundColor Red; $moved | Select-Object -First 20 | ForEach-Object { Write-Host "          $_" -ForegroundColor Red } }
             }
-            Write-Host "  ----- output of $label -----" -ForegroundColor Red
-            $lines | ForEach-Object { Write-Host $_ }
-            Write-Host '  ----- end of output -----' -ForegroundColor Red
+            Write-FailedOutput $label @($lines)
         }
     }
     Wait-SchedulerIdle $script:Scheduler
@@ -1641,10 +1689,11 @@ try {
             if ($importRequested) { Write-Host ('  game images  : {0}  (imported headlessly; existing installs are kept)' -f $gameIsoDir) }
             Write-Host ('  command      : wsl.exe -d {0} --exec bash {1}/tools/test-linux.sh --native-build --machine --cc {2} --jobs {3} --test-jobs {4}{5}{6}' -f $linuxEnv.Name, $linuxEnv.Repo, $linuxEnv.Cc, $script:Policy.BuildJobs, $script:Policy.LinuxTestJobs, $(if ($NoBuild) { ' --no-build' } elseif ($Filter) { " --filter $Filter" } else { '' }), $(if ($importRequested) { ' --import-dir <images>' } else { '' }))
             if (-not $linuxEnv.Baseline) { Write-Host '  NOTE: the glibc 2.31 baseline is not proven by this run (no Ubuntu 20.04 environment was usable).' -ForegroundColor Yellow }
-            if (-not $linuxEnv.Ffmpeg) { Write-Host "  NOTE: no FFmpeg development files in $($linuxEnv.Name): the Linux gate builds a pinned LGPL-only FFmpeg into ~/.cache/jpt-recomp/ffmpeg (tools/ffmpeg-bootstrap.sh; offline, the Smacker suites report DATA UNAVAILABLE)." -ForegroundColor Yellow }
+            if (-not $linuxEnv.Ffmpeg) { Write-Host "  NOTE: no FFmpeg development files in $($linuxEnv.Name): the Linux gate builds a pinned LGPL-only FFmpeg into the project cache of UbuntuBuild (tools/ffmpeg-bootstrap.sh; offline, the Smacker suites report DATA UNAVAILABLE)." -ForegroundColor Yellow }
             $print = {
                 param($row)
                 Complete-ProgressGroup $script:Progress (Get-LinuxGroupName $row.Name) $row.Status (Get-GateNow) $row.Checks $row.Seconds 'linux'
+                Write-SuiteMarker 'linux' $row.Status $row.Seconds $row.Name @($row.Lines) $(if ($row.Status -eq 'PASS') { '' } else { $row.Summary })
                 [void](Add-TimingSample $script:History (Get-TimingKey 'linux' $historyMode $row.Name) $(if ($row.Unavailable) { 'BLOCKED' } else { $row.Status }) $row.Seconds $row.Checks)
                 foreach ($group in $script:Progress.Groups) { if ($group.State -eq 'RUNNING' -and $group.Platform -eq 'linux') { $group.State = 'WAITING' } }
                 Start-NextGroup 'linux'
@@ -1659,9 +1708,7 @@ try {
                     Write-Line ('{0} SKIPPED  {1,-46} {2,6:N1} s  {3}' -f (Get-RowPrefix), $row.Name, $row.Seconds, $row.Summary) 'Yellow'
                 } else {
                     Write-Line ('{0} FAIL  {1,-46} {2,6:N1} s  {3}' -f (Get-RowPrefix), $row.Name, $row.Seconds, $row.Summary) 'Red'
-                    Write-Host "  ----- output of $($row.Name) (Linux) -----" -ForegroundColor Red
-                    $row.Lines | ForEach-Object { Write-Host "        $_" }
-                    Write-Host '  ----- end of output -----' -ForegroundColor Red
+                    Write-FailedOutput $row.Name @($row.Lines) ' (Linux)'
                 }
                 $row.Lines = Limit-RetainedLines $row.Status @($row.Lines) $false
             }

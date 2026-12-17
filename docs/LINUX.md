@@ -21,16 +21,23 @@ tools/build-linux.sh            # build/linux-work/bin/trespasser_recomp (a work
 tools/build-linux.sh --tests    # also the headless suites
 tools/test-linux.sh             # build, run the suites, check the executable, list what no suite proves
 CC=gcc-13 tools/test-linux.sh --build-dir /tmp/jpt_build   # another compiler, another build folder
-tools/test-linux.sh --native-build --cc gcc-13             # ~/.cache/jpt-recomp/<system>-<compiler>: the Linux file system, much faster in WSL
+tools/test-linux.sh --native-build --cc gcc-13             # $UB_WORK or ~/.cache/jpt-recomp/<system>-<compiler>: the Linux file system, much faster in WSL
 tools/test-linux.sh --sanitize --native-build              # the Linux-specific suites under ASan + UBSan (a separate tree)
 ```
 
-From Windows nothing of this is typed: `.\tools\test.ps1` finds the WSL distribution (JptFocalBuild, Ubuntu 20.04 with glibc 2.31,
-is preferred; a newer one is used only for development and the glibc baseline is then reported as not proven), converts the
-repository path with `wslpath`, runs `tools/test-linux.sh --native-build --machine` and prints each row as it arrives, then compares
+From Windows nothing of this is typed: `.\tools\test.ps1` uses the WSL distribution `UbuntuBuild` (Ubuntu 20.04 with glibc 2.31,
+shared by all projects; `-LinuxDistro` names another existing one, and a glibc newer than 2.31 is reported as the baseline not
+proven), converts the repository path with `wslpath`, runs `tools/test-linux.sh --native-build --machine` and prints each row as it arrives, then compares
 the result with the Windows half feature by feature (`tests/feature_contract.json`). Supported disc images found through
 `TRESPASSER_ISO_DIR`, `config/local.json` or a development downloads folder are imported headlessly before the suites
 (`--import-dir`); an existing version is never replaced.
+
+In `UbuntuBuild` the scripts that build, test or package (`tools/test-linux.sh`, `tools/build-linux.sh`, `tools/linux_audio_probe.sh`,
+`tools/package-linux.sh`, `tools/package-release-linux.sh`, `tools/import-appimage-runtime.sh`) start themselves through
+`ub-run --project jpt --config test|dev|release`. The work directory of a build is `/var/lib/ubuntu-build/work/jpt/<config>` (`$UB_WORK`),
+the temporary directory is private and removed at the end, and one build per configuration runs at a time. The environment (gcc-13 as
+`gcc`, CMake, the static OpenSSL of the `jpt` layer) is provisioned once for all projects and checked with `ub-doctor`: nothing is installed
+there from this repository. `packaging/linux/ci-deps.sh` stays the way to prepare a separate Ubuntu 20.04 machine (CI, another PC).
 
 Needs cmake 3.20+, ninja or make, gcc or clang, python3 and `external/pcrecomp` (`tools/fetch_pcrecomp.py`). The scripts
 never start the game, a window, a sound device or the launcher (the binary itself only answers `--build-info` and `--self-check`, headless); suites run with SDL's dummy drivers. The build tree is
@@ -140,20 +147,20 @@ From Windows one command prepares the complete release (Windows ZIP and Linux Ap
 .\tools\package-release.ps1
 ```
 
-`-SkipBuild` packages the existing builds of both platforms; `-Clean` rebuilds both; `-WslDistro` names another WSL distribution. Nothing
+`-SkipBuild` packages the existing builds of both platforms; `-Clean` rebuilds both; `-WslDistro` names another existing WSL distribution (default `UbuntuBuild`). Nothing
 else is typed: no `ci-deps.sh`, no WSL path, no copying and no hashing. `package-release.ps1`
 
 * removes stale artifacts of the asset prefix from `dist\`, runs `tools\package.ps1` (Release x86 build, ZIP, `.zip.sha256`) and checks the ZIP;
-* creates the WSL2 distribution **`JptFocalBuild`** when it is missing (the Ubuntu 20.04.5 base image, SHA-256
-  `60e216b60947653dc8989be3821380268315b99b2959c29882781541bfe5a426`, `wsl --import` into `%LOCALAPPDATA%\WSL\JptFocalBuild`) and, when a build
-  tool is missing, runs `packaging/linux/ci-deps.sh` in it as root (`tools\release-inputs.ps1`). Only `JptFocalBuild` is ever created or changed;
-  a distribution named with `-WslDistro` is used as it is, and the sibling ports' distributions are never touched;
+* requires the WSL2 distribution **`UbuntuBuild`** (Ubuntu 20.04, glibc 2.31) and stops with a clear message when it is missing: it is provisioned
+  once for all projects (`ubuntu-build/docs/MIGRATION.md`; `ub-doctor` checks it). The script never imports, creates or changes a distribution and
+  installs nothing in it (`tools\release-inputs.ps1`). The former per-project distribution `JptFocalBuild` is retired;
 * takes the reviewed AppImage runtime from the ignored `cache\appimage-runtime\runtime-x86_64` when it has the SHA-256 pinned in
-  `patches/appimage-runtime/baseline.env` (any other file is deleted), otherwise copies it from a WSL packaging cache that holds the same file
-  (`tools/import-appimage-runtime.sh` in `JptFocalBuild`, then a read-only look into the sibling ports' distributions), and hands it to
-  the build as `JPT_APPIMAGE_RUNTIME`;
+  `patches/appimage-runtime/baseline.env` (any other file is deleted), otherwise copies it from the UbuntuBuild runtime store
+  (`$UB_RUNTIME_STORE/<sha256>/runtime-x86_64`) or an older WSL packaging cache that holds the same file (`tools/import-appimage-runtime.sh`),
+  and hands it to the build as `JPT_APPIMAGE_RUNTIME`;
 * runs `tools/package-release-linux.sh` in WSL, which mirrors the sources (not `.git`, `game`, `user`, `user_data`, `cache`, `logs`, `saves`,
-  `build`, `dist`, `out`, `.venv`) to `${JPT_WSL_BUILD_DIR:-~/.cache/jurassic-park-trespasser-recomp-build}`, calls `tools/package-linux.sh`
+  `build`, `dist`, `out`, `.venv`) to `${JPT_WSL_BUILD_DIR:-${UB_WORK:-~/.cache/jurassic-park-trespasser-recomp-build}}` (`$UB_WORK` is
+  `/var/lib/ubuntu-build/work/jpt/release` in `UbuntuBuild`), calls `tools/package-linux.sh`
   there, starts the AppImage headless in every start mode (`packaging/linux/smoke-test.sh`: `--build-info` through the extracted `AppRun`,
   `--appimage-extract-and-run` and the file itself) and copies the AppImage, its `.sha256` and the debug symbols to `dist\`;
 * prints Windows OK / Linux OK, or the problems; nothing is published, tagged or uploaded.
@@ -163,12 +170,9 @@ The Windows ZIP is `JurassicParkTrespasserRecompiled-v<version>-windows-x86.zip`
 `dist\<name>-symbols\`, never into the ZIP. On a Linux checkout run `tools/package-linux.sh` directly (on Ubuntu 20.04 after
 `sudo bash packaging/linux/ci-deps.sh`).
 
-Creating the distribution by hand is the same two commands:
-
-```powershell
-wsl --import JptFocalBuild <folder> ubuntu-base-20.04.5-base-amd64.tar.gz --version 2
-wsl -d JptFocalBuild -u root --exec /bin/bash packaging/linux/ci-deps.sh
-```
+A separate Ubuntu 20.04 machine (CI, another PC) is prepared with `sudo bash packaging/linux/ci-deps.sh`. The static OpenSSL it builds
+(`tools/openssl-bootstrap.sh --cc gcc-13 --prefix /opt/jpt-openssl`, the pins live in that script) is the one the `jpt` layer of
+`UbuntuBuild` is built from.
 
 `tools/package-linux.sh` builds the Linux **Release** gate into `build/linux-release`, stages the canonical artifact
 `build/linux/bin/trespasser_recomp` with its manifest, verifies the manifest, the source fingerprint, the feature contract and the

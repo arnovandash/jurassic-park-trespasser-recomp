@@ -10,6 +10,7 @@
 # build/linux/bin/trespasser_recomp, staged only by tools/test.ps1 (or tools/test-linux.sh --stage) after the gate passed. Needs cmake 3.20+, ninja or make, a C compiler,
 # python3, and the pcrecomp checkout in external/pcrecomp (tools/fetch_pcrecomp.py).
 set -euo pipefail
+[[ -z ${UB_RUN_ID:-} && -x /opt/ubuntu-build/bin/ub-run ]] && exec /opt/ubuntu-build/bin/ub-run --project jpt --config dev -- bash "$0" "$@"
 
 repo=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 config=RelWithDebInfo
@@ -63,14 +64,14 @@ openssl_static_libs() {
 # The Bug Report's HTTPS needs OpenSSL with its static libraries. When the machine has none, a pinned static build is made once
 # into the cache (tools/openssl-bootstrap.sh: no sudo, nothing installed, the tarball is verified); without it the page cannot send.
 if [ -z "${OPENSSL_ROOT_DIR:-}" ] && [ "${JPT_OPENSSL_BOOTSTRAP:-1}" = 1 ] && ! openssl_static_libs; then
-  if openssl_prefix=$(bash "$repo/tools/openssl-bootstrap.sh" --cc "$cc" --jobs "$jobs" 2>/tmp/jpt-openssl-bootstrap.$$); then
+  if openssl_prefix=$(bash "$repo/tools/openssl-bootstrap.sh" --cc "$cc" --jobs "$jobs" 2>"${TMPDIR:-/tmp}/jpt-openssl-bootstrap.$$"); then
     export OPENSSL_ROOT_DIR=$openssl_prefix
     echo "build-linux: OpenSSL from $openssl_prefix (tools/openssl-bootstrap.sh)"
   else
     code=$?
-    echo "build-linux: the OpenSSL bootstrap did not complete (exit $code): $(tail -1 /tmp/jpt-openssl-bootstrap.$$ | cut -c1-200)"
+    echo "build-linux: the OpenSSL bootstrap did not complete (exit $code): $(tail -1 "${TMPDIR:-/tmp}/jpt-openssl-bootstrap.$$" | cut -c1-200)"
   fi
-  rm -f /tmp/jpt-openssl-bootstrap.$$
+  rm -f "${TMPDIR:-/tmp}/jpt-openssl-bootstrap.$$"
 fi
 
 if [ "$config" = Release ] && ! openssl_static_libs && [ -z "${OPENSSL_ROOT_DIR:-}" ] &&
