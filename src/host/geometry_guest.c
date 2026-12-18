@@ -231,6 +231,9 @@ static void host_mesh_summary(double frames) {
     if (d.gpu_instances || d.gpu_refused)
         host_log("geometry", "    from GPU buffers: %.1f instances in %.1f instanced draws per frame, %llu refused runs, %llu store "
                  "vertices", (double)d.gpu_instances / frames, (double)d.gpu_draws / frames, d.gpu_refused, d.store_vertices);
+    if (d.late_drawn)
+        host_log("geometry", "    drawn after the software polygons behind them: %.2f instances per frame, %.2f of them at the end of "
+                 "the list", (double)d.late_drawn / frames, (double)d.late_at_end / frames);
     if (d.host_lit || d.host_relit)
         host_log("geometry", "    lit by the host through the game's own CLightList::cvGetLighting: %.2f instances per frame, "
                  "%.2f facing the camera lit again", (double)d.host_lit / frames, (double)d.host_relit / frames);

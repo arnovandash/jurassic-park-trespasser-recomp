@@ -1169,30 +1169,72 @@ static void reset_unlit(jpt_mesh_lighting_t* l, uint32_t features) {
     l->features[0] = features;
 }
 
-static void test_mesh_lighting_compute(jpt_mesh_lighting_t* l, const jpt_mesh_t* mesh) {
+/* No polygon of the surface lit by the game: the features and address mode come from the texture, as CRenderShape takes
+ * them. Polygon 0 is curved, polygon 1 flat, both on one surface. */
+static void test_mesh_lighting_derived(jpt_mesh_lighting_t* l, jpt_mesh_t* mesh) {
+    const uint32_t s = mesh->polygons[1].surface, features = mesh->surfaces[s].features;
+    const uint8_t bits = mesh->polygons[1].bits, unlit = mesh->unlit;
+    jpt_mesh_light_scene_t scene = { JPT_RENDER_LIGHT | JPT_RENDER_LIGHT_SHADE | JPT_ERF_TEXTURE, 0 };
+    light_probe_t probe = { 0, 0, 0, 0.4f };
+    uint32_t asked = 0;
+    mesh->surfaces[s].features = JPT_ERF_TEXTURE | JPT_ERF_TRANSPARENT | JPT_RENDER_LIGHT | JPT_RENDER_LIGHT_SHADE | JPT_ERF_TILE_U;
+    mesh->polygons[1].bits = 0;
+    mesh->unlit = 0;
+    reset_unlit(l, 0);
+    l->lit[0] = 0, l->lit_polygons = 0;
+    memset(l->seen, 0, 7);
+    CHECK(jpt_mesh_lighting_compute(l, mesh, probe_light, &probe, NULL, 64, &asked) == 0 && !probe.calls);
+    CHECK(jpt_mesh_lighting_compute(l, mesh, probe_light, &probe, &scene, 64, &asked) == 2 && asked == 5 && probe.calls == 5 &&
+          l->features[0] == (JPT_ERF_TEXTURE | JPT_RENDER_LIGHT | JPT_RENDER_LIGHT_SHADE) &&
+          l->features[1] == (JPT_ERF_TEXTURE | JPT_RENDER_LIGHT) && l->address[0] == 2 && l->address[1] == 2 &&
+          fabsf(l->light[3] - 0.7f) < 1e-6f && l->light[5] == 0.4f && l->lit_polygons == 2);
+    reset_unlit(l, 0);
+    l->lit[0] = 0, l->lit_polygons = 0;
+    memset(l->seen, 0, 7);
+    scene.positional = 1;
+    mesh->surfaces[s].features |= JPT_ERF_TILE_UV;
+    probe.calls = 0;
+    CHECK(jpt_mesh_lighting_compute(l, mesh, probe_light, &probe, &scene, 64, &asked) == 2 && asked == 7 &&
+          (l->features[1] & JPT_RENDER_LIGHT_SHADE) && l->address[1] == 1);
+    reset_unlit(l, 0);
+    l->lit[0] = 0, l->lit_polygons = 0;
+    memset(l->seen, 0, 7);
+    mesh->unlit = 1;
+    CHECK(jpt_mesh_lighting_compute(l, mesh, probe_light, &probe, &scene, 64, &asked) == 0);
+    scene.state = JPT_ERF_TEXTURE;
+    mesh->unlit = 0;
+    CHECK(jpt_mesh_lighting_compute(l, mesh, probe_light, &probe, &scene, 64, &asked) == 0);
+    mesh->surfaces[s].features = features;
+    mesh->polygons[1].bits = bits;
+    mesh->unlit = unlit;
+    memset(l->seen, 1, 4);
+    l->lit[0] = 1, l->lit_polygons = 1;
+}
+
+static void test_mesh_lighting_compute(jpt_mesh_lighting_t* l, jpt_mesh_t* mesh) {
     light_probe_t probe = { 0, 0, 0, 0.6f };
     uint32_t asked = 99;
     reset_unlit(l, JPT_RENDER_LIGHT);
-    CHECK(jpt_mesh_lighting_compute(l, mesh, probe_light, &probe, 64, &asked) == 1 && asked == 1 && probe.calls == 1 &&
+    CHECK(jpt_mesh_lighting_compute(l, mesh, probe_light, &probe, NULL, 64, &asked) == 1 && asked == 1 && probe.calls == 1 &&
           probe.polygon == 1 && probe.corner == UINT32_MAX && l->lit[1] && l->lit_polygons == 2 &&
           l->features[1] == JPT_RENDER_LIGHT && l->address[1] == 2 && l->light[4] == 0.6f && l->light[6] == 0.6f && l->seen[5]);
-    CHECK(jpt_mesh_lighting_compute(l, mesh, probe_light, &probe, 64, &asked) == 0 && asked == 0 && probe.calls == 1);
+    CHECK(jpt_mesh_lighting_compute(l, mesh, probe_light, &probe, NULL, 64, &asked) == 0 && asked == 0 && probe.calls == 1);
 
     reset_unlit(l, JPT_RENDER_LIGHT | JPT_RENDER_LIGHT_SHADE);
     l->seen[5] = 1, l->light[5] = 0.9f;
     probe = (light_probe_t){ 0, 0, 0, 0.2f };
-    CHECK(jpt_mesh_lighting_compute(l, mesh, probe_light, &probe, 64, &asked) == 1 && asked == 3 && probe.calls == 2 &&
+    CHECK(jpt_mesh_lighting_compute(l, mesh, probe_light, &probe, NULL, 64, &asked) == 1 && asked == 3 && probe.calls == 2 &&
           fabsf(l->light[4] - 0.2f) < 1e-6f && l->light[5] == 0.9f && fabsf(l->light[6] - 0.4f) < 1e-6f);
 
     reset_unlit(l, JPT_RENDER_LIGHT | JPT_RENDER_LIGHT_SHADE);
     probe = (light_probe_t){ 0, 0, 0, -1.0f };
-    CHECK(jpt_mesh_lighting_compute(l, mesh, probe_light, &probe, 64, &asked) == 0 && !l->lit[1] && l->lit_polygons == 1);
-    CHECK(jpt_mesh_lighting_compute(l, mesh, probe_light, &probe, 0, &asked) == 0 && asked == 0);
+    CHECK(jpt_mesh_lighting_compute(l, mesh, probe_light, &probe, NULL, 64, &asked) == 0 && !l->lit[1] && l->lit_polygons == 1);
+    CHECK(jpt_mesh_lighting_compute(l, mesh, probe_light, &probe, NULL, 0, &asked) == 0 && asked == 0);
 
     reset_unlit(l, 0);
     l->light[0] = 0.35f;
     probe.calls = 0;
-    CHECK(jpt_mesh_lighting_compute(l, mesh, probe_light, &probe, 64, NULL) == 1 && !probe.calls && l->light[5] == 0.35f &&
+    CHECK(jpt_mesh_lighting_compute(l, mesh, probe_light, &probe, NULL, 64, NULL) == 1 && !probe.calls && l->light[5] == 0.35f &&
           l->features[1] == 0);
     CHECK(!jpt_mesh_lighting_varies(l, mesh));
     CHECK(jpt_mesh_lighting_relight(l, mesh, probe_light, &probe, 64, &asked) == 1 && asked == 0 && !probe.calls);
@@ -1207,6 +1249,7 @@ static void test_mesh_lighting_compute(jpt_mesh_lighting_t* l, const jpt_mesh_t*
     CHECK(!jpt_mesh_lighting_relight(l, mesh, probe_light, &probe, 4, &asked) && asked == 4);
     probe.base = -1.0f;
     CHECK(!jpt_mesh_lighting_relight(l, mesh, probe_light, &probe, 64, &asked) && l->lit[0] && l->lit[1]);
+    test_mesh_lighting_derived(l, mesh);
     reset_unlit(l, JPT_RENDER_LIGHT);
 }
 
@@ -1371,6 +1414,29 @@ static void test_mesh_host_path(void) {
         CHECK(box.x0 == 10 && box.y0 == 5 && box.x1 == 31 && box.y1 == 21 && box.near_depth == 0.5f && box.far_depth == 1.5f);
         CHECK(jpt_mesh_rects_hit(&behind, 1, &box, 0) && !jpt_mesh_rects_hit(&in_front, 1, &box, 0));
         CHECK(!jpt_mesh_rects_hit(&aside, 1, &box, 0) && jpt_mesh_rects_hit(&aside, 1, &box, 5) && !jpt_mesh_rects_hit(NULL, 0, &box, 5));
+        {
+            /* Wholly behind the box: drawn after it, the box is right; reaching into its depth: only the sort orders them. */
+            const jpt_mesh_rect_t far_away[3] = { { 0, 0, 12, 12, 1.5f, 3.0f }, { 20, 8, 40, 30, 2.0f, 2.5f }, { 0, 0, 12, 12, 0.1f, 0.4f } };
+            const jpt_mesh_rect_t mixed[2] = { { 0, 0, 12, 12, 1.5f, 3.0f }, { 0, 0, 12, 12, 1.0f, 2.0f } };
+            uint32_t behind_count = 99;
+            CHECK(jpt_mesh_rect_behind(&far_away[0], &box, 0) && !jpt_mesh_rect_behind(&behind, &box, 0) &&
+                  !jpt_mesh_rect_behind(&in_front, &box, 0) && !jpt_mesh_rect_behind(&aside, &box, 0));
+            CHECK(jpt_mesh_rects_relation(far_away, 3, &box, 0, &behind_count) == JPT_MESH_SOFTWARE_BEHIND && behind_count == 2);
+            CHECK(jpt_mesh_rects_relation(&in_front, 1, &box, 0, &behind_count) == JPT_MESH_SOFTWARE_CLEAR && !behind_count);
+            CHECK(jpt_mesh_rects_relation(mixed, 2, &box, 0, NULL) == JPT_MESH_SOFTWARE_CROSSING);
+            CHECK(jpt_mesh_rects_relation(&aside, 1, &box, 0, NULL) == JPT_MESH_SOFTWARE_CLEAR &&
+                  jpt_mesh_rects_relation(&aside, 1, &box, 5, NULL) == JPT_MESH_SOFTWARE_CROSSING);
+            {
+                /* Two instances waiting: the box for both polygons, the other, far to the right, for one it alone meets. */
+                const jpt_mesh_rect_t waiting[2] = { box, { 30, 10, 50, 28, 0.2f, 1.0f } };
+                uint32_t pending[2] = { 2, 1 }, ready[2] = { 9, 9 };
+                CHECK(jpt_mesh_late_count_off(&far_away[2], waiting, 2, pending, ready) == 0 && pending[0] == 2 && pending[1] == 1);
+                CHECK(jpt_mesh_late_count_off(&far_away[0], waiting, 2, pending, ready) == 0 && pending[0] == 1 && pending[1] == 1);
+                CHECK(jpt_mesh_late_count_off(&far_away[1], waiting, 2, pending, ready) == 2 && ready[0] == 0 && ready[1] == 1 &&
+                      !pending[0] && !pending[1]);
+                CHECK(jpt_mesh_late_count_off(&far_away[1], waiting, 2, pending, ready) == 0);
+            }
+        }
     }
     mesh_draw_reset_stats();
     CHECK(!mesh_draw_enabled() && mesh_draw_offer(&mesh, l, 0, 0, ahead, 1, 7) == MESH_DRAW_OFF);

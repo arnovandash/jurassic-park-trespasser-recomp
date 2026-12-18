@@ -59,10 +59,12 @@ All of these keep the game's own textures and files; nothing on the disc is chan
 - **Regular transparent polygons** (leaves, fences and other colour-keyed textures) are drawn before the game's depth
   sort, with the depth buffer ordering them, which takes most of them out of the sort. **In testing.**
 - **Static meshes drawn by the host**: once the game has lit a static mesh, the host projects it and draws it in one
-  batch per texture through the same Direct3D device, skipping the game's per-polygon pipeline for it. The game keeps
-  drawing a mesh when a software-rendered polygon behind it would paint over it, and now and then while its textures
+  batch per texture through the same Direct3D device, skipping the game's per-polygon pipeline for it. A mesh with
+  software-rendered polygons wholly behind it is drawn right after them, in the place the game's depth sort gives them;
+  the game keeps drawing a mesh only when such a polygon reaches into its depth, and now and then while its textures
   come from a coarser level. Polygons the game has not lit yet, and meshes that turn to face the camera, are lit by the
-  host each frame through the game's own light list, so they stay on this path. With Direct3D 11 each mesh is kept in
+  host each frame through the game's own light list, so they stay on this path; a surface the game has not lit at all
+  takes its shading and tiling from its texture, as the game's renderer does. With Direct3D 11 each mesh is kept in
   GPU buffers in its own space, and all visible copies of it are drawn by one instanced draw per texture, with only their positions and
   the game's lighting sent each frame; Vulkan still sends the projected vertices. **Experimental**: visual parity and
   the frame-rate gain are still being measured in game.

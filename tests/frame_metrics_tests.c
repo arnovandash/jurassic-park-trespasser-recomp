@@ -443,6 +443,7 @@ static void test_pacing(void) {
     fm_time(FM_T_TERRAIN, 1.0);
     fm_count(FM_FILE_READS, 2);
     fm_count(FM_FILE_READ_BYTES, 4096);
+    fm_count(FM_GAME_MESH_POLYGONS, 212);
     frame(40.0, 1);
     fm_note_memory(0, 8000.0);
     for (int i = 0; i < 100; i++) frame(20.0, 1);
@@ -474,7 +475,8 @@ static void test_pacing(void) {
           "frames inside and over the budget keep their own sums (%llu, %llu)", p.within_budget.frames, p.over_budget.frames);
     CHECK(fm_format_budget(&p, line, sizeof line) &&
               strstr(line, "inside 600 frames (85.0%) mean 10.00 ms | over 106 (15.0%) mean 22.08 ms") &&
-              strstr(line, "lifted +0.28 ms, imports +0.05 ms, terrain +0.01 ms") && strstr(line, "file reads 0.0 -> 0.0"),
+              strstr(line, "lifted +0.28 ms, imports +0.05 ms, terrain +0.01 ms") && strstr(line, "file reads 0.0 -> 0.0") &&
+              strstr(line, "mesh polygons left to the game 0.0 -> 2.0"),
           "budget line, the growth largest first: %s", line);
     fm_format_slow_frame(&p.slow[5], 6, line, sizeof line);
     CHECK(strstr(line, "slow frame #6 at 7.240 s: 40.00 ms") && strstr(line, "largest: lifted 30.00 ms, imports 5.00 ms, terrain 1.00 ms") &&

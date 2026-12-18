@@ -63,6 +63,7 @@ GUEST_OVERRIDE(0052D7C0, REQUIRED) /* CRenderCache::SetParameters (engine_limits
 GUEST_OVERRIDE(0053F300, OPTIONAL) /* Direct3D polygon submission (polygon_submit.c) */
 GUEST_OVERRIDE(005405A0, REQUIRED) /* UploadPolygonArray (texture_streaming.c) */
 GUEST_OVERRIDE(00543DE0, OPTIONAL) /* render polygon occlusion pass (polygon_partition.c) */
+GUEST_OVERRIDE(00545520, OPTIONAL) /* CScreenRenderDWI::DrawPolygons, late meshes (linux_d3d_guest.c) */
 GUEST_OVERRIDE(00545610, REQUIRED) /* CScreenRenderDWI::DrawPolygon (cpu_polygons.c) */
 GUEST_OVERRIDE(00549960, REQUIRED) /* flat primitive (cpu_polygons.c) */
 GUEST_OVERRIDE(0054C990, REQUIRED) /* texture primitive, linear (cpu_polygons.c) */

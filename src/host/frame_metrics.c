@@ -721,7 +721,7 @@ static const struct {
     const char* name;
 } k_budget_counters[] = {
     { FM_DRAW_CALLS, "draw calls" }, { FM_BATCHES, "batches" }, { FM_CPU_POLYGONS, "CPU polygons" }, { FM_GUEST_IMPORTS, "imports" },
-    { FM_UPLOADS, "uploads" },       { FM_FILE_READS, "file reads" },
+    { FM_UPLOADS, "uploads" },       { FM_FILE_READS, "file reads" }, { FM_GAME_MESH_POLYGONS, "mesh polygons left to the game" },
 };
 
 #define BUDGET_TIMERS (sizeof k_held / sizeof k_held[0])

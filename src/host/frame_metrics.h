@@ -67,6 +67,7 @@ typedef enum {
     FM_UPLOADS_PARTIAL,            /* 64-bit host: dirty-rectangle updates */
     FM_UPLOADS_DEMOTED,            /* 64-bit host: textures turned dynamic (mips dropped) by repeated uploads */
     FM_TEXTURE_BANDED_UPLOADS,     /* 64-bit host: texture conversions and mip chains split into row bands on the workers */
+    FM_GAME_MESH_POLYGONS,         /* 64-bit host: polygons of static meshes offered to the host and left to the game */
     FM_COUNTERS
 } fm_counter_t;
 

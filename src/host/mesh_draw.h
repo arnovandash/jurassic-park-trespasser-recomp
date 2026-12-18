@@ -33,7 +33,7 @@ typedef enum {
 typedef struct {
     unsigned long long offers, outcomes[MESH_DRAW_OUTCOMES], outcome_polygons[MESH_DRAW_OUTCOMES];
     unsigned long long polygons, triangles, batches, frames, evicted, undrawn, no_scene, late_overlaps;
-    unsigned long long gpu_instances, gpu_draws, gpu_refused, store_vertices, host_lit, host_relit;
+    unsigned long long gpu_instances, gpu_draws, gpu_refused, store_vertices, host_lit, host_relit, late_drawn, late_at_end;
     double offer_ms, draw_ms;
 } mesh_draw_stats_t;
 
@@ -80,8 +80,17 @@ void mesh_draw_cutout_state(uint32_t func, uint32_t ref, uint32_t* out_func, uin
 /* The store's vertex for each corner of the mesh, at out[corner], and an instance's rows: camera = rows * (x, y, z, 1). */
 void mesh_draw_gpu_corners(const jpt_mesh_t* mesh, jpt_mesh_gpu_vertex_t* out);
 void mesh_draw_gpu_rows(const float object_to_camera[12], float rows[3][4]);
-/* Before the occlusion pass, with its render polygon array {count, first}: draws the frame's queue. */
+/* Before the occlusion pass, with its render polygon array {count, first}: draws the frame's queue, but for the instances
+ * the list's software polygons lie wholly behind, which wait for them when mesh_draw_set_late is on. */
 void mesh_draw_flush(uint32_t list, uint32_t frame, unsigned world);
+/* The depth sort drew `polygon` (CScreenRender::DrawPolygon): a late instance waiting for no other is drawn after it. */
+void mesh_draw_polygon_drawn(uint32_t polygon);
+/* CScreenRender::DrawPolygons returned: every late instance still waiting is drawn. */
+void mesh_draw_list_drawn(void);
+/* On only with both hooks above in place. */
+void mesh_draw_set_late(int on);
+#define MESH_DRAW_SCREEN_VTABLE GVA(0x0064E760) /* CScreenRenderDWIT<uint16>: DrawPolygons in slot 8, DrawPolygon in 10 */
+#define MESH_DRAW_DRAW_POLYGONS_SLOT 0x20u
 
 const char* mesh_draw_outcome_name(mesh_draw_outcome_t outcome);
 void mesh_draw_stats(mesh_draw_stats_t* out);

@@ -816,7 +816,7 @@
    "to": "0045F000",
    "function": "00479890",
    "via": "hash",
-   "where": "src/host/mesh_draw.h:56"
+   "where": "src/host/mesh_draw.h:59"
   },
   "00487300": {
    "class": "identical",
@@ -921,7 +921,7 @@
    "to": "004B3E50",
    "function": "004CE2E0",
    "via": "hash",
-   "where": "src/host/mesh_draw.h:57"
+   "where": "src/host/mesh_draw.h:60"
   },
   "004DDEFD": {
    "class": "absent",
@@ -1176,7 +1176,7 @@
    "to": "004FF480",
    "function": "005194F0",
    "via": "hash",
-   "where": "src/host/geometry_guest.c:446"
+   "where": "src/host/geometry_guest.c:449"
   },
   "00519B77": {
    "class": "aligned",
@@ -1225,7 +1225,7 @@
    "to": "00501F70",
    "function": "0051BFE0",
    "via": "hash",
-   "where": "src/host/mesh_draw.h:55"
+   "where": "src/host/mesh_draw.h:58"
   },
   "0051FD90": {
    "class": "aligned",
@@ -1267,14 +1267,14 @@
    "to": "0051EF20",
    "function": "00538FD0",
    "via": "hash",
-   "where": "src/host/mesh_draw.h:53"
+   "where": "src/host/mesh_draw.h:56"
   },
   "00539190": {
    "class": "identical",
    "to": "0051F0E0",
    "function": "00539190",
    "via": "hash",
-   "where": "src/host/mesh_draw.h:54"
+   "where": "src/host/mesh_draw.h:57"
   },
   "0053A4A0": {
    "class": "identical",
@@ -1458,6 +1458,13 @@
    "via": "hash",
    "where": "src/host/host_policy.h:285"
   },
+  "0055F460": {
+   "class": "identical",
+   "to": "00545520",
+   "function": "0055F460",
+   "via": "hash",
+   "where": "src/host/guest_override_list.h:83"
+  },
   "0055F540": {
    "class": "aligned",
    "to": "00545610",
@@ -1554,7 +1561,7 @@
    "to": "005EC660",
    "function": "00606630",
    "via": "hash",
-   "where": "src/host/guest_override_list.h:94"
+   "where": "src/host/guest_override_list.h:95"
   },
   "00607C10": {
    "class": "identical",
@@ -1589,14 +1596,14 @@
    "to": "005F4970",
    "function": "0060E3F0",
    "via": "hash",
-   "where": "src/host/guest_override_list.h:96"
+   "where": "src/host/guest_override_list.h:97"
   },
   "0060FC10": {
    "class": "identical",
    "to": "005F6190",
    "function": "0060FC10",
    "via": "hash",
-   "where": "src/host/guest_override_list.h:97"
+   "where": "src/host/guest_override_list.h:98"
   },
   "00611D50": {
    "class": "identical",
@@ -1624,7 +1631,7 @@
    "to": "005FB4D0",
    "function": "00614F50",
    "via": "hash",
-   "where": "src/host/guest_override_list.h:98"
+   "where": "src/host/guest_override_list.h:99"
   },
   "00617F20": {
    "class": "identical",
@@ -1687,7 +1694,7 @@
    "to": "00631FA0",
    "function": "00630D90",
    "via": "hash",
-   "where": "src/host/guest_override_list.h:100"
+   "where": "src/host/guest_override_list.h:101"
   },
   "00633720": {
    "class": "identical",
@@ -1701,7 +1708,7 @@
    "to": "00639970",
    "function": "00638670",
    "via": "hash",
-   "where": "src/host/guest_override_list.h:101"
+   "where": "src/host/guest_override_list.h:102"
   },
   "0063D020": {
    "class": "identical",
@@ -2141,6 +2148,12 @@
    "to": "0064FA44",
    "votes": 92,
    "where": "src/host/lift_regions.c:363"
+  },
+  "0064E760": {
+   "class": "data",
+   "to": "0064FA70",
+   "votes": 35001,
+   "where": "src/host/mesh_draw.h:92"
   },
   "0064EB60": {
    "class": "data",

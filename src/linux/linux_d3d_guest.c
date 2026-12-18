@@ -130,6 +130,7 @@ static void draw_polygon(void) {
     stable_terrain_set_polygon(previous);
     texhw_lit_end();
     s_drawing--;
+    if (!s_drawing) mesh_draw_polygon_drawn(polygon);
     perf_section_commit(PS_CPU_POLYGONS, begin, perf_section_begin());
 }
 
@@ -147,9 +148,35 @@ static int draw_early(uint32_t polygon, void* ctx) {
     return ok && (drawn & 0xFFu);
 }
 
+static recomp_func_t s_draw_polygons_lifted;
+
+static void draw_polygons(void) {
+    const int whole = !g_alias_entry;
+    s_draw_polygons_lifted();
+    if (whole) mesh_draw_list_drawn();
+}
+
+static int install_draw_polygons(void) {
+    uint32_t va = 0;
+    return guest_read32(MESH_DRAW_SCREEN_VTABLE + MESH_DRAW_DRAW_POLYGONS_SLOT, &va) && va &&
+           guest_override_install(va, draw_polygons, &s_draw_polygons_lifted);
+}
+
+/* The polygons of the meshes offered since the last list that the game kept, for the frame budget's growth. */
+static void count_game_meshes(void) {
+    static unsigned long long s_counted;
+    mesh_draw_stats_t d;
+    unsigned long long left = 0;
+    mesh_draw_stats(&d);
+    for (unsigned i = MESH_DRAW_FIRST; i < MESH_DRAW_OUTCOMES; ++i) left += d.outcome_polygons[i];
+    if (left > s_counted) fm_count(FM_GAME_MESH_POLYGONS, left - s_counted);
+    s_counted = left;
+}
+
 static void flush_meshes(uint32_t list) {
     uint32_t frame = 0;
     guest_read32(GVA(0x006648F4), &frame);
+    count_game_meshes();
     mesh_draw_flush(list, frame, jpt_session_world_generation());
 }
 
@@ -157,6 +184,7 @@ static void flush_meshes(uint32_t list) {
 #define SETTINGS_LIGHTING 0x20000u
 #define TEXTURE_PAL_CLUT 0x2Cu
 #define PAL_CLUT_CLUT 0x08u
+#define LIGHTS_POSITIONAL 0x10u /* CLightList::bIsPositional() */
 #define LIGHTS_PER_FRAME 4096u
 
 typedef struct {
@@ -177,11 +205,12 @@ static int copy_presence(uint32_t to, uint32_t from) {
 
 /* What CRenderShape does first with lighting on (0x0051B5B7): the shape's world and camera presences, made once, and
  * the light list put in the object's space. */
-static int shape_light_context(uint32_t context, uint32_t shape, uint32_t lights) {
+static int shape_light_context(uint32_t context, uint32_t shape, uint32_t lights, uint32_t* state) {
     uint32_t a, b, flags, word, made = 0, held;
     if (!guest_read32(context, &a) || !guest_read32(a, &b) || !guest_read32(b, &flags) || !(flags & SETTINGS_LIGHTING) ||
         !guest_read32(shape, &word))
         return 0;
+    *state = flags;
     if (!(word & 0xFF00u)) {
         uint32_t args[3];
         if (!guest_write32(shape, word |= 0x100u) || !guest_call(MESH_SHAPE_WORLD, shape, NULL, 0, 0, &made) ||
@@ -219,6 +248,7 @@ static float host_light(void* ctx, uint32_t polygon, uint32_t corner) {
 static uint32_t light_instance(uint32_t context, uint32_t shape, const jpt_mesh_t* mesh, jpt_mesh_lighting_t* lighting,
                                int again) {
     host_light_t h;
+    jpt_mesh_light_scene_t scene;
     guest_regs_t regs;
     uint32_t frame = 0, lit = 0;
     guest_read32(GVA(0x006648F4), &frame);
@@ -232,11 +262,13 @@ static uint32_t light_instance(uint32_t context, uint32_t shape, const jpt_mesh_
         !guest_read32(mesh->mesh + h.layout->vertices + 4u, &h.vertices) || !guest_read32(mesh->mesh + h.layout->polygons + 4u, &h.polygons))
         return 0;
     guest_regs_save(&regs);
-    if (shape_light_context(context, shape, h.lights)) {
+    if (shape_light_context(context, shape, h.lights, &scene.state)) {
         const uint32_t budget = LIGHTS_PER_FRAME - s_light_spent;
-        uint32_t asked = 0;
+        uint32_t asked = 0, positional = 0;
+        guest_read32(h.lights + LIGHTS_POSITIONAL, &positional);
+        scene.positional = positional != 0;
         lit = again ? (uint32_t)jpt_mesh_lighting_relight(lighting, mesh, host_light, &h, budget, &asked)
-                    : jpt_mesh_lighting_compute(lighting, mesh, host_light, &h, budget, &asked);
+                    : jpt_mesh_lighting_compute(lighting, mesh, host_light, &h, &scene, budget, &asked);
         s_light_spent += asked + 1u;
     }
     guest_regs_restore(&regs);
@@ -395,6 +427,7 @@ static void install_polygons(void) {
     polygon_partition_meshes = mesh_draw_enabled() ? flush_meshes : NULL;
     polygon_partition_early = early_phase;
     mesh_draw_set_lighter(mesh_draw_enabled() ? light_instance : NULL);
+    mesh_draw_set_late(mesh_draw_enabled() && install_draw_polygons());
     lx_d3d_device_created = mesh_draw_enabled() ? mesh_draw_device_restored : NULL;
     if (mesh_draw_enabled()) geometry_guest_render_hook();
 }
@@ -426,6 +459,7 @@ void lx_d3d_guest_remove(void) {
     lx_d3d_device_created = NULL;
     lx_d3d_early_cutout(0);
     mesh_draw_set_lighter(NULL);
+    mesh_draw_set_late(0);
     mesh_draw_set_gpu(NULL);
     mesh_draw_install(0);
     if (s_gpu_polygons) gpu_polygons_summary();

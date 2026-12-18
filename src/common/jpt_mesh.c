@@ -502,8 +502,21 @@ void jpt_mesh_lighting_share(jpt_mesh_lighting_t* l, const jpt_mesh_t* mesh) {
     free(model);
 }
 
+/* CRenderShape's face features and address mode of a polygon from its texture alone (PipeLine.cpp): the texture's
+ * features the settings allow, tiled as the texture says, shaded per vertex only when curved or under positional lights. */
+static int derived_face(const jpt_mesh_t* mesh, const jpt_mesh_polygon_t* p, const jpt_mesh_light_scene_t* scene,
+                        uint32_t* features, uint8_t* address) {
+    uint32_t erf;
+    if (!scene || mesh->unlit || p->surface >= mesh->surface_count || !mesh->surfaces[p->surface].texture) return 0;
+    erf = mesh->surfaces[p->surface].features;
+    *features = erf & scene->state;
+    if (!(p->bits & JPT_MESH_CURVED) && !scene->positional) *features &= ~JPT_RENDER_LIGHT_SHADE;
+    *address = (erf & JPT_ERF_TILE_UV) ? 1u : (erf & JPT_ERF_TILE_V) ? 3u : (erf & JPT_ERF_TILE_U) ? 2u : 0u;
+    return 1;
+}
+
 uint32_t jpt_mesh_lighting_compute(jpt_mesh_lighting_t* l, const jpt_mesh_t* mesh, jpt_mesh_light_fn light, void* ctx,
-                                   uint32_t budget, uint32_t* asked) {
+                                   const jpt_mesh_light_scene_t* scene, uint32_t budget, uint32_t* asked) {
     uint32_t* model;
     uint32_t spent = 0, lit = 0;
     if (!l || !l->light || l->mesh != mesh->mesh || !light || !mesh->surface_count) return 0;
@@ -517,11 +530,16 @@ uint32_t jpt_mesh_lighting_compute(jpt_mesh_lighting_t* l, const jpt_mesh_t* mes
         const jpt_mesh_polygon_t* p = &mesh->polygons[j];
         float value[JPT_MESH_MAX_CORNERS];
         uint32_t from, features, c;
-        if (l->lit[j] || (p->bits & JPT_MESH_NOT_DRAWN) || p->count < 3u || p->surface >= mesh->surface_count ||
-            (from = model[p->surface]) == UINT32_MAX)
+        uint8_t address;
+        if (l->lit[j] || (p->bits & JPT_MESH_NOT_DRAWN) || p->count < 3u || p->surface >= mesh->surface_count) continue;
+        if ((from = model[p->surface]) != UINT32_MAX) {
+            features = l->features[from];
+            address = l->address[from];
+        } else if (!derived_face(mesh, p, scene, &features, &address)) {
             continue;
-        features = l->features[from];
+        }
         if (!(features & JPT_RENDER_LIGHT)) {
+            if (from == UINT32_MAX) continue;
             for (c = 0; c < p->count; ++c) value[c] = l->light[mesh->polygons[from].first];
         } else if (features & JPT_RENDER_LIGHT_SHADE) {
             for (c = 0; c < p->count; ++c) {
@@ -538,7 +556,7 @@ uint32_t jpt_mesh_lighting_compute(jpt_mesh_lighting_t* l, const jpt_mesh_t* mes
         }
         for (c = 0; c < p->count; ++c) store_light(l, p, c, value[c]);
         l->features[j] = features;
-        l->address[j] = l->address[from];
+        l->address[j] = address;
         l->lit[j] = 1;
         l->lit_polygons++;
         lit++;
@@ -780,12 +798,37 @@ void jpt_mesh_screen_rect(const jpt_mesh_screen_t* screens, uint32_t count, floa
     }
 }
 
+static int rect_hit(const jpt_mesh_rect_t* s, const jpt_mesh_rect_t* drawn, int32_t margin) {
+    return s->far_depth > drawn->near_depth && s->x1 + margin > drawn->x0 && s->x0 - margin < drawn->x1 &&
+           s->y1 + margin > drawn->y0 && s->y0 - margin < drawn->y1;
+}
+
 int jpt_mesh_rects_hit(const jpt_mesh_rect_t* software, uint32_t count, const jpt_mesh_rect_t* drawn, int32_t margin) {
-    for (uint32_t i = 0; i < count; ++i) {
-        const jpt_mesh_rect_t* s = &software[i];
-        if (s->far_depth > drawn->near_depth && s->x1 + margin > drawn->x0 && s->x0 - margin < drawn->x1 &&
-            s->y1 + margin > drawn->y0 && s->y0 - margin < drawn->y1)
-            return 1;
-    }
+    for (uint32_t i = 0; i < count; ++i)
+        if (rect_hit(&software[i], drawn, margin)) return 1;
     return 0;
+}
+
+int jpt_mesh_rect_behind(const jpt_mesh_rect_t* software, const jpt_mesh_rect_t* drawn, int32_t margin) {
+    return rect_hit(software, drawn, margin) && software->near_depth >= drawn->far_depth;
+}
+
+jpt_mesh_software_t jpt_mesh_rects_relation(const jpt_mesh_rect_t* software, uint32_t count, const jpt_mesh_rect_t* drawn,
+                                            int32_t margin, uint32_t* behind) {
+    uint32_t n = 0;
+    for (uint32_t i = 0; i < count; ++i) {
+        if (!rect_hit(&software[i], drawn, margin)) continue;
+        if (!(software[i].near_depth >= drawn->far_depth)) return JPT_MESH_SOFTWARE_CROSSING;
+        n++;
+    }
+    if (behind) *behind = n;
+    return n ? JPT_MESH_SOFTWARE_BEHIND : JPT_MESH_SOFTWARE_CLEAR;
+}
+
+uint32_t jpt_mesh_late_count_off(const jpt_mesh_rect_t* software, const jpt_mesh_rect_t* instances, uint32_t count,
+                                 uint32_t* pending, uint32_t* ready) {
+    uint32_t n = 0;
+    for (uint32_t k = 0; k < count; ++k)
+        if (pending[k] && jpt_mesh_rect_behind(software, &instances[k], 0) && !--pending[k]) ready[n++] = k;
+    return n;
 }

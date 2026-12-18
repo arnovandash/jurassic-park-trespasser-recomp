@@ -35,6 +35,9 @@ enum {
     JPT_ERF_SOURCE_TERRAIN = 1u << 23,
     JPT_ERF_SOURCE_WATER = 1u << 24,
 };
+#define JPT_ERF_TILE_UV (1u << 29)
+#define JPT_ERF_TILE_U (1u << 30)
+#define JPT_ERF_TILE_V (1u << 31)
 
 typedef struct {
     uint8_t polygons, vertex_pointers, vertices, points, surfaces, volume_max;
@@ -186,11 +189,16 @@ void jpt_mesh_lighting_share(jpt_mesh_lighting_t* lighting, const jpt_mesh_t* me
 /* The game's CLightList::cvGetLighting for one corner of a polygon (corner UINT32_MAX: the face, as a flat polygon is
  * lit); negative when it could not be asked. */
 typedef float (*jpt_mesh_light_fn)(void* ctx, uint32_t polygon, uint32_t corner);
+/* The render settings' features (CRenderer::pSettings->seterfState) and whether the light list is positional. */
+typedef struct {
+    uint32_t state;
+    int positional;
+} jpt_mesh_light_scene_t;
 /* Lights the polygons the game has not lit, through `light`, as CRenderShape would: features and address mode from a lit
- * polygon of the same surface, per vertex when those features shade, else once for the face. Stops once `budget` lights
- * were asked (*asked: how many); returns the polygons lit. */
+ * polygon of the same surface or, with `scene` and no such polygon, from the texture; per vertex when those features
+ * shade, else once for the face. Stops once `budget` lights were asked (*asked: how many); returns the polygons lit. */
 uint32_t jpt_mesh_lighting_compute(jpt_mesh_lighting_t* lighting, const jpt_mesh_t* mesh, jpt_mesh_light_fn light, void* ctx,
-                                   uint32_t budget, uint32_t* asked);
+                                   const jpt_mesh_light_scene_t* scene, uint32_t budget, uint32_t* asked);
 /* Whether a lit polygon takes its light from the scene's lights, so that it changes as the instance turns. */
 int jpt_mesh_lighting_varies(const jpt_mesh_lighting_t* lighting, const jpt_mesh_t* mesh);
 /* Lights again every lit polygon whose features light it, as the game does each frame for a mesh that turns to face the
@@ -235,6 +243,17 @@ void jpt_mesh_screen_rect(const jpt_mesh_screen_t* screens, uint32_t count, floa
 /* RemovePrerasterized's rule: whether a polygon drawn ahead of the depth sort would be painted over by one of these
  * software polygons, grown by margin pixels, that overlaps it and reaches behind it. */
 int jpt_mesh_rects_hit(const jpt_mesh_rect_t* software, uint32_t count, const jpt_mesh_rect_t* drawn, int32_t margin);
+typedef enum { JPT_MESH_SOFTWARE_CLEAR, JPT_MESH_SOFTWARE_BEHIND, JPT_MESH_SOFTWARE_CROSSING } jpt_mesh_software_t;
+/* Whether a software polygon overlaps `drawn` and lies wholly behind it, so that `drawn` is right once drawn after it. */
+int jpt_mesh_rect_behind(const jpt_mesh_rect_t* software, const jpt_mesh_rect_t* drawn, int32_t margin);
+/* Of the software polygons jpt_mesh_rects_hit finds: none, all wholly behind (*behind counts them, when given), or one
+ * crossing drawn's depth, which only the depth sort can order. */
+jpt_mesh_software_t jpt_mesh_rects_relation(const jpt_mesh_rect_t* software, uint32_t count, const jpt_mesh_rect_t* drawn,
+                                            int32_t margin, uint32_t* behind);
+/* A software polygon was drawn: each waiting instance (pending[k] > 0) it lies wholly behind counts it off. Returns how
+ * many now wait for nothing, their indices in ready. */
+uint32_t jpt_mesh_late_count_off(const jpt_mesh_rect_t* software, const jpt_mesh_rect_t* instances, uint32_t count,
+                                 uint32_t* pending, uint32_t* ready);
 
 typedef struct {
     jpt_mesh_lighting_t* slots;

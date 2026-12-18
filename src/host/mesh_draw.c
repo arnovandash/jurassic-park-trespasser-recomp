@@ -93,16 +93,27 @@ static struct {
     item_t* items;
     uint32_t instance_count, poly_count, screen_count, surface_count;
     uint32_t instance_cap, poly_cap, screen_cap, surface_cap, item_cap;
-    uint32_t frame;
+    uint32_t frame, from;
     unsigned world;
     int first_done;
 } Q;
 
 static struct {
     jpt_mesh_rect_t* rects;
-    uint32_t count, cap, frame;
+    uint32_t* index; /* each rectangle's polygon in the render list */
+    uint32_t count, cap, index_cap, frame, base;
     unsigned world;
 } SW;
+
+/* Instances whose software polygons all lie wholly behind them: Q.instances[first, first + count) wait for those
+ * polygons, then are drawn in the depth sort's place for them. pending[k] counts what instance first + k waits for. */
+static struct {
+    uint32_t first, count, waiting;
+    uint32_t *pending, *ready;
+    jpt_mesh_rect_t* rects;
+    uint32_t cap, ready_cap, rect_cap;
+} L;
+static int s_late_on;
 
 /* Every mesh the host has drawn this world, in the mesh's own space: one vertex per corner and, per group of polygons
  * sharing a texture, address mode and transparency, a triangle list; instances add only their transforms and colours. */
@@ -144,6 +155,7 @@ static struct {
 } G;
 
 static void store_reset(void);
+static void drop_late(void);
 static mesh_draw_gpu_t s_gpu;
 static mesh_draw_light_t s_lighter;
 static int s_gpu_ok; /* -1 until the renderer is asked */
@@ -168,13 +180,14 @@ static int reserve(void** data, uint32_t* cap, uint32_t need, size_t size) {
 
 static void reset_queue(uint32_t frame, unsigned world) {
     Q.instance_count = Q.poly_count = Q.screen_count = Q.surface_count = 0;
+    L.count = L.waiting = 0;
     Q.frame = frame;
     Q.world = world;
     Q.first_done = 0;
 }
 
 static void drop_queue(void) {
-    s_stats.undrawn += Q.instance_count;
+    s_stats.undrawn += L.count ? L.waiting : Q.instance_count;
     reset_queue(Q.frame, Q.world);
 }
 
@@ -262,9 +275,12 @@ static mesh_draw_outcome_t queue_instance(const jpt_mesh_t* mesh, jpt_mesh_light
         return MESH_DRAW_MEMORY;
     if (!jpt_mesh_project(mesh, m, &camera, Q.screens + Q.screen_count)) return MESH_DRAW_DEPTH;
     jpt_mesh_screen_rect(Q.screens + Q.screen_count, mesh->point_count, camera.near_clip, &rect);
-    if (software_recent(frame, Q.world) && jpt_mesh_rects_hit(SW.rects, SW.count, &rect, OVERLAP_MARGIN)) {
-        lighting->game_until = frame + OVERLAP_FRAMES;
-        return MESH_DRAW_OVERLAP;
+    if (software_recent(frame, Q.world)) {
+        const jpt_mesh_software_t r = jpt_mesh_rects_relation(SW.rects, SW.count, &rect, OVERLAP_MARGIN, NULL);
+        if (r == JPT_MESH_SOFTWARE_CROSSING || (r == JPT_MESH_SOFTWARE_BEHIND && !s_late_on)) {
+            lighting->game_until = frame + OVERLAP_FRAMES;
+            return MESH_DRAW_OVERLAP;
+        }
     }
     if (mesh->always_face && jpt_mesh_lighting_varies(lighting, mesh)) {
         if (!s_lighter || !s_lighter(context, shape, mesh, lighting, 1)) return MESH_DRAW_TURNING;
@@ -315,6 +331,7 @@ mesh_draw_outcome_t mesh_draw_offer(const jpt_mesh_t* mesh, jpt_mesh_lighting_t*
     const int64_t begin = perf_section_begin();
     mesh_draw_outcome_t out;
     s_stats.offers++;
+    if (L.count) drop_late();
     if (frame != Q.frame || world != Q.world) {
         if (Q.instance_count) drop_queue();
         reset_queue(frame, world);
@@ -522,7 +539,7 @@ static int item_order(const void* a, const void* b) {
 static uint32_t collect_items(void) {
     uint32_t n = 0;
     if (!reserve((void**)&Q.items, &Q.item_cap, Q.poly_count + 1u, sizeof *Q.items)) return 0;
-    for (uint32_t i = 0; i < Q.instance_count; ++i) {
+    for (uint32_t i = Q.from; i < Q.instance_count; ++i) {
         const instance_t* in = &Q.instances[i];
         if (in->store) continue;
         for (uint32_t k = 0; k < in->poly_count; ++k) {
@@ -674,12 +691,15 @@ static void note_software(uint32_t list, uint32_t frame, unsigned world) {
     SW.frame = frame;
     SW.world = world;
     if (!guest_read32(list, &n) || !guest_read32(list + 4u, &base) || !n || n > LIST_MOST ||
-        !guest_readable(base, n * POLYGON_SIZE) || !reserve((void**)&SW.rects, &SW.cap, n, sizeof *SW.rects))
+        !guest_readable(base, n * POLYGON_SIZE) || !reserve((void**)&SW.rects, &SW.cap, n, sizeof *SW.rects) ||
+        !reserve((void**)&SW.index, &SW.index_cap, n, sizeof *SW.index))
         return;
+    SW.base = base;
     for (uint32_t i = 0; i < n; ++i) {
         const uint32_t p = base + i * POLYGON_SIZE;
         jpt_mesh_rect_t* r;
         if (!rd8(p + POLYGON_ACCEPT) || rd8(p + POLYGON_PRERASTERIZED) || rd32(p + POLYGON_HARDWARE)) continue;
+        SW.index[SW.count] = i;
         r = &SW.rects[SW.count++];
         r->x0 = (int32_t)rd32(p + POLYGON_SCREEN);
         r->y0 = (int32_t)rd32(p + POLYGON_SCREEN + 4u);
@@ -690,15 +710,48 @@ static void note_software(uint32_t list, uint32_t frame, unsigned world) {
     }
 }
 
-/* This frame's software polygons came after the offers: an instance they paint over is still drawn now, and the game
- * takes it back from the next frame. */
-static void hand_back_overlaps(uint32_t frame) {
+/* This frame's software polygons came after the offers. An instance one crosses is still drawn now, and the game takes
+ * it back from the next frame; one they lie wholly behind moves to the end of the queue, to wait for them (L). */
+static void sort_overlaps(uint32_t frame) {
+    uint32_t early = 0, behind;
     for (uint32_t i = 0; i < Q.instance_count; ++i) {
         instance_t* in = &Q.instances[i];
-        if (!jpt_mesh_rects_hit(SW.rects, SW.count, &in->rect, 0)) continue;
-        in->lighting->game_until = frame + OVERLAP_FRAMES;
-        s_stats.late_overlaps++;
+        const jpt_mesh_software_t r = jpt_mesh_rects_relation(SW.rects, SW.count, &in->rect, 0, NULL);
+        if (r == JPT_MESH_SOFTWARE_CROSSING || (r == JPT_MESH_SOFTWARE_BEHIND && !s_late_on)) {
+            in->lighting->game_until = frame + OVERLAP_FRAMES;
+            s_stats.late_overlaps++;
+        }
+        if (r == JPT_MESH_SOFTWARE_BEHIND && s_late_on) continue;
+        if (i != early) {
+            const instance_t keep = Q.instances[early];
+            Q.instances[early] = *in;
+            Q.instances[i] = keep;
+        }
+        early++;
     }
+    L.first = early;
+    L.count = L.waiting = 0;
+    if (early == Q.instance_count) return;
+    if (!reserve((void**)&L.pending, &L.cap, Q.instance_count - early, sizeof *L.pending) ||
+        !reserve((void**)&L.ready, &L.ready_cap, Q.instance_count - early, sizeof *L.ready) ||
+        !reserve((void**)&L.rects, &L.rect_cap, Q.instance_count - early, sizeof *L.rects)) {
+        L.first = Q.instance_count;
+        return;
+    }
+    L.count = Q.instance_count - early;
+    for (uint32_t k = 0; k < L.count; ++k) {
+        L.rects[k] = Q.instances[early + k].rect;
+        jpt_mesh_rects_relation(SW.rects, SW.count, &L.rects[k], 0, &behind);
+        L.pending[k] = behind;
+    }
+    L.waiting = L.count;
+}
+
+/* The game's Direct3D device in its hardware mode, 0 when there is none. */
+static uint32_t scene_device(void) {
+    const uint32_t one = 1;
+    if (rd32(MESH_DRAW_RENDERER) != 1u) guest_call_keep(MESH_DRAW_SET_MODE, MESH_DRAW_RENDERER, &one, 1, NULL);
+    return rd32(MESH_DRAW_RENDERER) == 1u ? rd32(DEVICE) : 0;
 }
 
 static void store_reset(void) {
@@ -941,7 +994,7 @@ static int draw_gpu(uint32_t dev) {
     }
     if (!s_gpu_ok || !mesh_fog_slot(&fog)) return 0;
     if (!reserve((void**)&G.order, &G.order_cap, Q.instance_count, sizeof *G.order)) return 0;
-    for (uint32_t i = 0; i < Q.instance_count; ++i) {
+    for (uint32_t i = Q.from; i < Q.instance_count; ++i) {
         instance_t* in = &Q.instances[i];
         uint32_t bad = 0;
         in->store = 0;
@@ -1039,42 +1092,118 @@ static int draw_gpu(uint32_t dev) {
     return 1;
 }
 
+/* Q.instances[from, to): from the GPU store where it can, else as transformed vertices. */
+static void draw_instances(uint32_t dev, uint32_t from, uint32_t to) {
+    const uint32_t count = Q.instance_count, previous = stable_terrain_set_polygon(0);
+    uint32_t items;
+    Q.from = from;
+    Q.instance_count = to;
+    if (!draw_gpu(dev))
+        for (uint32_t i = from; i < to; ++i) Q.instances[i].store = 0;
+    items = collect_items();
+    qsort(Q.items, items, sizeof *Q.items, item_order);
+    emit(dev, items);
+    Q.from = 0;
+    Q.instance_count = count;
+    stable_terrain_set_polygon(previous);
+}
+
+static void finish_queue(void) {
+    s_stats.frames++;
+    reset_queue(Q.frame, Q.world);
+    Q.first_done = 1;
+}
+
+/* Late instance k, its software polygons drawn: the game's textures may have moved since the flush. */
+static void draw_late(uint32_t dev, uint32_t k) {
+    const instance_t* in = &Q.instances[L.first + k];
+    for (uint32_t s = 0; s < in->mesh->surface_count; ++s) {
+        surface_t* e = &Q.surfaces[in->surfaces + s];
+        if (e->valid && !still_linked(e)) e->valid = 0;
+    }
+    L.waiting--;
+    draw_instances(dev, L.first + k, L.first + k + 1u);
+    s_stats.late_drawn++;
+}
+
+/* The depth sort's list is drawn: what still waits (a polygon the sort split never comes by under its own address) is
+ * drawn now, after everything it lies in front of. */
+static void finish_late(void) {
+    const int64_t begin = perf_section_begin();
+    const uint32_t dev = L.waiting ? scene_device() : 0;
+    for (uint32_t k = 0; k < L.count && L.waiting && dev; ++k) {
+        if (!L.pending[k]) continue;
+        L.pending[k] = 0;
+        draw_late(dev, k);
+        s_stats.late_at_end++;
+    }
+    s_stats.undrawn += L.waiting;
+    finish_queue();
+    s_stats.draw_ms += perf_section_ms(begin, perf_section_begin());
+}
+
+/* A new list began before the last one was drawn to its end: its late instances have lost their place. */
+static void drop_late(void) {
+    s_stats.undrawn += L.waiting;
+    finish_queue();
+}
+
 void mesh_draw_flush(uint32_t list, uint32_t frame, unsigned world) {
     const int64_t begin = perf_section_begin();
-    const uint32_t one = 1;
-    uint32_t dev, items, previous;
+    uint32_t dev;
+    if (L.count) drop_late();
     note_software(list, frame, world);
     if (!Q.instance_count) return;
     if (frame != Q.frame || world != Q.world || !s_buffer) {
         drop_queue();
         return;
     }
-    if (rd32(MESH_DRAW_RENDERER) != 1u) guest_call_keep(MESH_DRAW_SET_MODE, MESH_DRAW_RENDERER, &one, 1, NULL);
-    dev = rd32(DEVICE);
-    if (rd32(MESH_DRAW_RENDERER) != 1u || !dev) {
+    if (!(dev = scene_device())) {
         s_stats.no_scene++;
         drop_queue();
         return;
     }
-    hand_back_overlaps(frame);
+    sort_overlaps(frame);
     for (uint32_t i = 0; i < Q.surface_count; ++i)
         if (Q.surfaces[i].valid && !still_linked(&Q.surfaces[i])) Q.surfaces[i].valid = 0;
-    previous = stable_terrain_set_polygon(0);
     if (world != G.world_seen) {
         store_reset();
         G.world_seen = world;
     }
-    if (!draw_gpu(dev))
-        for (uint32_t i = 0; i < Q.instance_count; ++i) Q.instances[i].store = 0;
-    items = collect_items();
-    qsort(Q.items, items, sizeof *Q.items, item_order);
-    emit(dev, items);
-    stable_terrain_set_polygon(previous);
-    s_stats.frames++;
-    reset_queue(Q.frame, Q.world);
-    Q.first_done = 1;
+    if (L.first) draw_instances(dev, 0, L.first);
+    if (L.count) Q.first_done = 1;
+    else finish_queue();
     s_stats.draw_ms += perf_section_ms(begin, perf_section_begin());
 }
+
+void mesh_draw_polygon_drawn(uint32_t polygon) {
+    uint32_t at, lo = 0, hi = SW.count, ready, dev;
+    if (!L.waiting || polygon < SW.base || (polygon - SW.base) % POLYGON_SIZE) return;
+    at = (polygon - SW.base) / POLYGON_SIZE;
+    while (lo < hi) {
+        const uint32_t mid = lo + (hi - lo) / 2u;
+        if (SW.index[mid] < at) lo = mid + 1u;
+        else hi = mid;
+    }
+    if (lo == SW.count || SW.index[lo] != at || !(ready = jpt_mesh_late_count_off(&SW.rects[lo], L.rects, L.count, L.pending, L.ready)))
+        return;
+    if (!(dev = scene_device())) {
+        for (uint32_t i = 0; i < ready; ++i) L.pending[L.ready[i]] = 1;
+        return;
+    }
+    {
+        const int64_t begin = perf_section_begin();
+        for (uint32_t i = 0; i < ready; ++i) draw_late(dev, L.ready[i]);
+        s_stats.draw_ms += perf_section_ms(begin, perf_section_begin());
+    }
+    if (!L.waiting) finish_queue();
+}
+
+void mesh_draw_list_drawn(void) {
+    if (L.count) finish_late();
+}
+
+void mesh_draw_set_late(int on) { s_late_on = on; }
 
 void mesh_draw_cutout_state(uint32_t func, uint32_t ref, uint32_t* out_func, uint32_t* out_ref) {
     *out_func = func;
