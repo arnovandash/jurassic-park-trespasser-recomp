@@ -74,6 +74,7 @@ typedef struct {
     float max_anisotropy;
     int has_fill_non_solid;
     int has_clip_distance; /* the stable terrain's vertex shader clips at the camera's near and far planes */
+    int has_depth_clamp;   /* depth past the limit is limited per pixel, not per vertex (clip_depth in tl.vert) */
     VkSampleCountFlags msaa_color_counts;
     VkSampleCountFlags msaa_depth_counts;
     uint32_t depth_format_mask;

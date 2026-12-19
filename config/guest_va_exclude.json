@@ -229,6 +229,42 @@
       "reason": "store-only polygon lockers and spans, used only with the 1.0.116 lift"
     },
     {
+      "file": "src/host/host_policy.c",
+      "literal": "0x005705d0",
+      "category": "LIFT116_ONLY",
+      "reason": "store-only polygon lockers and spans, used only with the 1.0.116 lift"
+    },
+    {
+      "file": "src/host/host_policy.c",
+      "literal": "0x005c0de0",
+      "category": "LIFT116_ONLY",
+      "reason": "store-only polygon lockers and spans, used only with the 1.0.116 lift"
+    },
+    {
+      "file": "src/host/host_policy.c",
+      "literal": "0x00572560",
+      "category": "LIFT116_ONLY",
+      "reason": "store-only polygon lockers and spans, used only with the 1.0.116 lift"
+    },
+    {
+      "file": "src/host/host_policy.c",
+      "literal": "0x005c3e00",
+      "category": "LIFT116_ONLY",
+      "reason": "store-only polygon lockers and spans, used only with the 1.0.116 lift"
+    },
+    {
+      "file": "src/host/host_policy.c",
+      "literal": "0x005c4930",
+      "category": "LIFT116_ONLY",
+      "reason": "store-only polygon lockers and spans, used only with the 1.0.116 lift"
+    },
+    {
+      "file": "src/host/host_policy.c",
+      "literal": "0x0063de90",
+      "category": "LIFT116_ONLY",
+      "reason": "store-only polygon lockers and spans, used only with the 1.0.116 lift"
+    },
+    {
       "file": "src/host/cpu_polygons.c",
       "literal": "0x0063d020",
       "category": "LIFT116_ONLY",

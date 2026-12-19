@@ -14,6 +14,9 @@
 #define RASTER_VERTICES GVA(0x00737438) /* arvRasterVertices: screen X at +0xC and Y at +0x10 */
 #define RASTER_VERTEX_COUNT GVA(0x00737EEC)
 #define RASTER_VERTEX_SIZE 0x28u
+#define RASTER_VERTEX_RHW 0x14u
+#define K_ONE GVA(0x00645C34)
+#define DEPTH_TOWARDS_EYE 1.0025f
 #define SCREEN_RENDER_RASTER 0x04u /* CScreenRenderDWI: the raster DrawPolygon draws into */
 
 /* The perspective-textured primitive (feature 0x00568EF0, its walkers sub_005B67E0 and sub_005B5F40) drawn by the GPU.
@@ -23,6 +26,13 @@
  * argument slots as locals: it must never run twice for one call. The 1.0.116 addresses below are the span's inputs. */
 #define SPAN_TEXTURE_PERSPECTIVE GVA(0x0063D020)
 #define SPAN_BUMP_PERSPECTIVE GVA(0x006402F0) /* 16-bit texels; the primitive and its walkers reach no other SelfMod span */
+/* The Gouraud-lit primitive (feature 0x00569A20, its walkers sub_005B7960 and sub_005B6E30): pscan + 0xC holds the
+ * 16.16 CLUT row, stepped by the row increment's + 0xC and, on a remainder carry, by SHADE_CARRY. */
+#define SPAN_GOURAUD_PERSPECTIVE GVA(0x0063E900)
+#define GOURAUD_PRIMITIVE GVA(0x00569A20)
+#define SHADE_GRADIENT GVA(0x00737F04)
+#define SHADE_CARRY GVA(0x007373EC)
+#define GOURAUD_MAX_VERTICES 13u /* its trapezoids, two per triangle of a fan at most, fit GPU_POLYGON_SHADES */
 #define BUMP_TABLE GVA(0x00737E98)            /* au1SubBumpToIntensity row: 1024 bytes */
 #define BUMP_LIGHT_THETA GVA(0x00737410)
 #define TEX_TEXELS GVA(0x00737E88)   /* pvTextureBitmap */
@@ -44,8 +54,12 @@
 #define TEX_CARRY_V GVA(0x00737428)
 #define TEX_CARRY_W GVA(0x00737EB4)
 
-static uint32_t span_va(unsigned kind) { return kind == GPU_POLYGONS_BUMP ? SPAN_BUMP_PERSPECTIVE : SPAN_TEXTURE_PERSPECTIVE; }
-static const char* const k_kind_name[GPU_POLYGONS_KINDS] = { "textured", "bump" };
+static uint32_t span_va(unsigned kind) {
+    return kind == GPU_POLYGONS_BUMP      ? SPAN_BUMP_PERSPECTIVE
+           : kind == GPU_POLYGONS_GOURAUD ? SPAN_GOURAUD_PERSPECTIVE
+                                          : SPAN_TEXTURE_PERSPECTIVE;
+}
+static const char* const k_kind_name[GPU_POLYGONS_KINDS] = { "textured", "bump", "Gouraud" };
 
 typedef struct {
     tgpu_texture_t texture;
@@ -61,6 +75,8 @@ static uint32_t s_screen_render;
 static struct {
     int rows, spans;
     float x[2], y[2], a[2][3], gx[3];
+    tgpu_trapezoid_t trap[GPU_POLYGON_SHADES];
+    int traps;
     span_inputs_t inputs;
     uint32_t iface;
     gpu_texture_polygon_t polygon;
@@ -91,6 +107,16 @@ static void read_span_inputs(span_inputs_t* in) {
     }
 }
 
+static int (*s_depth_tested)(void);
+
+void gpu_polygons_set_depth(int (*tested)(void)) { s_depth_tested = tested; }
+
+float gpu_polygons_vertex_depth(uint32_t index) {
+    const float rhw = guest_float(RASTER_VERTICES + index * RASTER_VERTEX_SIZE + RASTER_VERTEX_RHW);
+    if (!(rhw > 0.0f && rhw < 1e30f)) return 0.0f;
+    return rhw * guest_float(K_ONE) * DEPTH_TOWARDS_EYE;
+}
+
 static int read_vertices(gpu_texture_polygon_t* p) {
     uint32_t n = MEM32(RASTER_VERTEX_COUNT);
     if (n < 3 || n > sizeof p->x / sizeof p->x[0]) return 0;
@@ -100,6 +126,8 @@ static int read_vertices(gpu_texture_polygon_t* p) {
         if (!(p->x[i] > -1e6f && p->x[i] < 1e6f && p->y[i] > -1e6f && p->y[i] < 1e6f)) return 0;
     }
     p->count = n;
+    p->depth_test = s_depth_tested && s_depth_tested();
+    for (uint32_t i = 0; i < n && p->depth_test; i++) p->depth_test = (p->depth[i] = gpu_polygons_vertex_depth(i)) > 0.0f;
     return 1;
 }
 
@@ -126,6 +154,7 @@ static tgpu_reason_t clut_reason(const span_inputs_t* in, gpu_texture_polygon_t*
         p->light_theta = in->light_theta;
         p->clut_entries = tgpu_bump_clut_entries(p->bump_table);
     }
+    if (s_cur_kind == GPU_POLYGONS_GOURAUD) p->kind = GPU_POLYGON_GOURAUD;
     return guest_readable(in->clut, p->clut_entries * 2u) ? TGPU_REASON_NONE : TGPU_REASON_CLUT_INVALID;
 }
 
@@ -148,7 +177,8 @@ static tgpu_reason_t gpu_preflight(uint32_t raster) {
     read_span_inputs(in);
     if ((reason = texture_reason(in, &p->texel_bytes)) != TGPU_REASON_NONE) return reason;
     if ((reason = clut_reason(in, p)) != TGPU_REASON_NONE) return reason;
-    if (!read_vertices(p)) return TGPU_REASON_INVALID_VERTICES;
+    if (!read_vertices(p) || (s_cur_kind == GPU_POLYGONS_GOURAUD && p->count > GOURAUD_MAX_VERTICES))
+        return TGPU_REASON_INVALID_VERTICES;
     p->origin_bytes = MEM32(raster) == RASTER_WIN_VTABLE ? MEM32(raster + RASTER_WIN_ORIGIN) : 0;
     p->clamped = in->texture.clamped;
     p->umin = in->texture.umin;
@@ -180,6 +210,7 @@ static void span_capture(void) {
     tgpu_rows_t r;
     tgpu_steps_t d;
     span_inputs_t now;
+    tgpu_trapezoid_t* trap = NULL;
     int32_t x0, x1;
     g_esp += 4;
     read_span_inputs(&now);
@@ -209,10 +240,29 @@ static void span_capture(void) {
     d.carry[1] = guest_float(TEX_CARRY_V);
     d.carry[2] = guest_float(TEX_CARRY_W);
     d.line_pixels = (int32_t)MEM32(TEX_SCREEN_LINE);
+    if (s_cur_kind == GPU_POLYGONS_GOURAUD) {
+        if (s_capture.traps < (int)GPU_POLYGON_SHADES) {
+            trap = &s_capture.trap[s_capture.traps++];
+            memset(trap, 0, sizeof *trap);
+            trap->shade_x = (float)((double)(int32_t)MEM32(SHADE_GRADIENT) / 65536.0);
+        } else {
+            tgpu_polygon_unsafe(s_cur);
+        }
+        s.shade = (int32_t)MEM32(pscan + 0xC);
+        d.shade_inc = (int32_t)MEM32(inc + 0xC);
+        d.shade_carry = (int32_t)MEM32(SHADE_CARRY);
+        d.carry_at_limit = 1;
+    } else {
+        s.shade = d.shade_inc = d.shade_carry = d.carry_at_limit = 0;
+    }
     do {
-        if (tgpu_row_span(&s, &r, &x0, &x1)) note_row(x0, r.y, &s);
+        if (tgpu_row_span(&s, &r, &x0, &x1)) {
+            note_row(x0, r.y, &s);
+            if (trap) tgpu_trapezoid_row(trap, r.y, x0, x1, s.shade);
+        }
         tgpu_next_row(&s, &r, &d);
     } while (r.y < r.y_end);
+    if (s_cur_kind == GPU_POLYGONS_GOURAUD) MEM32(pscan + 0xC) = (uint32_t)s.shade;
     MEM32(pscan) = (uint32_t)s.fx;
     MEM32(pscan + 4) = (uint32_t)s.rem;
     store_float(pscan + 0x10, s.uz);
@@ -231,6 +281,24 @@ static void span_refused(void) {
 
 static recomp_func_t capture_span(uint32_t va) { return va == span_va(s_cur_kind) ? span_capture : span_refused; }
 
+/* The trapezoids that drew rows, from the plane's origin, and the CLUT rows they reach; 0 when the CLUT is unreadable. */
+static int shade_polygon(gpu_texture_polygon_t* p) {
+    int32_t last = 0;
+    uint32_t bytes;
+    p->shades = 0;
+    for (int i = 0; i < s_capture.traps; i++) {
+        const tgpu_trapezoid_t* t = &s_capture.trap[i];
+        int32_t row;
+        if (!t->rows) continue;
+        tgpu_trapezoid_shade(t, p->plane[3][0], p->plane[3][1], p->shade[p->shades++]);
+        if ((row = tgpu_trapezoid_last_row(t)) > last) last = row;
+    }
+    p->clut_entries = tgpu_shade_clut_entries(last, 1);
+    bytes = p->clut_entries * 2u;
+    if (!guest_readable(MEM32(TEX_CLUT), bytes)) p->clut_entries = tgpu_shade_clut_entries(last, 0);
+    return p->shades && guest_readable(MEM32(TEX_CLUT), p->clut_entries * 2u);
+}
+
 static int draw_captured_polygon(void) {
     gpu_texture_polygon_t* p = &s_capture.polygon;
     int k = s_capture.rows > 1;
@@ -246,6 +314,7 @@ static int draw_captured_polygon(void) {
     p->plane[3][0] = plane.origin_x;
     p->plane[3][1] = plane.origin_y;
     p->plane[3][2] = 0.0f;
+    if (p->kind == GPU_POLYGON_GOURAUD && !shade_polygon(p)) return 0;
     return gpu_polygons_host_draw(s_capture.iface, p);
 }
 
@@ -298,6 +367,7 @@ void gpu_polygons_init(int lift_116) {
     int on = lift_116 && !(flag && flag[0] == '0');
     tgpu_session_init(&s_gpu[GPU_POLYGONS_TEXTURE], on);
     tgpu_session_init(&s_gpu[GPU_POLYGONS_BUMP], on && !(bump_flag && bump_flag[0] == '0'));
+    tgpu_session_init(&s_gpu[GPU_POLYGONS_GOURAUD], on);
     s_cur = NULL;
     s_screen_render = 0;
     memset(s_cost, 0, sizeof s_cost);
@@ -330,4 +400,6 @@ static void session_summary(const char* name, const tgpu_session_t* s, const gpu
 void gpu_polygons_summary(void) {
     session_summary("perspective-textured polygons (sub_00568EF0, sub_005B67E0)", &s_gpu[GPU_POLYGONS_TEXTURE], &s_cost[GPU_POLYGONS_TEXTURE]);
     session_summary("bump polygons (sub_0057DB50, sub_005D66F0, sub_005D5E70)", &s_gpu[GPU_POLYGONS_BUMP], &s_cost[GPU_POLYGONS_BUMP]);
+    session_summary("Gouraud-lit polygons (sub_00569A20, sub_005B7960, sub_005B6E30)", &s_gpu[GPU_POLYGONS_GOURAUD],
+                    &s_cost[GPU_POLYGONS_GOURAUD]);
 }

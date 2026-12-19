@@ -287,7 +287,7 @@ which answer the game got. The default budget stays at 96 MB.
    init failed`). HD videos are the x86
    `video_hd.c` session drawn by the renderer's video pipeline (`video_gpu.c`, `d3d11_seam_present_video`), or by
    Vulkan's on Linux, with their subtitles at the window's size; Software keeps the original playback, as on x86. The
-   game's perspective-textured and bump software polygons are drawn by the GPU on the 1.0.116 lift
+   game's perspective-textured, bump and Gouraud-lit software polygons are drawn by the GPU on the 1.0.116 lift
    (`gpu_polygons.c`, shared with x86; `JPT_GPU_POLYGONS=0` and `JPT_GPU_BUMP=0` keep them on the CPU).
    `d3d11_seam_tests` checks the seam's pixels offscreen (Windows only): presentation and overlays, fog, sky, water
    refraction, ASSAO, MSAA, texture filtering, texture lifetime, device loss, restarts, the render thread, video frames

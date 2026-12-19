@@ -3903,7 +3903,7 @@ static gpu_polygon_status_t vk_win_texture_polygon_prepare(void* surface_iface, 
         if (clut < 0 || !poly_upload_cached(JPT_VK_POLY_BUMP_CLUT, clut, p->clut, p->clut_entries * 2u, upload))
             return GPU_POLYGON_NO_RESOURCES;
         V.poly.bump_clut_offset = (uint32_t)clut / 2u;
-    } else {
+    } else if (p->kind != GPU_POLYGON_GOURAUD) {
         V.poly.clut_slot = tgpu_clut_cache_find(&V.poly.cluts, p->clut, &upload);
         if (!poly_upload_cached(JPT_VK_POLY_CLUT, (int64_t)V.poly.clut_slot * TGPU_CLUT_ENTRIES * 2, p->clut,
                                 TGPU_CLUT_ENTRIES * 2u, upload))
@@ -3923,6 +3923,19 @@ static int vk_win_texture_polygon(void* surface_iface, const gpu_texture_polygon
     if (!t || t != V.poly.prepared || p->count < 3 || p->count > JPT_VK_POLY_MAX_VERTICES) return 0;
     V.poly.prepared = NULL;
     memset(&c, 0, sizeof c);
+    if (p->kind == GPU_POLYGON_GOURAUD) {
+        int upload;
+        int64_t clut;
+        if (!p->shades || p->shades > JPT_VK_POLY_SHADES || p->clut_entries < TGPU_CLUT_ENTRIES) return 0;
+        clut = tgpu_texture_cache_find(&V.poly.bump_clut_cache, (const uint8_t*)p->clut, p->clut_entries * 2u, V.frames_hw,
+                                       &upload);
+        if (clut < 0 || !poly_upload_cached(JPT_VK_POLY_BUMP_CLUT, clut, p->clut, p->clut_entries * 2u, upload)) return 0;
+        V.poly.bump_clut_offset = (uint32_t)clut / 2u;
+        memcpy(c.shade, p->shade, (size_t)p->shades * sizeof p->shade[0]);
+        c.shade_info[0] = p->shades;
+        c.shade_info[1] = p->clut_entries / TGPU_CLUT_ENTRIES - 1u;
+        c.shade_info[2] = V.poly.bump_clut_offset;
+    }
     drawn = poly_box(p, s, &ox, &oy);
     for (unsigned i = 0; i < p->count; i++) {
         c.xy[i >> 1][(i & 1u) * 2u] = p->x[i] + ox;
@@ -3951,7 +3964,7 @@ static int vk_win_texture_polygon(void* surface_iface, const gpu_texture_polygon
     c.bump[0] = V.poly.bump_table_offset;
     c.bump[1] = p->light_theta;
     c.bump[2] = V.poly.bump_clut_offset;
-    if (!jpt_vk_renderer_poly_draw(V.vk, p->kind == GPU_POLYGON_BUMP, &c, p->count)) {
+    if (!jpt_vk_renderer_poly_draw(V.vk, (int)p->kind, &c, p->count)) {
         V.poly.failed_draws++;
         return 0;
     }

@@ -37,9 +37,9 @@ extern "C" {
 #define JPT_KEY_TEXTURE_FILTER "texture_filter"
 #define JPT_KEY_MSAA "msaa"
 #define JPT_KEY_VSYNC "vsync"
-/* jpt_perf_policy.h: what the renderer turns on for performance. */
+/* jpt_perf_policy.h: what the renderer turns on for performance, always on. These are command-line overrides for
+ * controlled comparisons; never read from or written to the settings file. */
 #define JPT_KEY_PERFORMANCE_OPTIMIZATIONS "performance_optimizations"
-/* Command-line overrides of that policy for controlled comparisons; never read from or written to the settings file. */
 #define JPT_KEY_THREADED_RENDERING "threaded_rendering"
 #define JPT_KEY_FRAME_QUEUE "frame_queue"
 #define JPT_KEY_LOW_LATENCY "low_latency"
@@ -208,7 +208,7 @@ typedef struct {
 enum { JPT_WORLD_DETAIL_STANDARD, JPT_WORLD_DETAIL_HIGH, JPT_WORLD_DETAIL_MAXIMUM, JPT_WORLD_DETAIL_COUNT };
 extern const char* const jpt_world_detail_keys[JPT_WORLD_DETAIL_COUNT];
 
-#define JPT_SETTING_COUNT (37 + JPT_CHEAT_PERSISTENT_COUNT + JPT_GAMEPAD_SETTING_COUNT)
+#define JPT_SETTING_COUNT (36 + JPT_CHEAT_PERSISTENT_COUNT + JPT_GAMEPAD_SETTING_COUNT)
 extern const jpt_setting_t jpt_settings[JPT_SETTING_COUNT];
 
 void jpt_config_defaults(jpt_config_t* c);
@@ -246,7 +246,7 @@ enum {
 /* Runs once per file. No settings_version: the experimental launcher's display and graphics keys are removed, as its
  * choices cannot be told apart from its defaults. Version 2: texture_filter original, msaa 0/1 and vsync off were
  * that launcher's defaults, so those values are removed and the current defaults apply; other values are kept.
- * Version 3: the separate performance keys are removed (Performance optimizations replaces them), Maximum object detail
+ * Version 3: the separate performance keys are removed (jpt_perf_policy.h decides), Maximum object detail
  * On becomes World Detail Maximum, and on Windows the Auto renderer becomes Direct3D 11. */
 int jpt_config_migrate(const char* path);
 /* Writes the language the two earlier language settings gave and removes them; 1 when the file was changed. */

@@ -46,6 +46,17 @@ bool PinModule(std::string_view name) {
                                         reinterpret_cast<LPCWSTR>(module), &pinned) != 0;
 }
 
+// Whether the launcher's own window outlived SDL: the thread pumps no messages while the renderer starts, so one left
+// behind would stay on the screen over the game.
+bool RemoveLeftWindow(void* native) {
+    const HWND window = static_cast<HWND>(native);
+    DWORD process = 0;
+    if (!window || !IsWindow(window) || !GetWindowThreadProcessId(window, &process) || process != GetCurrentProcessId()) return false;
+    ShowWindow(window, SW_HIDE);
+    DestroyWindow(window);
+    return true;
+}
+
 int64_t ThreadCpuNs() {
     FILETIME created, exited, kernel, user;
     if (!GetThreadTimes(GetCurrentThread(), &created, &exited, &kernel, &user)) return -1;
@@ -54,6 +65,10 @@ int64_t ThreadCpuNs() {
 }
 #else
 constexpr bool kWindows = false;
+
+bool RemoveLeftWindow(void*) {
+    return false;
+}
 
 bool PinModule(std::string_view) {
     return false;
@@ -380,12 +395,19 @@ void LauncherHost::ReleaseWindow() {
 }
 
 void LauncherHost::Close() {
+    void* const native = NativeWindow();
+    const bool open = window_ != nullptr;
+    if (open) {
+        SDL_HideWindow(window_);
+        SDL_PumpEvents();
+    }
     ReleaseWindow();
     if (video_ || gamepad_) {
         // Nothing else uses SDL yet: the game window thread starts it again from scratch.
         SDL_Quit();
         video_ = gamepad_ = false;
     }
+    if (open) Log(RemoveLeftWindow(native) ? "window still there after SDL closed it: removed" : "window gone");
 }
 
 bool LauncherHost::PumpEvents() {

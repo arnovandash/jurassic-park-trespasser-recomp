@@ -444,6 +444,7 @@ static void test_pacing(void) {
     fm_count(FM_FILE_READS, 2);
     fm_count(FM_FILE_READ_BYTES, 4096);
     fm_count(FM_GAME_MESH_POLYGONS, 212);
+    fm_count(FM_IMPOSTORS_BUILT, 106);
     frame(40.0, 1);
     fm_note_memory(0, 8000.0);
     for (int i = 0; i < 100; i++) frame(20.0, 1);
@@ -476,7 +477,7 @@ static void test_pacing(void) {
     CHECK(fm_format_budget(&p, line, sizeof line) &&
               strstr(line, "inside 600 frames (85.0%) mean 10.00 ms | over 106 (15.0%) mean 22.08 ms") &&
               strstr(line, "lifted +0.28 ms, imports +0.05 ms, terrain +0.01 ms") && strstr(line, "file reads 0.0 -> 0.0") &&
-              strstr(line, "mesh polygons left to the game 0.0 -> 2.0"),
+              strstr(line, "mesh polygons left to the game 0.0 -> 2.0") && strstr(line, "impostors built 0.0 -> 1.0"),
           "budget line, the growth largest first: %s", line);
     fm_format_slow_frame(&p.slow[5], 6, line, sizeof line);
     CHECK(strstr(line, "slow frame #6 at 7.240 s: 40.00 ms") && strstr(line, "largest: lifted 30.00 ms, imports 5.00 ms, terrain 1.00 ms") &&
@@ -505,6 +506,39 @@ static void test_pacing(void) {
     fm_pacing(&p);
     CHECK(p.within_budget.frames == 20 && !p.over_budget.frames && !fm_format_budget(&p, line, sizeof line),
           "no frame over the budget: no budget line");
+}
+
+/* CPU polygons by the function that locked the screen, per gameplay frame inside and over the budget, costliest over it
+ * first; families past the table's slots share its last one. */
+static void test_cpu_polygon_families(void) {
+    fm_pacing_t p;
+    char line[1600];
+    start();
+    for (unsigned i = 0; i < FM_WARMUP_FRAMES; i++) frame(10.0, 1);
+    fm_cpu_polygon(0x0056F400u, 600, 0.2);
+    fm_cpu_polygon(0x0056F400u, 400, 0.2);
+    frame(10.0, 1);
+    fm_pacing(&p);
+    CHECK(p.family_count == 1 && p.within_budget.families[0].polygons == 2 && !fm_format_families(&p, line, sizeof line),
+          "inside the budget only: no families line (%u)", p.family_count);
+    fm_cpu_polygon(0x0056F400u, 500, 0.25);
+    fm_cpu_polygon(0x0056F400u, 300, 0.25);
+    fm_cpu_polygon(0x005C37B0u, 100, 1.0);
+    frame(20.0, 1);
+    fm_pacing(&p);
+    CHECK(fm_format_families(&p, line, sizeof line) &&
+              strstr(line, "sub_005C37B0 0.0 -> 1.0 polygons (0 -> 100 px, 0.000 -> 1.000 ms); sub_0056F400 2.0 -> 2.0 polygons "
+                           "(1000 -> 800 px, 0.400 -> 0.500 ms)"),
+          "families line, costliest over the budget first: %s", line);
+    for (unsigned i = 0; i < FM_FAMILIES + 2u; i++) fm_cpu_polygon(0x00400000u + i, 1, 0.001);
+    frame(10.0, 1);
+    fm_pacing(&p);
+    CHECK(p.family_count == FM_FAMILIES && p.family[FM_FAMILIES - 1u] == 0 && p.family[FM_FAMILIES - 2u] == 0x00400000u + FM_FAMILIES - 4u &&
+              p.within_budget.families[FM_FAMILIES - 1u].polygons == 5,
+          "families past the slots go to the last one (%u, %llu)", p.family_count, p.within_budget.families[FM_FAMILIES - 1u].polygons);
+    start();
+    fm_pacing(&p);
+    CHECK(!p.family_count && !fm_format_families(&p, line, sizeof line), "reset clears the families");
 }
 
 static void test_gpu_without_frames(void) {
@@ -658,6 +692,7 @@ int main(void) {
     test_overlay_text_and_modes();
     test_log_summary();
     test_pacing();
+    test_cpu_polygon_families();
     test_gpu_without_frames();
     test_gpu_ring();
     test_f6_text();

@@ -148,7 +148,7 @@ static void run_on_guest(body_fn fn) {
 
 static void test_tables(void) {
     CHECK(override_registry_valid(&lift116_registry), "the override list is sorted, unique and every stable entry points at its lifted body");
-    CHECK(lx_lift116_override_count() == 92, "92 overrides are listed (%u)", lx_lift116_override_count());
+    CHECK(lx_lift116_override_count() == 98, "98 overrides are listed (%u)", lx_lift116_override_count());
     CHECK(lx_lift116_hook_count() == 46, "46 lift hooks are listed (%u)", lx_lift116_hook_count());
     CHECK(lift116_registry.count == lx_lift116_override_count(), "the registry holds the whole list");
 }
@@ -161,7 +161,7 @@ static const uint32_t k_shared[] = {
     0x00502970, 0x0051FD90, 0x0060FC10, 0x005F80B0, 0x005F8A20, 0x005F8B10, 0x005FA530, 0x005FA870, 0x00614F50, 0x004128A0,
     0x00477A40, 0x00477E00, 0x00478A30, 0x00492200, 0x005072D0, 0x00506270, 0x00506C00, 0x00506EB0, 0x00514FE0, 0x00543830,
     0x00547710, 0x005477E0,
-    0x0048F760, 0x0060E3F0, 0x00630D90, 0x00559240, /* guest_kernels_install, with every renderer */
+    0x0048F760, 0x00519B20, 0x0060E3F0, 0x00630D90, 0x00559240, /* guest_kernels_install, with every renderer */
 #if !defined(JPT_LIFTED_X87_LOCAL)
     0x00638670, /* the wave step's kernel, slower than the lifted step with the x87 values in locals */
 #endif
@@ -1010,6 +1010,11 @@ void lift_es117_sub_004F2950(void);
 void lift_es117_sub_0060D2C0(void);
 void lift_ptbr117_sub_004F3DA0(void);
 void lift_ptbr117_sub_0060F7D0(void);
+void lift116_sub_0049CE90(void);
+void lift_es117_sub_0045D1A0(void);
+void lift_es117_sub_0047B9A0(void);
+void lift_ptbr117_sub_0045D490(void);
+void lift_ptbr117_sub_0047BDA0(void);
 
 static uint32_t s_alloca_calls, s_alloca_bytes, s_lighting_calls, s_other_lift_calls;
 
@@ -1030,6 +1035,13 @@ void lift_es117_sub_004F2950(void) { s_other_lift_calls += 1; }
 void lift_es117_sub_0060D2C0(void) { s_other_lift_calls += 2; }
 void lift_ptbr117_sub_004F3DA0(void) { s_other_lift_calls += 3; }
 void lift_ptbr117_sub_0060F7D0(void) { s_other_lift_calls += 4; }
+
+/* Named by the GSUB table for the host's own callers (the terrain's list walk, the scene walk): no test calls them. */
+void lift116_sub_0049CE90(void) {}
+void lift_es117_sub_0045D1A0(void) {}
+void lift_es117_sub_0047B9A0(void) {}
+void lift_ptbr117_sub_0045D490(void) {}
+void lift_ptbr117_sub_0047BDA0(void) {}
 
 enum { DEV_SET_RENDER_STATE = 22, DEV_DRAW_PRIMITIVE = 28, DEV_SET_STAGE_STATE = 40, DEV_METHODS = 41 };
 

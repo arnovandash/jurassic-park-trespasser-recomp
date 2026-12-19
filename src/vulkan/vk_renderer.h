@@ -320,6 +320,9 @@ int jpt_vk_renderer_read_scene_rgb565(jpt_vk_renderer_t* r, const jpt_render_rec
 /* Queue an overlay box (converted at once, so the caller may reuse bgra); the flush uploads the boxes and draws them in one scene pass. */
 int jpt_vk_renderer_queue_overlay(jpt_vk_renderer_t* r, const uint32_t* bgra, size_t bgra_pitch_pixels, const jpt_render_rect_t* box,
                                   uint32_t legacy_w, uint32_t legacy_h, int opaque);
+/* Software polygon pixels (tsync_depth_pack) drawn only where the scene's depth is not nearer than their own. */
+int jpt_vk_renderer_draw_overlay_depth(jpt_vk_renderer_t* r, const uint32_t* packed, size_t pitch_pixels, const jpt_render_rect_t* box,
+                                       uint32_t legacy_w, uint32_t legacy_h);
 int jpt_vk_renderer_flush_overlays(jpt_vk_renderer_t* r, uint32_t legacy_w, uint32_t legacy_h);
 int jpt_vk_renderer_draw_overlay(jpt_vk_renderer_t* r, const uint32_t* bgra, size_t bgra_pitch_pixels,
                                  const jpt_render_rect_t* box, uint32_t legacy_w, uint32_t legacy_h, int opaque);
@@ -364,11 +367,14 @@ typedef struct {
 int jpt_vk_renderer_video_draw(jpt_vk_renderer_t* r, const jpt_vk_video_frame_t* f);
 
 /* Perspective-textured polygons the guest rasterises itself, drawn by the GPU from the guest's 8-bit texels and CLUTs
- * (or 16-bit bump texels and their tables): four buffers, one pixel shader per kind, the polygon's fan from constants. */
+ * (or 16-bit bump texels and their tables, or Gouraud CLUT rows in the bump CLUT buffer): four buffers, one pixel shader
+ * per kind, the polygon's fan from constants. */
 #define JPT_VK_POLY_MAX_VERTICES 64u
 #define JPT_VK_POLY_TEXEL_BYTES (32u << 20)
 #define JPT_VK_POLY_TABLE_BYTES (1u << 20)
 #define JPT_VK_POLY_BUMP_CLUT_BYTES (4u << 20)
+#define JPT_VK_POLY_SHADES 24u
+enum { JPT_VK_POLY_KIND_TEXTURE, JPT_VK_POLY_KIND_BUMP, JPT_VK_POLY_KIND_GOURAUD, JPT_VK_POLY_KINDS };
 typedef enum {
     JPT_VK_POLY_TEXELS,
     JPT_VK_POLY_CLUT,
@@ -381,6 +387,9 @@ typedef struct {
     float u[4], v[4], w[4];
     float origin[4], size[4], clamp[4];
     uint32_t tex[4], lut[4], bump[4];
+    float shade[JPT_VK_POLY_SHADES * 3u][4]; /* gpu_texture_polygon_t.shade */
+    uint32_t shade_info[4];                  /* trapezoids, last CLUT row, CLUT offset, 1 to test the depth */
+    float depth[JPT_VK_POLY_MAX_VERTICES / 4][4];
 } jpt_vk_poly_constants_t;
 /* Creates the buffers, layout and pipelines on first use; 0 when the device cannot. */
 int jpt_vk_renderer_poly_ready(jpt_vk_renderer_t* r);
@@ -388,7 +397,7 @@ int jpt_vk_renderer_poly_upload(jpt_vk_renderer_t* r, jpt_vk_poly_pool_t pool, u
                                 uint32_t bytes);
 /* One polygon of count vertices over the whole scene target; 0 when it cannot be recorded (the caller draws it on the
  * CPU). */
-int jpt_vk_renderer_poly_draw(jpt_vk_renderer_t* r, int bump, const jpt_vk_poly_constants_t* c, unsigned count);
+int jpt_vk_renderer_poly_draw(jpt_vk_renderer_t* r, int kind, const jpt_vk_poly_constants_t* c, unsigned count);
 
 /* The last presented frame's scene (before ambient occlusion and the host layers), kept on the GPU at every present:
  * it reads back as RGB565 at the guest's size whatever the current frame is doing, with no device-wide wait. */

@@ -57,6 +57,8 @@
 static recomp_func_t s_sky_lifted, s_draw_lifted, s_lock_lifted;
 static int s_drawing, s_store_only, s_gpu_polygons;
 static uint32_t s_polygon_surface; /* the surface the polygon being drawn locked, 0 before its Lock */
+static uint32_t s_polygon_family;  /* the function that locked the screen for the polygon's CPU drawing, 0 before */
+static uint64_t s_polygon_pixels;
 
 static float rdf(uint32_t va) { return *(const float*)ADDR(va); }
 
@@ -100,13 +102,19 @@ static uint32_t lock_caller(void) {
     return found ? found : caller;
 }
 
-static int raster_box(long box[4]) {
+static int raster_box(long box[4], lx_polygon_shape_t* shape) {
     float x[MAX_VERTICES], y[MAX_VERTICES];
     uint32_t n = MEM32(RASTER_VERTEX_COUNT);
     if (n < 3 || n > MAX_VERTICES) return 0;
     for (uint32_t i = 0; i < n; i++) {
         x[i] = rdf(RASTER_VERTICES + i * RASTER_VERTEX_SIZE + RASTER_VERTEX_X);
         y[i] = rdf(RASTER_VERTICES + i * RASTER_VERTEX_SIZE + RASTER_VERTEX_Y);
+    }
+    shape->count = n <= LX_POLYGON_VERTICES && lx_d3d_polygon_depth() ? n : 0;
+    for (uint32_t i = 0; i < shape->count; i++) {
+        shape->x[i] = x[i];
+        shape->y[i] = y[i];
+        shape->depth[i] = gpu_polygons_vertex_depth(i);
     }
     return cpu_polygon_box(x, y, n, NO_LIMIT, NO_LIMIT, BOX_MARGIN, box);
 }
@@ -120,10 +128,12 @@ static void draw_polygon(void) {
     planar_gradient_follow(g_ecx);
     gpu_polygons_draw_begin(g_ecx);
     s_drawing++;
-    const uint32_t polygon = MEM32(g_esp + 4), outer_surface = s_polygon_surface;
+    const uint32_t polygon = MEM32(g_esp + 4), outer_surface = s_polygon_surface, outer_family = s_polygon_family;
+    const uint64_t outer_pixels = s_polygon_pixels;
     texhw_lit_begin(polygon);
     const uint32_t previous = stable_terrain_set_polygon(polygon);
-    s_polygon_surface = 0;
+    s_polygon_surface = s_polygon_family = 0;
+    s_polygon_pixels = 0;
     s_draw_lifted();
     stable_terrain_polygon_drawn(polygon, s_polygon_surface);
     s_polygon_surface = outer_surface;
@@ -131,7 +141,11 @@ static void draw_polygon(void) {
     texhw_lit_end();
     s_drawing--;
     if (!s_drawing) mesh_draw_polygon_drawn(polygon);
-    perf_section_commit(PS_CPU_POLYGONS, begin, perf_section_begin());
+    const int64_t end = perf_section_begin();
+    perf_section_commit(PS_CPU_POLYGONS, begin, end);
+    if (s_polygon_family) fm_cpu_polygon(s_polygon_family, s_polygon_pixels, perf_section_ms(begin, end));
+    s_polygon_family = outer_family;
+    s_polygon_pixels = outer_pixels;
 }
 
 /* A regular transparent polygon drawn before the depth sort, wrapped as draw_polygon wraps the sort's Direct3D draws. */
@@ -278,6 +292,7 @@ static uint32_t light_instance(uint32_t context, uint32_t shape, const jpt_mesh_
 static void raster_lock(void) {
     uint32_t raster = g_ecx, origin;
     long box[4];
+    lx_polygon_shape_t shape;
     if (g_alias_entry || !s_drawing) {
         s_lock_lifted();
         return;
@@ -287,16 +302,20 @@ static void raster_lock(void) {
         g_esp += 4;
         return;
     }
-    if (!raster_box(box)) {
+    if (!raster_box(box, &shape)) {
         s_lock_lifted();
         return;
     }
     origin = g_cur_func == RASTER_WIN_LOCK_VA && MEM32(raster) == RASTER_WIN_VTABLE ? MEM32(raster + RASTER_WIN_ORIGIN) : 0;
     fm_count(FM_CPU_POLYGONS, 1);
     fm_count(FM_CPU_POLYGON_PIXELS, (uint64_t)(box[2] - box[0]) * (uint64_t)(box[3] - box[1]));
+    if (!s_polygon_family) {
+        s_polygon_family = lock_caller();
+        s_polygon_pixels = (uint64_t)(box[2] - box[0]) * (uint64_t)(box[3] - box[1]);
+    }
     {
         const int64_t begin = perf_section_begin();
-        lx_d3d_cpu_polygon(MEM32(raster + RASTER_SURFACE), box, origin, !s_store_only);
+        lx_d3d_cpu_polygon(MEM32(raster + RASTER_SURFACE), box, origin, !s_store_only, &shape);
         s_lock_lifted();
         lx_d3d_cpu_polygon_done();
         perf_section_commit(PS_RASTER_LOCK, begin, perf_section_begin());
@@ -304,9 +323,9 @@ static void raster_lock(void) {
 }
 
 /* The primitives whose spans only store pixels (cpu_polygons.c). */
-#define STORE_ONLY_COUNT 5
+#define STORE_ONLY_COUNT 6
 static const unsigned k_store_only[STORE_ONLY_COUNT] = {
-    GVA_ID(0x0057B7B0), GVA_ID(0x0057DB50), GVA_ID(0x005668C0), GVA_ID(0x00568EF0), GVA_ID(0x00563890),
+    GVA_ID(0x0057B7B0), GVA_ID(0x0057DB50), GVA_ID(0x005668C0), GVA_ID(0x00568EF0), GVA_ID(0x00563890), GVA_ID(0x00569A20),
 };
 static recomp_func_t s_store_only_lifted[STORE_ONLY_COUNT];
 
@@ -322,9 +341,11 @@ static void store_only(int i) {
 
 #define BUMP_PRIMITIVE_INDEX 1
 #define TEXTURE_PRIMITIVE_INDEX 3
+#define GOURAUD_PRIMITIVE_INDEX 5
 
 static void run_bump_primitive(void) { store_only(BUMP_PRIMITIVE_INDEX); }
 static void run_texture_primitive(void) { store_only(TEXTURE_PRIMITIVE_INDEX); }
+static void run_gouraud_primitive(void) { store_only(GOURAUD_PRIMITIVE_INDEX); }
 
 static void store_only_0(void) { store_only(0); }
 static void store_only_1(void) {
@@ -337,6 +358,10 @@ static void store_only_3(void) {
         store_only(TEXTURE_PRIMITIVE_INDEX);
 }
 static void store_only_4(void) { store_only(4); }
+static void store_only_5(void) {
+    if (g_alias_entry || !s_drawing || !gpu_polygons_primitive(GPU_POLYGONS_GOURAUD, run_gouraud_primitive))
+        store_only(GOURAUD_PRIMITIVE_INDEX);
+}
 
 void gpu_polygons_host_intercept(gpu_polygons_span_fn interceptor) { lx_spine_intercept_selfmod(interceptor); }
 
@@ -411,7 +436,8 @@ static void early_phase(int on) {
 }
 
 static void install_polygons(void) {
-    static const recomp_func_t entries[STORE_ONLY_COUNT] = { store_only_0, store_only_1, store_only_2, store_only_3, store_only_4 };
+    static const recomp_func_t entries[STORE_ONLY_COUNT] = { store_only_0, store_only_1, store_only_2, store_only_3, store_only_4,
+                                                             store_only_5 };
     if (!guest_override_install(DRAW_POLYGON_VA, draw_polygon, &s_draw_lifted) ||
         !guest_override_install(RASTER_LOCK_VA, raster_lock, &s_lock_lifted)) {
         host_log("host", "warning: the game's software polygons could not be hooked: each one reads the whole screen back");
@@ -420,6 +446,9 @@ static void install_polygons(void) {
     for (int i = 0; i < STORE_ONLY_COUNT; i++) guest_override_install(GVA_AT(k_store_only[i]), entries[i], &s_store_only_lifted[i]);
     if (!planar_gradient_install()) host_log("host", "software polygons: the trapezoid gradient limit was left as the game has it");
     gpu_polygons_init(jpt_active_lift() == JPT_LIFT_116);
+    gpu_polygons_set_depth(lx_d3d_polygon_depth);
+    mesh_draw_set_depth_tested(lx_d3d_polygon_depth);
+    stable_terrain_set_depth_tested(lx_d3d_polygon_depth);
     s_gpu_polygons = 1;
     early_transparent_install(draw_early);
     mesh_draw_install(polygon_partition_lifted != NULL);
@@ -429,6 +458,8 @@ static void install_polygons(void) {
     mesh_draw_set_lighter(mesh_draw_enabled() ? light_instance : NULL);
     mesh_draw_set_late(mesh_draw_enabled() && install_draw_polygons());
     lx_d3d_device_created = mesh_draw_enabled() ? mesh_draw_device_restored : NULL;
+    lx_d3d_texture_picture = mesh_draw_enabled() ? mesh_draw_finest_picture : NULL;
+    mesh_draw_set_cutout(lx_d3d_early_cutout);
     if (mesh_draw_enabled()) geometry_guest_render_hook();
 }
 
@@ -457,12 +488,17 @@ void lx_d3d_guest_remove(void) {
     polygon_partition_meshes = NULL;
     polygon_partition_early = NULL;
     lx_d3d_device_created = NULL;
+    lx_d3d_texture_picture = NULL;
+    mesh_draw_set_cutout(NULL);
     lx_d3d_early_cutout(0);
     mesh_draw_set_lighter(NULL);
     mesh_draw_set_late(0);
     mesh_draw_set_gpu(NULL);
     mesh_draw_install(0);
     if (s_gpu_polygons) gpu_polygons_summary();
+    gpu_polygons_set_depth(NULL);
+    mesh_draw_set_depth_tested(NULL);
+    stable_terrain_set_depth_tested(NULL);
     s_gpu_polygons = 0;
     gpu_polygons_host_intercept(NULL);
     water_rows_observer = NULL;

@@ -1943,6 +1943,154 @@
    ],
    "set": "PartitionSites",
    "kind": "size"
+  },
+  {
+   "names": [
+    "EARLY_TRANSPARENT_ACCEPT",
+    "EARLY_TRANSPARENT_PRERASTERIZED",
+    "EARLY_TRANSPARENT_HARDWARE_TYPE",
+    "EARLY_TRANSPARENT_MAX_Z"
+   ],
+   "files": [
+    "early_transparent.h"
+   ],
+   "set": "RenderPolygon"
+  },
+  {
+   "names": [
+    "EARLY_TRANSPARENT_POLYGON_SIZE"
+   ],
+   "files": [
+    "early_transparent.h"
+   ],
+   "set": "PartitionSites",
+   "kind": "size"
+  },
+  {
+   "names": [
+    "@0x4"
+   ],
+   "files": [
+    "early_transparent.c"
+   ],
+   "set": "RenderPolygon"
+  },
+  {
+   "names": [
+    "POLYGON_HARDWARE_TYPE",
+    "POLYGON_PRERASTERIZED"
+   ],
+   "files": [
+    "stable_terrain.c"
+   ],
+   "set": "RenderPolygon"
+  },
+  {
+   "names": [
+    "RASTER_VERTEX_RHW"
+   ],
+   "files": [
+    "gpu_polygons.c"
+   ],
+   "set": "RasterVertex"
+  },
+  {
+   "names": [
+    "@0x4",
+    "@0x8",
+    "@0xc",
+    "@0x14",
+    "@0x2c",
+    "@0x30"
+   ],
+   "files": [
+    "mesh_draw.c"
+   ],
+   "set": "PolygonSubmit"
+  },
+  {
+   "names": [
+    "@0xa8",
+    "@0x104"
+   ],
+   "files": [
+    "mesh_draw.c"
+   ],
+   "class": "CCamera"
+  },
+  {
+   "names": [
+    "MESH_DRAW_DRAW_POLYGONS_SLOT"
+   ],
+   "files": [
+    "mesh_draw.h"
+   ],
+   "class": "CScreenRenderDWIT@G",
+   "kind": "slot"
+  },
+  {
+   "names": [
+    "PARTITION_VISIBLE"
+   ],
+   "files": [
+    "scene_walk.c"
+   ],
+   "set": "PartitionFlagOps",
+   "kind": "size"
+  },
+  {
+   "names": [
+    "TL_FVF",
+    "DRAW_FLAGS",
+    "NO_GROUP"
+   ],
+   "files": [
+    "mesh_draw.c"
+   ],
+   "category": "HOST_CONSTANT",
+   "reason": "the Direct3D vertex format and draw flags the host passes, and the mark of a polygon without a group"
+  },
+  {
+   "names": [
+    "PAGE_SLOTS",
+    "RASTER_SLOTS"
+   ],
+   "files": [
+    "stable_terrain.c"
+   ],
+   "category": "HOST_CONSTANT",
+   "reason": "slots of the host's own tables"
+  },
+  {
+   "names": [
+    "NODE_WHOLE_VIEW",
+    "TEXTURE_AGE_MOST"
+   ],
+   "files": [
+    "stable_terrain.c"
+   ],
+   "category": "HOST_CONSTANT",
+   "reason": "an argument value and the age the host stops a texture's counter at, not offsets"
+  },
+  {
+   "names": [
+    "TSYNC_DEPTH_PASS"
+   ],
+   "files": [
+    "target_sync.h"
+   ],
+   "category": "HOST_CONSTANT",
+   "reason": "the depth code of a pixel that always passes"
+  },
+  {
+   "names": [
+    "@0x5c",
+    "@0x64"
+   ],
+   "files": [
+    "stable_terrain.c"
+   ],
+   "set": "CTextureNode"
   }
  ],
  "sets": {
@@ -2348,6 +2496,26 @@
   "PartitionSites": {
    "functions": [
     "0055DD20"
+   ]
+  },
+  "RenderPolygon": {
+   "functions": [
+    "0055DD20",
+    "0055D8B0",
+    "00555BB0",
+    "0055F540",
+    "00559240"
+   ]
+  },
+  "CTextureNode": {
+   "functions": [
+    "004924E0",
+    "00492560",
+    "004934D0",
+    "00493830",
+    "00493C30",
+    "00494AB0",
+    "00495680"
    ]
   }
  }

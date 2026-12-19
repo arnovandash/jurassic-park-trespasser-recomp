@@ -65,7 +65,7 @@ static int rec_overlay(const uint32_t* b, size_t pitch, const jpt_render_rect_t*
 static unsigned rec_generation(void) { return 1; }
 static const lx_gpu_ops_t k_recorder = { "Recorder", rec_yes, rec_begin, rec_size, rec_yes, rec_create, rec_update, rec_alive, rec_destroy, rec_scissor, rec_draw,
                                          rec_clear, rec_select, rec_water, rec_sky, rec_ao, rec_read, rec_read_last, rec_overlay, rec_generation,
-                                         NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL };
+                                         NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL };
 
 #define CHECK(cond, ...)                                                                                                \
     do {                                                                                                                \
@@ -741,7 +741,7 @@ int main(int argc, char** argv) {
            s.geometry.rejected[1], s.geometry.rejected[2], s.geometry.rejected[3], s.geometry.rejected[4], s.geometry_triangles);
     CHECK(r.status == LX_BOOT_FRAME_PRESENTED && s.evaluated, "the guest plays New Game into the first level with the features on: %s (%s)",
           lx_boot_status_name(r.status), r.detail);
-    CHECK(r.overrides_listed == 92 && r.lift_hooks == 46, "lift116 carries 92 override sites and 46 lift hook sites (%u, %u)", r.overrides_listed, r.lift_hooks);
+    CHECK(r.overrides_listed == 95 && r.lift_hooks == 46, "lift116 carries 95 override sites and 46 lift hook sites (%u, %u)", r.overrides_listed, r.lift_hooks);
     CHECK(s.shared_installed == s.shared_total && s.shared_total == sizeof k_shared / sizeof k_shared[0],
           "every shared override is installed on the lifted game (%u of %u)", s.shared_installed, s.shared_total);
     CHECK(r.overrides_installed >= s.shared_installed, "the boot reports the installed count (%u)", r.overrides_installed);

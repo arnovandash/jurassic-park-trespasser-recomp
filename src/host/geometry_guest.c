@@ -46,7 +46,7 @@ static unsigned long long s_refreshes_seen;
 #define RENDER_POLYGON_DATA GVA(0x00732F30)
 static struct {
     unsigned long long reviewed, accepted, polygons, accepted_polygons, curved, transparent, planted, no_area;
-    unsigned long long meshes[JPT_MESH_VERDICTS], rejected_polygons[JPT_MESH_VERDICTS];
+    unsigned long long meshes[JPT_MESH_VERDICTS], rejected_polygons[JPT_MESH_VERDICTS], host_drawn[MESH_CLASSES];
     double ms;
 } s_gpu;
 
@@ -222,21 +222,29 @@ static void host_mesh_summary(double frames) {
     mesh_draw_stats_t d;
     mesh_draw_stats(&d);
     if (!d.offers) return;
-    host_log("geometry", "  static meshes drawn by the host: %.1f of %.1f accepted mesh renders per frame; %.0f polygons (%.0f triangles) in "
+    host_log("geometry", "  meshes drawn by the host: %.1f of %.1f accepted mesh renders per frame; %.0f polygons (%.0f triangles) in "
              "%.1f batches per frame; %.3f ms per frame deciding, %.3f ms per frame drawing; %llu polygons left out with an evicted "
-             "texture, %llu queued meshes left undrawn, %llu queues without a Direct3D scene, %llu drawn over a software polygon",
+             "texture, %llu queued meshes left undrawn (%llu queues never drawn before the next frame; %llu kept across a move of the "
+             "lightings), %llu queues without a Direct3D scene, %llu drawn over a software polygon",
              (double)d.outcomes[MESH_DRAW_QUEUED] / frames, (double)d.offers / frames, (double)d.polygons / frames,
              (double)d.triangles / frames, (double)d.batches / frames, d.offer_ms / frames, d.draw_ms / frames, d.evicted, d.undrawn,
-             d.no_scene, d.late_overlaps);
+             d.queues_unflushed, d.queues_followed, d.no_scene, d.late_overlaps);
+    if (d.pictures_finer)
+        host_log("geometry", "    the game's own draws of mesh textures moved to the finest level on the card: %.1f binds per frame",
+                 (double)d.pictures_finer / frames);
     if (d.gpu_instances || d.gpu_refused)
         host_log("geometry", "    from GPU buffers: %.1f instances in %.1f instanced draws per frame, %llu refused runs, %llu store "
                  "vertices", (double)d.gpu_instances / frames, (double)d.gpu_draws / frames, d.gpu_refused, d.store_vertices);
+    if (d.overlap_kept)
+        host_log("geometry", "    kept off the game by their own polygons' depths where their whole box met a software polygon: %.2f "
+                 "instances per frame", (double)d.overlap_kept / frames);
     if (d.late_drawn)
         host_log("geometry", "    drawn after the software polygons behind them: %.2f instances per frame, %.2f of them at the end of "
                  "the list", (double)d.late_drawn / frames, (double)d.late_at_end / frames);
-    if (d.host_lit || d.host_relit)
+    if (d.host_lit || d.host_relit || d.host_moved)
         host_log("geometry", "    lit by the host through the game's own CLightList::cvGetLighting: %.2f instances per frame, "
-                 "%.2f facing the camera lit again", (double)d.host_lit / frames, (double)d.host_relit / frames);
+                 "%.2f facing the camera lit again, %.2f lit again after they moved", (double)d.host_lit / frames,
+                 (double)d.host_relit / frames, (double)d.host_moved / frames);
     for (unsigned i = 1; i < MESH_DRAW_OUTCOMES; ++i)
         if (d.outcomes[i])
             host_log("geometry", "    left to the game, %s: %.1f meshes, %.0f polygons per frame", mesh_draw_outcome_name((mesh_draw_outcome_t)i),
@@ -245,7 +253,7 @@ static void host_mesh_summary(double frames) {
 
 static void gpu_mesh_summary(double frames) {
     if (!s_gpu.reviewed && !s_gpu.planted) return;
-    host_log("geometry", "  GPU mesh candidates: %.1f static meshes per frame reviewed, %.1f accepted; %.0f of %.0f polygons per "
+    host_log("geometry", "  GPU mesh candidates: %.1f static and movable meshes per frame reviewed, %.1f accepted; %.0f of %.0f polygons per "
              "frame would leave the game's polygon pipeline (%.0f curved, %.0f transparent); %.1f planted meshes per frame left "
              "out; %llu meshes decoded, %llu unreadable, %llu reused addresses; %.3f ms per frame",
              (double)s_gpu.reviewed / frames, (double)s_gpu.accepted / frames, (double)s_gpu.accepted_polygons / frames,
@@ -255,6 +263,10 @@ static void gpu_mesh_summary(double frames) {
         if (s_gpu.meshes[i] || s_gpu.rejected_polygons[i])
             host_log("geometry", "    refused, %s: %.1f meshes per frame, %.0f polygons per frame", jpt_mesh_verdict_name((jpt_mesh_verdict_t)i),
                      (double)s_gpu.meshes[i] / frames, (double)s_gpu.rejected_polygons[i] / frames);
+    if (s_gpu.host_drawn[MESH_STATIC] || s_gpu.host_drawn[MESH_MOVABLE])
+        host_log("geometry", "    drawn by the host: %.1f of %.1f static, %.1f of %.1f movable mesh renders per frame",
+                 (double)s_gpu.host_drawn[MESH_STATIC] / frames, (double)s_cost.calls[MESH_STATIC] / frames,
+                 (double)s_gpu.host_drawn[MESH_MOVABLE] / frames, (double)s_cost.calls[MESH_MOVABLE] / frames);
     if (s_gpu.no_area)
         host_log("geometry", "    polygons with an unusable world area, kept: %.0f per frame", (double)s_gpu.no_area / frames);
     if (s_light.renders)
@@ -294,8 +306,8 @@ void geometry_guest_summary(void) {
     memset(s_meshes.failed, 0, sizeof s_meshes.failed);
 }
 
-/* Whether the GPU mesh path could draw this static main-scene mesh in place of the game's polygons. */
-static const jpt_mesh_entry_t* review_static_mesh(unsigned world) {
+/* Whether the GPU mesh path could draw this static or movable main-scene mesh in place of the game's polygons. */
+static const jpt_mesh_entry_t* review_mesh(unsigned world) {
     const jpt_lift_t lift = jpt_active_lift();
     const int64_t begin = perf_section_begin();
     const jpt_mesh_entry_t* e;
@@ -334,15 +346,15 @@ static const jpt_mesh_entry_t* review_static_mesh(unsigned world) {
 }
 
 /* The lighting the game just computed for an accepted mesh, kept per instance for the host's drawing. */
-static void capture_lighting(const jpt_mesh_entry_t* e, jpt_mesh_lighting_t* l, const float transform[12], uint32_t first,
-                             uint32_t frame) {
+static void capture_lighting(const jpt_mesh_entry_t* e, jpt_mesh_lighting_t* l, const float transform[12], const float* pose,
+                             uint32_t first, uint32_t frame) {
     const jpt_lift_t lift = jpt_active_lift();
     const int64_t begin = perf_section_begin();
     uint32_t end = 0, data = 0;
     s_light.renders++;
     if (!l) return;
     l->game_frame = frame ? frame : 1u;
-    l->game_depth = transform[10];
+    if (!l->posed) jpt_mesh_lighting_set_pose(l, pose);
     if (jpt_mesh_lighting_complete(l)) s_light.complete++;
     if (guest_read32(RENDER_POLYGON_COUNT, &end) && guest_read32(RENDER_POLYGON_DATA, &data) && end > first) {
         const jpt_mesh_capture_t c = jpt_mesh_capture_lighting(l, e->decoded, transform, jpt_render_layout((unsigned)lift),
@@ -374,29 +386,36 @@ static void render_mesh(void) {
     guest_read32(GVA(0x006648F4), &frame);
     if (!s_cost.first_frame) s_cost.first_frame = frame;
     s_cost.last_frame = frame;
-    const jpt_mesh_entry_t* accepted = kind == MESH_STATIC ? review_static_mesh(world) : NULL;
+    const jpt_mesh_entry_t* accepted = kind <= MESH_MOVABLE ? review_mesh(world) : NULL;
     jpt_mesh_lighting_t* lighting = NULL;
-    uint32_t args[4], first = 0;
-    float transform[12];
+    uint32_t args[4], first = 0, presence = 0, before = 0, after = 0;
+    float transform[12], pose[8];
     if (accepted && (!read_field(g_esp, 4, args, sizeof args) || !read_field(args[3], 0, transform, sizeof transform) ||
                      !guest_read32(RENDER_POLYGON_COUNT, &first)))
         accepted = NULL;
+    /* A movable instance's light follows its world presence; a static one keeps the light the game gave it. */
+    const float* posed = accepted && kind == MESH_MOVABLE && read_field(args[2], 0x44, &presence, 4) &&
+                                 read_field(presence, 0, pose, sizeof pose) ? pose : NULL;
+    if (accepted && kind == MESH_MOVABLE && !posed) accepted = NULL;
     if (accepted) {
         const uint32_t moves = s_lightings.moves;
         lighting = jpt_mesh_lighting_get(&s_lightings, world, args[0], accepted->decoded);
-        if (s_lightings.moves != moves) mesh_draw_invalidate(); /* the queue points into the lightings */
+        if (s_lightings.moves != moves) mesh_draw_lightings_moved(&s_lightings);
     }
     if (lighting && mesh_draw_enabled() &&
-        mesh_draw_offer(accepted->decoded, lighting, args[1], args[2], transform, world, frame) == MESH_DRAW_QUEUED) {
+        mesh_draw_offer(accepted->decoded, lighting, args[1], args[2], transform, posed, world, frame) == MESH_DRAW_QUEUED) {
         skip_render(mesh);
+        s_gpu.host_drawn[kind]++;
         s_cost.calls[kind]++;
         s_cost.polygons[kind] += polygons;
         return;
     }
+    const int counted = kind != MESH_OTHER_PASS && mesh_draw_enabled() && guest_read32(RENDER_POLYGON_COUNT, &before);
     begin = perf_section_begin();
     s_render_lifted();
     s_cost.ms[kind] += perf_section_ms(begin, perf_section_begin());
-    if (accepted) capture_lighting(accepted, lighting, transform, first, frame);
+    if (counted && guest_read32(RENDER_POLYGON_COUNT, &after) && after > before) mesh_draw_game_drew(world, frame);
+    if (accepted) capture_lighting(accepted, lighting, transform, posed, first, frame);
     s_cost.calls[kind]++;
     s_cost.polygons[kind] += polygons;
 }

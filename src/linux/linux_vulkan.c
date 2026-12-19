@@ -810,6 +810,10 @@ static int gpu_overlay(const uint32_t* bgra, size_t pitch, const jpt_render_rect
     return jpt_vk_renderer_draw_overlay(g_vk.renderer, bgra, pitch, box, legacy_w, legacy_h, opaque);
 }
 
+static int gpu_overlay_depth(const uint32_t* packed, size_t pitch, const jpt_render_rect_t* box, uint32_t legacy_w, uint32_t legacy_h) {
+    return jpt_vk_renderer_draw_overlay_depth(g_vk.renderer, packed, pitch, box, legacy_w, legacy_h);
+}
+
 static unsigned gpu_generation(void) { return g_vk.generation; }
 
 /* The guest's texels, CLUTs and bump tables in the renderer's four polygon buffers (vk_win_renderer.c). */
@@ -860,7 +864,7 @@ static gpu_polygon_status_t gpu_texture_polygon_prepare(const gpu_texture_polygo
         if (clut < 0 || !poly_upload(JPT_VK_POLY_BUMP_CLUT, clut, p->clut, p->clut_entries * 2u, upload))
             return GPU_POLYGON_NO_RESOURCES;
         s_poly.bump_clut_offset = (uint32_t)clut / 2u;
-    } else {
+    } else if (p->kind != GPU_POLYGON_GOURAUD) {
         s_poly.clut_slot = tgpu_clut_cache_find(&s_poly.cluts, p->clut, &upload);
         if (!poly_upload(JPT_VK_POLY_CLUT, (int64_t)s_poly.clut_slot * TGPU_CLUT_ENTRIES * 2, p->clut, TGPU_CLUT_ENTRIES * 2u, upload))
             return GPU_POLYGON_NO_RESOURCES;
@@ -869,16 +873,29 @@ static gpu_polygon_status_t gpu_texture_polygon_prepare(const gpu_texture_polygo
     return GPU_POLYGON_READY;
 }
 
+/* The Gouraud CLUT rows the captured walk reaches, known once the spans ran. */
+static int poly_upload_shade(const gpu_texture_polygon_t* p) {
+    int upload;
+    int64_t clut;
+    if (!p->shades || p->shades > GPU_POLYGON_SHADES || p->clut_entries < TGPU_CLUT_ENTRIES) return 0;
+    clut = tgpu_texture_cache_find(&s_poly.bump_cluts, (const uint8_t*)p->clut, p->clut_entries * 2u, g_vk.frames, &upload);
+    if (clut < 0 || !poly_upload(JPT_VK_POLY_BUMP_CLUT, clut, p->clut, p->clut_entries * 2u, upload)) return 0;
+    s_poly.bump_clut_offset = (uint32_t)clut / 2u;
+    return 1;
+}
+
 static int gpu_texture_polygon(const gpu_texture_polygon_t* p) {
     jpt_vk_poly_constants_t c;
     const int prepared = s_poly.prepared;
     s_poly.prepared = 0;
     if (!prepared || !g_vk.renderer || !g_vk.scene_begun || p->count < 3 || p->count > JPT_VK_POLY_MAX_VERTICES || p->origin_bytes)
         return 0;
+    if (p->kind == GPU_POLYGON_GOURAUD && !poly_upload_shade(p)) return 0;
     memset(&c, 0, sizeof c);
     for (unsigned i = 0; i < p->count; i++) {
         c.xy[i >> 1][(i & 1u) * 2u] = p->x[i];
         c.xy[i >> 1][(i & 1u) * 2u + 1u] = p->y[i];
+        if (p->depth_test) c.depth[i >> 2][i & 3u] = p->depth[i];
     }
     memcpy(c.u, p->plane[0], 3 * sizeof(float));
     memcpy(c.v, p->plane[1], 3 * sizeof(float));
@@ -901,7 +918,14 @@ static int gpu_texture_polygon(const gpu_texture_polygon_t* p) {
     c.bump[0] = s_poly.bump_table_offset;
     c.bump[1] = p->light_theta;
     c.bump[2] = s_poly.bump_clut_offset;
-    return jpt_vk_renderer_poly_draw(g_vk.renderer, p->kind == GPU_POLYGON_BUMP, &c, p->count);
+    if (p->kind == GPU_POLYGON_GOURAUD) {
+        memcpy(c.shade, p->shade, (size_t)p->shades * sizeof p->shade[0]);
+        c.shade_info[0] = p->shades;
+        c.shade_info[1] = p->clut_entries / TGPU_CLUT_ENTRIES - 1u;
+        c.shade_info[2] = s_poly.bump_clut_offset;
+    }
+    c.shade_info[3] = p->depth_test != 0;
+    return jpt_vk_renderer_poly_draw(g_vk.renderer, (int)p->kind, &c, p->count);
 }
 
 static int gpu_memory(uint64_t* budget, uint64_t* usage) {
@@ -925,6 +949,9 @@ static int gpu_terrain_draw(const jpt_render_state_t* state, const jpt_terrain_d
 }
 
 _Static_assert(LX_GPU_WAVE_SLOTS == JPT_VK_WAVE_SLOTS, "one wave field per renderer slot");
+_Static_assert(GPU_POLYGON_SHADES == JPT_VK_POLY_SHADES && GPU_POLYGON_GOURAUD == JPT_VK_POLY_KIND_GOURAUD &&
+                   GPU_POLYGON_BUMP == JPT_VK_POLY_KIND_BUMP && GPU_POLYGON_TEXTURE == JPT_VK_POLY_KIND_TEXTURE,
+               "GPU polygon kinds and shades as the renderer's");
 
 static const lx_gpu_ops_t k_gpu_ops = {
     "Vulkan",          gpu_available,     gpu_begin,         gpu_target_size,     gpu_uses_mips, gpu_texture_create,
@@ -934,7 +961,7 @@ static const lx_gpu_ops_t k_gpu_ops = {
     NULL,              gpu_draw_tl,
     gpu_shade_ready,   gpu_shade_materials,
     gpu_shade_fog,     gpu_terrain_mesh,  gpu_terrain_draw,
-    NULL,
+    NULL,              gpu_overlay_depth,
 };
 
 

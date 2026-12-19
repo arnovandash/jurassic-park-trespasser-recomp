@@ -157,6 +157,10 @@ static int w_mesh_draw(const jpt_render_state_t* s, const jpt_mesh_gpu_store_t* 
     return lx_replay_wait(), R.real->mesh_draw(s, m, d);
 }
 
+static int w_overlay_depth(const uint32_t* packed, size_t pitch, const jpt_render_rect_t* box, uint32_t w, uint32_t h) {
+    return lx_replay_wait(), R.real->overlay_depth(packed, pitch, box, w, h);
+}
+
 void lx_replay_enable(int on) {
     if (on == 0) lx_replay_stop();
     R.wanted = on < 0 ? 0 : on ? 2 : 1;
@@ -165,7 +169,7 @@ void lx_replay_enable(int on) {
 static int wanted(void) {
     if (!R.wanted) {
         const char* v = getenv("JPT_REPLAY_THREAD");
-        R.wanted = v && v[0] == '1' ? 2 : 1;
+        R.wanted = v && v[0] == '0' ? 1 : 2;
     }
     return R.wanted == 2;
 }
@@ -202,6 +206,7 @@ const lx_gpu_ops_t* lx_replay_wrap(const lx_gpu_ops_t* real) {
     WAITS(terrain_mesh, w_terrain_mesh);
     WAITS(terrain_draw, w_terrain_draw);
     WAITS(mesh_draw, w_mesh_draw);
+    WAITS(overlay_depth, w_overlay_depth);
 #undef WAITS
     return &R.ops;
 }

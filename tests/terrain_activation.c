@@ -73,10 +73,8 @@ static const jpt_render_vertex_t* secondary;
 static const float (*secondary_xy)[2];
 static unsigned secondary_count;
 static uint8_t composite[sizeof pixels];
-#ifndef JPT_TEST_RELEASE
 static uint32_t slope_reference[64 * 64];
 static uint8_t lone[sizeof pixels];
-#endif
 static unsigned redraws, refused_redraws;
 static int refuse_redraw;
 static const jpt_terrain_mesh_t* route_surface;
@@ -118,9 +116,7 @@ static void world_loaded(const char* path, const jpt_groff_t* world, const uint8
         patch_y = 4 * (y - y0);
         CHECK(m && terrain_materials_render(m, x - 65 / 40.0f, y - 63.25f / 40, 3.2f, 3.2f, 128, reference)
                    == (int)expected_materials);
-#ifndef JPT_TEST_RELEASE
         if (!beach) CHECK(terrain_materials_render(m, -874, 754, 2, 2, 64, slope_reference) == (int)expected_materials);
-#endif
         terrain_materials_close(m);
     }
 }
@@ -344,7 +340,6 @@ static int patch_contains(const float* triangle, double x, double y) {
     return 1;
 }
 
-#ifndef JPT_TEST_RELEASE
 /* The magnified retail fixtures use binary keys at level zero and a fully lit ground. */
 static uint32_t patch_point_colour(const jpt_terrain_materials_t* m, double x, double y, uint32_t* id) {
     const double bin_width = (double)m->cell * m->side / m->bin_side;
@@ -471,7 +466,6 @@ static void check_material_grid(const jpt_terrain_materials_t* m) {
 static uint32_t patch_rgb(const uint8_t* p) {
     return ((uint32_t)p[red] << 16) | ((uint32_t)p[1] << 8) | p[2 - red];
 }
-#endif
 
 #define PATCH_EDGE_TOL 0.02
 #define PATCH_TEXEL_TOL 0.02
@@ -610,7 +604,6 @@ static void compare_patch(const st_region_t* root) {
     }
 }
 
-#ifndef JPT_TEST_RELEASE
 static void route_camera(float out[12], unsigned pose) {
     const double dx = -1024 + 976.95 - pose * 7.59 / 77, dy = -512 - 810.05 + pose * 11.14 / 77;
     const float matrix[12] = {-.195f, .15625f, 0, -.15625f, -.195f, 0, 0, 0, -.0028285521548241377f / 8,
@@ -904,7 +897,7 @@ static void route_frame(const st_region_t* root, const uint32_t grid[9], unsigne
         static const float corners[3][2] = {{240,5168}, {256,5152}, {256,5184}};
         const uint32_t polygon = polygons[count - 1], buffer = st_alloc(3 * sizeof(jpt_render_vertex_t));
         jpt_render_vertex_t fan[3];
-        memcpy(fan, (const void*)ADDR(GVA(0x00738340)), sizeof fan);
+        st_submitted(polygon, fan);
         for (unsigned i = 0; i < 3; ++i) {
             fan[i].sz *= 1.0025f;
             fan[i].specular = 95u << 24;
@@ -1662,6 +1655,8 @@ static void check_restored_composite(const soft_polygon_t* s) {
     CHECK(inside > 1000 && error <= 3 * inside && outside_error <= 3 * outside);
 }
 
+static int polygons_depth_tested(void) { return 1; }
+
 /* The game redraws a prerasterised fan only over software polygons (RemovePrerasterized). The ground in front of each
  * software polygon is drawn again from the persistent mesh instead, so what covers the polygon follows the frame's
  * surface, not the game's adaptive triangulation, and the game's fans are left out while that holds. */
@@ -1761,6 +1756,15 @@ static void restore_transition(const st_region_t* root, const uint32_t grid[9]) 
         stable_terrain_stats(&before);
         CHECK(before.restore_failures == after.restore_failures + 1 && before.polygons_restored == after.polygons_restored &&
               !restored_count);
+        /* Polygons tested against the scene's depth need no ground over them, even in a frame that refused it. */
+        stable_terrain_set_depth_tested(polygons_depth_tested);
+        stable_terrain_polygon_drawn(across.polygon, RESTORE_SURFACE);
+        CHECK(stable_terrain_skip_draw(ST_TL_FAN, ST_TL_FVF, buffer, 3));
+        stable_terrain_set_depth_tested(NULL);
+        stable_terrain_stats(&after);
+        CHECK(after.fans_left_out == before.fans_left_out + 1 && after.polygons_restored == before.polygons_restored &&
+              after.restore_failures == before.restore_failures && !restored_count);
+        before = after;
         const unsigned refused = refused_redraws;
         secondary = fan;
         secondary_count = 3;
@@ -1875,7 +1879,6 @@ static void route_transition(const st_region_t* root) {
     route_active = 0;
     st_top = mark;
 }
-#endif
 
 static void load_ground(int beach, jpt_level_reason_t reason) {
     const unsigned previous = loads;
@@ -1938,13 +1941,11 @@ static void load_ground(int beach, jpt_level_reason_t reason) {
     st_light_node(0, root.texture, 32, 8, 2);
     const uint64_t dim = ground_frame(&root, 0);
     CHECK(dim * 100 > lit * 12 && dim * 100 < lit * 40);
-#ifndef JPT_TEST_RELEASE
     if (!beach && !failures) {
         st_light_node(0, root.texture, 32, 31, 2);
         route_transition(&root);
         if (!failures) check_static_ij();
     }
-#endif
 }
 
 int tf_terrain_activation(tf_readback_fn readback, void* context, unsigned red_channel, int point_filter,
@@ -1955,9 +1956,7 @@ int tf_terrain_activation(tf_readback_fn readback, void* context, unsigned red_c
     size_t length = 1;
     CHECK(!st_read(TF_IJ_DATA "ij.wtd/invalid", &data, &length) && !data && !length);
     check_keyed_mips();
-#ifndef JPT_TEST_RELEASE
     check_game_rotation();
-#endif
     session.kind = JPT_SESSION_CAMPAIGN;
     read_frame = readback;
     target = context;
@@ -1969,13 +1968,8 @@ int tf_terrain_activation(tf_readback_fn readback, void* context, unsigned red_c
     st_arena = (uint8_t*)calloc(1, ST_SIZE);
     if (!st_arena) return 0;
     g_mem_base = (ptrdiff_t)((uintptr_t)st_arena - (uintptr_t)ST_BASE);
-#ifdef JPT_TEST_RELEASE
-    st_setenv("");
-    CHECK(!stable_terrain_enabled());
-#else
     st_setenv("");
     CHECK(stable_terrain_enabled());
-#endif
     st_setenv("0");
     CHECK(!stable_terrain_enabled());
     st_setenv("1");

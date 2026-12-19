@@ -12,6 +12,7 @@
 #include "host_policy.h"
 #include "jpt_sync.h"
 #include "l10n.h"
+#include "linux_d3d.h"
 #include "linux_features.h"
 #include "linux_gamepad.h"
 #include "linux_gdi32.h"
@@ -102,7 +103,7 @@ static char s_message_name[MAX_MESSAGE_NAMES][64];
 static int s_message_names;
 static uint32_t s_main, s_active, s_focus, s_capture;
 static int s_quit_posted;
-static unsigned s_display_keeps;
+static unsigned s_display_keeps, s_unpresented_paints;
 static uint32_t s_quit_code;
 static int s_cursor_x, s_cursor_y, s_cursor_count;
 static uint32_t s_cursor;
@@ -237,8 +238,11 @@ static void display_keep_end(uint32_t display) {
 static uint32_t call_proc(uint32_t proc, uint32_t hwnd, uint32_t msg, uint32_t wparam, uint32_t lparam) {
     uint32_t args[4], result;
     const uint32_t kept = display_keep_begin(msg, wparam);
+    const unsigned long long draws = msg == WM_PAINT ? lx_d3d_paint_begin() : 0;
     args[0] = hwnd, args[1] = msg, args[2] = wparam, args[3] = lparam;
     result = lx_call_guest(proc, LX_STDCALL, 4, args, 0, NULL);
+    if (msg == WM_PAINT && lx_d3d_paint_end(draws) && s_unpresented_paints++ < 4)
+        lx_log("focus", "a scene the game drew for WM_PAINT and never presented was cleared before its next frame");
     display_keep_end(kept);
     return result;
 }

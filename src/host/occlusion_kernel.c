@@ -3,6 +3,11 @@
 
 #include <string.h>
 
+#if defined(__x86_64__) || defined(_M_X64)
+#include <emmintrin.h>
+#define PLANES_AT_ONCE 4u
+#endif
+
 #ifdef RECOMP_X87_LOCAL
 #error "the kernel reproduces the x87 model the MSVC build lifts with: shifting (fp_push_impl) or the ring"
 #endif
@@ -68,6 +73,36 @@ static __forceinline uint32_t plane_side_bits(uint32_t plane, uint32_t point) {
     return bits;
 }
 
+#ifdef PLANES_AT_ONCE
+/* plane_side_bits of the first four planes at once, in the same order of operations: which plane refuses a point is
+ * unpredictable, whether one does hardly ever is. The index of the first plane the point is in front of, or -1 when the
+ * loop below has to decide (no such plane, or a NaN). */
+static __forceinline int first_plane_in_front(uint32_t planes, uint32_t point, uint32_t epsilon_bits, uint32_t* bits) {
+    __m128 x = _mm_loadu_ps((const float*)ADDR(planes)), y = _mm_loadu_ps((const float*)ADDR(planes + 0x10));
+    __m128 z = _mm_loadu_ps((const float*)ADDR(planes + 0x20)), d = _mm_loadu_ps((const float*)ADDR(planes + 0x30));
+    const __m128d px = _mm_set1_pd(rdf(point)), py = _mm_set1_pd(rdf(point + 4)), pz = _mm_set1_pd(rdf(point + 8));
+    const __m128d epsilon = _mm_cvtps_pd(_mm_castsi128_ps(_mm_set1_epi32((int)epsilon_bits)));
+    __m128 half[2], sides;
+    uint32_t all[4];
+    unsigned front;
+    _MM_TRANSPOSE4_PS(x, y, z, d);
+    for (int i = 0; i < 2; i++) {
+        __m128d s = _mm_add_pd(_mm_mul_pd(_mm_cvtps_pd(z), pz), _mm_mul_pd(_mm_cvtps_pd(y), py));
+        s = _mm_add_pd(s, _mm_mul_pd(_mm_cvtps_pd(x), px));
+        s = _mm_add_pd(s, _mm_cvtps_pd(d));
+        half[i] = _mm_cvtpd_ps(_mm_add_pd(s, epsilon));
+        x = _mm_movehl_ps(x, x), y = _mm_movehl_ps(y, y), z = _mm_movehl_ps(z, z), d = _mm_movehl_ps(d, d);
+    }
+    sides = _mm_movelh_ps(half[0], half[1]);
+    front = ~(unsigned)_mm_movemask_ps(sides) & 15u;
+    if (!front || _mm_movemask_ps(_mm_cmpunord_ps(sides, sides))) return -1;
+    _mm_storeu_si128((__m128i*)all, _mm_castps_si128(sides));
+    front = (unsigned)__builtin_ctz(front);
+    *bits = all[front];
+    return (int)front;
+}
+#endif
+
 /* cdecl bool (const CSet<COccluder*>* occluders, const CArray<CVector3>* points): true when one occluder has every
  * point behind each of its planes (the float's sign bit set). */
 void occlusion_test(void) {
@@ -104,6 +139,23 @@ void occlusion_test(void) {
         wr32(esp0 - 4, eax);
         wr32(esp0 + 8, 0);
         if (!ecx) goto occluded;
+#ifdef PLANES_AT_ONCE
+        edi = rd32(eax + 0x28);
+        if (edi >= PLANES_AT_ONCE && (!recomp_yield_hook || g_backedges + PLANES_AT_ONCE < RECOMP_YIELD_EVERY)) {
+            const uint32_t epsilon = *(const uint8_t*)ADDR(EPSILON_ON) ? rd32(EPSILON_VALUE) : 0;
+            uint32_t bits;
+            const int front = first_plane_in_front(rd32(eax + 0x2C), rd32(ebp + 4), epsilon, &bits);
+            wr32(EPSILON_USED, epsilon);
+            if (front >= 0) {
+                planes_run = 1;
+                wr32(esp0 - 8, bits);
+                ebx = 0;
+                esi = (uint32_t)front;
+                g_backedges += (uint32_t)front;
+                goto fails;
+            }
+        }
+#endif
         for (;;) {
             ecx = rd32(ebp + 4) + edx;
             ebx = (ebx & 0xFFFFFF00u) | *(const uint8_t*)ADDR(EPSILON_ON);

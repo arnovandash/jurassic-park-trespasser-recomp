@@ -681,8 +681,8 @@ static int host_main(int argc, char** argv) {
                  "VSync off): those were reset once to the current defaults, other choices kept", settings_file);
         break;
     case JPT_MIGRATED_PERFORMANCE_SETTINGS:
-        host_log("settings", "%s: the separate performance settings were removed once (Performance optimizations "
-                 "replaces them); Maximum object detail On became World Detail Maximum; an Auto renderer became "
+        host_log("settings", "%s: the separate performance settings were removed once (the game chooses them "
+                 "itself); Maximum object detail On became World Detail Maximum; an Auto renderer became "
                  "Direct3D 11", settings_file);
         break;
     default: break;
@@ -916,6 +916,7 @@ static int host_main(int argc, char** argv) {
     engine_heaps_install();
     terrain_quality_install();
     stable_terrain_install(d3dr_hardware() ? draw_stable_terrain : NULL, texhw_terrain_lights);
+    stable_terrain_install_lists(GSUB(0x0049CE90));
     stable_terrain_set_scene_target(scene_surface);
     d3d_set_draw_skip(stable_terrain_skip_draw);
     cpu_polygons_install();

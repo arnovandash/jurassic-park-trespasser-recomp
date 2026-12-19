@@ -67,7 +67,8 @@ typedef enum {
     FM_UPLOADS_PARTIAL,            /* 64-bit host: dirty-rectangle updates */
     FM_UPLOADS_DEMOTED,            /* 64-bit host: textures turned dynamic (mips dropped) by repeated uploads */
     FM_TEXTURE_BANDED_UPLOADS,     /* 64-bit host: texture conversions and mip chains split into row bands on the workers */
-    FM_GAME_MESH_POLYGONS,         /* 64-bit host: polygons of static meshes offered to the host and left to the game */
+    FM_GAME_MESH_POLYGONS,         /* 64-bit host: polygons of static and movable meshes offered to the host and left to the game */
+    FM_IMPOSTORS_BUILT,            /* objects the image cache turned from 3D into an impostor, each one rendered and uploaded */
     FM_COUNTERS
 } fm_counter_t;
 
@@ -232,10 +233,18 @@ typedef struct {
 /* The frames of the gameplay scope inside or over the 60 FPS budget (fm_pacing_limit_ms[0]): their counts, summed
  * intervals, timers and counters, so the two classes can be compared per frame. */
 #define FM_BUDGET_MS 16.67
+/* The CPU polygons drawn into the screen by family: the function that locked the screen for them. The last slot takes
+ * every family past the others, under family 0. */
+#define FM_FAMILIES 32u
+typedef struct {
+    unsigned long long polygons, pixels;
+    double ms;
+} fm_family_cost_t;
 typedef struct {
     unsigned long long frames;
     double interval_ms, timers[FM_TIMERS];
     uint64_t counters[FM_COUNTERS];
+    fm_family_cost_t families[FM_FAMILIES];
 } fm_budget_class_t;
 
 /* The gameplay scope's frame pacing. A profiler that counts every gameplay frame sees frames + warmup_frames + stall_frames. */
@@ -248,6 +257,8 @@ typedef struct {
     unsigned kept;
     fm_slow_frame_t slow[FM_SLOW_KEEP]; /* the slowest frames over FM_SLOW_FRAME_MS, slowest first */
     fm_budget_class_t within_budget, over_budget;
+    uint32_t family[FM_FAMILIES];
+    unsigned family_count;
 } fm_pacing_t;
 
 void fm_pacing(fm_pacing_t* out);
@@ -258,6 +269,10 @@ void fm_format_slow_frame(const fm_slow_frame_t* f, unsigned rank, char* out, si
 /* What the frames over FM_BUDGET_MS spent more than the frames inside it, by timer and counter, largest growth first;
  * 0 (nothing written) while no gameplay frame was over the budget. */
 int fm_format_budget(const fm_pacing_t* p, char* out, size_t cap);
+/* One CPU polygon drawn into the screen: its family, box pixels and time inside DrawPolygon. */
+void fm_cpu_polygon(uint32_t family, uint64_t pixels, double ms);
+/* The CPU polygon families per gameplay frame inside and over the budget, costliest over it first; 0 as fm_format_budget. */
+int fm_format_families(const fm_pacing_t* p, char* out, size_t cap);
 
 /* Which slot of a timestamp query ring a frame may use. Results are collected only once ready, so a frame whose slot is
  * still in flight goes untimed instead of waiting. */

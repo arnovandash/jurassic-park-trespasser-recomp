@@ -38,7 +38,11 @@ typedef struct {
     unsigned long long pages_redrawn, pages_fallback, pages_left_out;
     unsigned long long gates[STABLE_TERRAIN_GATES];
     unsigned long long polygons_restored, restore_draws, restore_failures, fans_left_out;
+    unsigned long long polygons_left_out; /* replaced without the game preparing or sending them */
     unsigned long long fans_biased, fans_dropped; /* overlap fans: redrawn at the game's own bias, or left out */
+    /* Triangle lists of the ground with only the moving shadows' nodes; made whole as no polygon of one was seen; whose
+     * frame the mesh did not draw. */
+    unsigned long long lists_short, lists_repeated, lists_missed;
     unsigned materials_triangles, map_side;
     uint32_t points, triangles;
     float map_density;
@@ -48,6 +52,9 @@ typedef struct {
 /* With a drawer: the guest override and the region observers; without one the guest draws its terrain. */
 typedef int (*stable_terrain_lights_t)(uint32_t texture, jpt_lit_lights_t* lights, float* diffuse, float gamma[514]);
 void stable_terrain_install(stable_terrain_drawer_t drawer, stable_terrain_lights_t lights);
+/* After stable_terrain_install: while the mesh draws the whole ground, the game prepares only the triangles its moving
+ * shadows need and the few that bring the draw. `visit` is the game's 0x0049CE90. */
+void stable_terrain_install_lists(void (*visit)(void));
 int stable_terrain_enabled(void);
 /* The world file the game is about to read: its wavelet terrain meshed for the level, or the guest's own terrain. */
 void stable_terrain_world_loaded(const char* path, const jpt_groff_t* world);
@@ -65,6 +72,9 @@ uint32_t stable_terrain_set_polygon(uint32_t polygon);
 /* Whether the DirectDraw surface `surface` is the render target of the guest device `device` inside a scene. */
 typedef int (*stable_terrain_target_t)(uint32_t device, uint32_t surface);
 void stable_terrain_set_scene_target(stable_terrain_target_t scene_target);
+/* Asked as they are drawn: whether software polygons are tested against the scene's depth. The ground in front of one then
+ * hides it, so it is not drawn again and the game's fans that would are left out. NULL, as at the start: they are not. */
+void stable_terrain_set_depth_tested(int (*tested)(void));
 /* After the game's DrawPolygon: `polygon` was rasterised into `surface`, 0 when it locked none. */
 void stable_terrain_polygon_drawn(uint32_t polygon, uint32_t surface);
 /* SetTextureMemSize has released every terrain page: their texture handles can now name anything. */

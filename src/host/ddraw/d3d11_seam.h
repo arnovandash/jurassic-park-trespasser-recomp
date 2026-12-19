@@ -56,6 +56,9 @@ int d3d11_seam_read_scene(const jpt_render_rect_t* box, uint32_t legacy_w, uint3
 int d3d11_seam_read_last(uint16_t* out, uint32_t w, uint32_t h, size_t pitch_pixels);
 int d3d11_seam_overlay(const uint32_t* bgra, size_t pitch_pixels, const jpt_render_rect_t* box, uint32_t legacy_w,
                        uint32_t legacy_h, int opaque);
+/* Software polygon pixels tested against the scene's depth (lx_gpu_ops_t.overlay_depth). */
+int d3d11_seam_overlay_depth(const uint32_t* packed, size_t pitch_pixels, const jpt_render_rect_t* box, uint32_t legacy_w,
+                             uint32_t legacy_h);
 unsigned d3d11_seam_generation(void);
 /* A software polygon the GPU draws in place of its spans (lx_gpu_ops_t.texture_polygon_prepare, texture_polygon). */
 gpu_polygon_status_t d3d11_seam_texture_polygon_prepare(const gpu_texture_polygon_t* p);

@@ -1,4 +1,4 @@
-/* What the Performance optimizations setting turns on for the chosen renderer (both hosts). Command-line overrides
+/* What the performance optimizations turn on for the chosen renderer (both hosts). Command-line overrides
  * (-1: not given) win over the policy for controlled comparisons. */
 #ifndef JPT_PERF_POLICY_H
 #define JPT_PERF_POLICY_H
@@ -10,7 +10,7 @@ extern "C" {
 #endif
 
 typedef struct {
-    int requested; /* the setting: 0 Off, 1 On */
+    int requested; /* 1 unless the command line turned them off */
     int renderer;  /* jpt_renderer_t as configured; auto resolves to the platform default */
     int is_windows;
     int force_threaded, force_low_latency, force_shader_cache, force_bindless;

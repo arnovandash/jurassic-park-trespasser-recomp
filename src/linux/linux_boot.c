@@ -170,10 +170,10 @@ static int draw_batching_off(void) {
     return v && v[0] == '0';
 }
 
-/* Experimental: polygon colours and fog computed by the vertex shaders (vertex_shade.h). Off unless asked for. */
+/* Polygon colours and fog computed by the vertex shaders (vertex_shade.h); JPT_GPU_SHADE=0 compares with the processor's. */
 static int gpu_shading_requested(void) {
     const char* v = getenv("JPT_GPU_SHADE");
-    return v && v[0] == '1';
+    return !(v && v[0] == '0');
 }
 
 static void on_exit_request(uint32_t code) {
@@ -338,7 +338,7 @@ lx_boot_status_t lx_boot_headless(const lx_boot_options_t* o, lx_boot_result_t* 
     if (o->gpu) lx_d3d_set_gpu(o->gpu);
     lx_d3d_set_draw_batching(!draw_batching_off());
     vertex_shade_enable(gpu_shading_requested());
-    lx_log("renderer", "experimental paths: polygon colours and fog in the vertex shader %s (JPT_GPU_SHADE), draw replay thread "
+    lx_log("renderer", "polygon colours and fog in the vertex shader %s (JPT_GPU_SHADE), draw replay thread "
            "%s (JPT_REPLAY_THREAD)", vertex_shade_enabled() ? "requested" : "off", lx_replay_requested() ? "requested" : "off");
     lx_log("renderer", "early DrawPrimitive batching: %s", lx_d3d_draw_batching_state());
     if (jpt_custom_level_active()) settings.skip_intro = 1;

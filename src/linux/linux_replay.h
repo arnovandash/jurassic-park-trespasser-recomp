@@ -1,5 +1,6 @@
-/* Experimental (JPT_REPLAY_THREAD=1): parts of a long draw batch are replayed on a thread of their own while the guest keeps
- * recording. The renderer is never entered by two threads: every operation that changes it waits for the job first. */
+/* Parts of a long draw batch are replayed on a thread of their own while the guest keeps
+ * recording. The renderer is never entered by two threads: every operation that changes it waits for the job first.
+ * JPT_REPLAY_THREAD=0 turns it off for comparisons. */
 #ifndef JPT_LINUX_REPLAY_H
 #define JPT_LINUX_REPLAY_H
 
@@ -18,7 +19,7 @@ typedef struct {
 
 /* Whether the thread is asked for; it still needs a renderer that takes recorded draws and four processors. */
 int lx_replay_requested(void);
-/* -1: as JPT_REPLAY_THREAD says (the default). */
+/* -1: on unless JPT_REPLAY_THREAD=0 (the default). */
 void lx_replay_enable(int on);
 /* `real` itself while off, NULL or without a thread; otherwise a table that waits before every changing operation. */
 const lx_gpu_ops_t* lx_replay_wrap(const lx_gpu_ops_t* real);

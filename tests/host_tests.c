@@ -2089,18 +2089,21 @@ static void test_texture_gpu(void) {
 }
 
 /* The span's row epilogue at the flag level: add eax, fx_inc; add ebx, rem_inc; jge (SF == OF); the negative branch
- * adds 0x10000, the other compares with 0x10000; a carry adds the extras before the three fstp. */
+ * adds 0x10000, the other compares with 0x10000 (jle in 0x0063D020, jl in the Gouraud span 0x0063E900, which also
+ * adds the row's intensity step and, on a carry, [0x7373EC] to edx); a carry adds the extras before the three fstp. */
 static void reference_next_row(tgpu_scan_t* s, tgpu_rows_t* r, const tgpu_steps_t* d) {
-    uint32_t ebx = (uint32_t)s->rem + (uint32_t)d->rem_inc;
+    uint32_t ebx = (uint32_t)s->rem + (uint32_t)d->rem_inc, edx = (uint32_t)s->shade + (uint32_t)d->shade_inc;
     int sf = (int)(ebx >> 31), of = (int)((((uint32_t)s->rem ^ ebx) & ((uint32_t)d->rem_inc ^ ebx)) >> 31), carry = 0;
     double st[3] = { s->uz, s->vz, s->wz };
     if (sf != of) {
         ebx += 0x10000u;
         carry = 1;
-    } else if ((int32_t)ebx > 0x10000) {
+    } else if (d->carry_at_limit ? (int32_t)ebx >= 0x10000 : (int32_t)ebx > 0x10000) {
         ebx -= 0x10000u;
         carry = 1;
     }
+    if (carry) edx += (uint32_t)d->shade_carry;
+    s->shade = (int32_t)edx;
     for (int i = 0; i < 3; i++) {
         st[i] += d->step[i];
         if (carry) st[i] += d->carry[i];
@@ -2124,6 +2127,8 @@ static void test_texture_gpu_rows(void) {
         tgpu_rows_t ra, rb;
         tgpu_steps_t d, d0;
         float f[9];
+        memset(&a, 0, sizeof a);
+        memset(&d, 0, sizeof d);
         for (int i = 0; i < 9; i++) {
             seed = seed * 1664525u + 1013904223u;
             f[i] = ((float)(seed >> 8) / 16777216.0f - 0.5f) * (i < 3 ? 4096.0f : 8.0f);
@@ -2140,6 +2145,14 @@ static void test_texture_gpu_rows(void) {
         d.step[0] = f[3], d.step[1] = f[4], d.step[2] = f[5];
         d.carry[0] = f[6], d.carry[1] = f[7], d.carry[2] = f[8];
         d.line_pixels = 3840 + k % 3;
+        d.carry_at_limit = k & 1;
+        seed = seed * 1664525u + 1013904223u;
+        a.shade = (int32_t)(seed % (64u << 16));
+        seed = seed * 1664525u + 1013904223u;
+        d.shade_inc = (int32_t)(seed % 0x80000u) - 0x40000;
+        seed = seed * 1664525u + 1013904223u;
+        d.shade_carry = (int32_t)(seed % 0x200000u) - 0x100000;
+        if (k % 11 == 0) a.rem = 0x10000 - d.rem_inc;
         ra.y = k % 2160;
         ra.y_end = ra.y + 1 + k % 9;
         ra.line = ra.y * 3840;
@@ -2153,13 +2166,109 @@ static void test_texture_gpu_rows(void) {
             tgpu_next_row(&a, &ra, &d);
             reference_next_row(&b, &rb, &d);
         } while (ra.y < ra.y_end);
-        same &= a.fx == b.fx && a.rem == b.rem && !memcmp(&a.uz, &b.uz, sizeof(float)) &&
+        same &= a.fx == b.fx && a.rem == b.rem && a.shade == b.shade && !memcmp(&a.uz, &b.uz, sizeof(float)) &&
                 !memcmp(&a.vz, &b.vz, sizeof(float)) && !memcmp(&a.wz, &b.wz, sizeof(float)) && ra.y == rb.y &&
                 ra.line == rb.line && ra.len == rb.len;
         untouched &= ra.y_end == rb.y_end && ra.dlen == rb.dlen && !memcmp(&d, &d0, sizeof d);
     }
     CHECK(same);
     CHECK(untouched);
+}
+
+/* The Gouraud span's pixels: I (16.16) at each row's first pixel plus a constant per pixel, CLUT row I >> 16. */
+static int gouraud_cpu_row(int32_t row_start, int32_t gradient, int32_t j) {
+    return (int)(((uint32_t)row_start + (uint32_t)gradient * (uint32_t)j) >> 16 & 0xFFu);
+}
+
+static int near_row_boundary(double i) { return fabs(i - floor(i + 0.5)) < 2e-3; }
+
+/* The planes the GPU path builds from the walk's rows give the CPU's CLUT row on every pixel, for one trapezoid and for
+ * two that share rows (a fan's triangles); the CLUT rows they reach decide what is uploaded. */
+static void test_gouraud_gpu(void) {
+    uint32_t seed = 31u;
+    int same = 1;
+    for (int k = 0; k < 400 && same; k++) {
+        tgpu_trapezoid_t t;
+        float shade[1][3][4];
+        double a, gx, gy, fx, dfx;
+        int32_t gradient, y0, rows, len;
+        const float ox = 20.0f + (float)(k % 17), oy = 30.0f + (float)(k % 5);
+        memset(&t, 0, sizeof t);
+        seed = seed * 1664525u + 1013904223u;
+        a = 110.0 + (double)(seed >> 8) / 16777216.0 * 20.0;
+        seed = seed * 1664525u + 1013904223u;
+        gx = ((double)(seed >> 8) / 16777216.0 - 0.5) * 0.6;
+        seed = seed * 1664525u + 1013904223u;
+        gy = ((double)(seed >> 8) / 16777216.0 - 0.5) * 0.6;
+        gradient = (int32_t)floor(gx * 65536.0);
+        gx = gradient / 65536.0;
+        y0 = 40 + k % 50;
+        rows = 1 + k % 30;
+        fx = 60.0 + k % 40;
+        dfx = ((double)(k % 13) - 6.0) * 0.37;
+        len = 5 + k % 60;
+        t.shade_x = (float)gx;
+        for (int y = y0; y < y0 + rows; y++) {
+            const int32_t x0 = (int32_t)floor(fx + dfx * (y - y0));
+            const double start = a + gx * x0 + gy * y;
+            tgpu_trapezoid_row(&t, y, x0, x0 + len, (int32_t)floor(start * 65536.0));
+        }
+        tgpu_trapezoid_shade(&t, ox, oy, shade[0]);
+        for (int y = y0; y < y0 + rows && same; y++) {
+            const int32_t x0 = (int32_t)floor(fx + dfx * (y - y0));
+            const double start = a + gx * x0 + gy * y;
+            const int32_t fixed = (int32_t)floor(start * 65536.0);
+            for (int32_t j = 0; j < len; j++) {
+                const uint32_t got = tgpu_shade_row(&shade[0][0][0], 1, 255, (float)(x0 + j) - ox, (float)y - oy);
+                const double exact = ((double)fixed + (double)gradient * j) / 65536.0;
+                if (!near_row_boundary(exact) && got != (uint32_t)gouraud_cpu_row(fixed, gradient, j)) same = 0;
+            }
+        }
+    }
+    CHECK(same);
+
+    {
+        /* two triangles of a fan over the same rows, with their own planes, split at x = 50 */
+        tgpu_trapezoid_t left, right;
+        float shade[2][3][4];
+        memset(&left, 0, sizeof left);
+        memset(&right, 0, sizeof right);
+        left.shade_x = 0.0f;
+        right.shade_x = 0.0f;
+        for (int y = 10; y < 20; y++) {
+            tgpu_trapezoid_row(&left, y, 40, 50, 3 << 16);
+            tgpu_trapezoid_row(&right, y, 50, 60, 9 << 16);
+        }
+        tgpu_trapezoid_shade(&left, 0.0f, 0.0f, shade[0]);
+        tgpu_trapezoid_shade(&right, 0.0f, 0.0f, shade[1]);
+        CHECK(tgpu_shade_row(&shade[0][0][0], 2, 255, 45.0f, 15.0f) == 3u);
+        CHECK(tgpu_shade_row(&shade[0][0][0], 2, 255, 49.0f, 15.0f) == 3u);
+        CHECK(tgpu_shade_row(&shade[0][0][0], 2, 255, 50.0f, 15.0f) == 9u);
+        CHECK(tgpu_shade_row(&shade[0][0][0], 2, 255, 59.0f, 19.0f) == 9u);
+        /* outside both, the nearest one; clamped to the uploaded rows */
+        CHECK(tgpu_shade_row(&shade[0][0][0], 2, 255, 70.0f, 15.0f) == 9u);
+        CHECK(tgpu_shade_row(&shade[0][0][0], 2, 255, 30.0f, 25.0f) == 3u);
+        CHECK(tgpu_shade_row(&shade[0][0][0], 2, 5, 55.0f, 12.0f) == 5u);
+        CHECK(tgpu_trapezoid_last_row(&left) == 3 && tgpu_trapezoid_last_row(&right) == 9);
+    }
+    {
+        tgpu_trapezoid_t t;
+        memset(&t, 0, sizeof t);
+        t.shade_x = 0.5f;
+        tgpu_trapezoid_row(&t, 4, 10, 20, 2 << 16);
+        /* the row's last pixel: 2 + 0.5 * 9 */
+        CHECK(tgpu_trapezoid_last_row(&t) == 6);
+        t.shade_x = -0.5f;
+        CHECK(tgpu_trapezoid_last_row(&t) == 2);
+        tgpu_trapezoid_row(&t, 5, 10, 20, -(1 << 16));
+        CHECK(t.rows == 2 && t.y[0] == 4.0f && t.y[1] == 5.0f && t.shade[1] == -1.0f);
+        CHECK(tgpu_trapezoid_last_row(&t) == 2);
+        t.shade[0] = 900.0f;
+        CHECK(tgpu_trapezoid_last_row(&t) == 255);
+    }
+    CHECK(tgpu_shade_clut_entries(6, 1) == 16u * 256u && tgpu_shade_clut_entries(6, 0) == 7u * 256u);
+    CHECK(tgpu_shade_clut_entries(15, 1) == 16u * 256u && tgpu_shade_clut_entries(16, 1) == 32u * 256u);
+    CHECK(tgpu_shade_clut_entries(255, 1) == 256u * 256u && tgpu_shade_clut_entries(-3, 0) == 256u);
 }
 
 /* A polygon is GPU or CPU from its first Lock on; an unforeseen state after the GPU choice turns the path off once. */
@@ -2673,15 +2782,13 @@ static void test_projected_size_policy(void) {
     CHECK(engine_full_3d_distance(0.2f, ppm1440, 4.0f) == 60.0f);
     CHECK(engine_full_3d_distance(0.2f, ppm1440, 12.0f) == 180.0f);
     /* The guest multiplies the stored distance by CacheMul again. */
-    CHECK(fabs(engine_cache_min_distance(1, 0, ENGINE_PART_STATIC, 6.0f, ppm1440, 1.25f) * 1.25f -
+    CHECK(fabs(engine_cache_min_distance(1, ENGINE_PART_STATIC, 6.0f, ppm1440, 1.25f) * 1.25f -
                engine_full_3d_distance(6.0f, ppm1440, 1.25f)) < 0.01f);
-    CHECK(engine_cache_min_distance(1, 0, ENGINE_PART_SPATIAL, 6.0f, ppm1440, 0.0f) ==
+    CHECK(engine_cache_min_distance(1, ENGINE_PART_SPATIAL, 6.0f, ppm1440, 0.0f) ==
           engine_full_3d_distance(6.0f, ppm1440, 1.0f));
-    /* Meshes the CPU rasterises into the Direct3D frame, entities (animals, the player, triggers, water...) and the
-     * software renderer keep 1998's distance. */
-    CHECK(engine_cache_min_distance(1, 1, ENGINE_PART_STATIC, 6.0f, ppm1440, 1.0f) == ENGINE_CACHE_DISTANCE_ORIGINAL);
-    CHECK(engine_cache_min_distance(1, 0, ENGINE_PART_ENTITY, 6.0f, ppm1440, 1.0f) == ENGINE_CACHE_DISTANCE_ORIGINAL);
-    CHECK(engine_cache_min_distance(0, 0, ENGINE_PART_STATIC, 6.0f, ppm1440, 1.0f) == ENGINE_CACHE_DISTANCE_ORIGINAL);
+    /* Entities (animals, the player, triggers, water...) and the software renderer keep 1998's distance. */
+    CHECK(engine_cache_min_distance(1, ENGINE_PART_ENTITY, 6.0f, ppm1440, 1.0f) == ENGINE_CACHE_DISTANCE_ORIGINAL);
+    CHECK(engine_cache_min_distance(0, ENGINE_PART_STATIC, 6.0f, ppm1440, 1.0f) == ENGINE_CACHE_DISTANCE_ORIGINAL);
     /* The distance an object becomes an impostor is never beyond where it stays visible with its level's 50 m
      * Culling at 1.1x only when it is small: large objects keep 3D until their own, longer, cull distance. */
     CHECK(engine_full_3d_distance(0.5f, ppm1440, 1.0f) < 50.0f * ENGINE_OBJECT_DISTANCE_SCALE);
@@ -2738,17 +2845,16 @@ static void test_impostor_hysteresis(void) {
             float floor_d = ENGINE_CACHE_DISTANCE_ORIGINAL * muls[m];
             CHECK(back <= out && back >= floor_d);
             if (out > floor_d) CHECK(fabsf(back - fmaxf(out * 256.0f / 288.0f, floor_d)) < 0.01f);
-            CHECK(engine_cache_min_distance_held(1, 0, ENGINE_PART_STATIC, radii[a], ppm, muls[m], 1) * muls[m] - back < 0.01f);
-            CHECK(engine_cache_min_distance_held(1, 0, ENGINE_PART_STATIC, radii[a], ppm, muls[m], 0) ==
-                  engine_cache_min_distance(1, 0, ENGINE_PART_STATIC, radii[a], ppm, muls[m]));
+            CHECK(engine_cache_min_distance_held(1, ENGINE_PART_STATIC, radii[a], ppm, muls[m], 1) * muls[m] - back < 0.01f);
+            CHECK(engine_cache_min_distance_held(1, ENGINE_PART_STATIC, radii[a], ppm, muls[m], 0) ==
+                  engine_cache_min_distance(1, ENGINE_PART_STATIC, radii[a], ppm, muls[m]));
         }
     /* 4 m at 2160 lines: an impostor beyond 58.6 m, 3D again within 52.1 m; 1998's own rules ignore the band. */
     CHECK(fabsf(engine_full_3d_distance(4.0f, ppm, 1.0f) - 58.6f) < 0.1f);
     CHECK(fabsf(engine_return_3d_distance(4.0f, ppm, 1.0f) - 52.1f) < 0.1f);
     CHECK(fabsf(engine_return_3d_distance(500.0f, ppm, 1.0f) - 150.0f * 256.0f / 288.0f) < 0.01f);
-    CHECK(engine_cache_min_distance_held(1, 1, ENGINE_PART_STATIC, 4.0f, ppm, 1.0f, 1) == ENGINE_CACHE_DISTANCE_ORIGINAL);
-    CHECK(engine_cache_min_distance_held(1, 0, ENGINE_PART_ENTITY, 4.0f, ppm, 1.0f, 1) == ENGINE_CACHE_DISTANCE_ORIGINAL);
-    CHECK(engine_cache_min_distance_held(0, 0, ENGINE_PART_STATIC, 4.0f, ppm, 1.0f, 1) == ENGINE_CACHE_DISTANCE_ORIGINAL);
+    CHECK(engine_cache_min_distance_held(1, ENGINE_PART_ENTITY, 4.0f, ppm, 1.0f, 1) == ENGINE_CACHE_DISTANCE_ORIGINAL);
+    CHECK(engine_cache_min_distance_held(0, ENGINE_PART_STATIC, 4.0f, ppm, 1.0f, 1) == ENGINE_CACHE_DISTANCE_ORIGINAL);
 }
 
 /* = and - only resized the 3D view inside gameplay (CGameWnd::OnKey -> ChangeViewportSize); the view margin the
@@ -2795,7 +2901,7 @@ static void test_impostor_distance_inputs(void) {
         for (unsigned p = 0; p < sizeof values / sizeof values[0]; p++)
             for (unsigned m = 0; m < sizeof values / sizeof values[0]; m++) {
                 float d = engine_full_3d_distance(values[r], values[p], values[m]);
-                float stored = engine_cache_min_distance(1, 0, ENGINE_PART_STATIC, values[r], values[p], values[m]);
+                float stored = engine_cache_min_distance(1, ENGINE_PART_STATIC, values[r], values[p], values[m]);
                 CHECK(isfinite(d) && d >= ENGINE_FULL_3D_MIN && d <= ENGINE_CACHE_DISTANCE_ORIGINAL * 1e6f + 1.0f);
                 CHECK(isfinite(stored) && stored > 0.0f);
             }
@@ -2817,7 +2923,7 @@ static void test_impostor_decision(void) {
     for (unsigned a = 0; a < sizeof radii / sizeof radii[0]; a++) {
         float r = radii[a], new_d = engine_full_3d_distance(r, ppm, 1.0f), old_d = legacy_full_3d_distance(r, ppm, 1.0f);
         engine_partition_t p = cacheable_mesh(r, 1.0f);
-        engine_cache_settings_t now = { 1, 8.55f, 0.085f * 0.085f, engine_cache_min_distance(1, 0, ENGINE_PART_STATIC, r, ppm, 1.0f) };
+        engine_cache_settings_t now = { 1, 8.55f, 0.085f * 0.085f, engine_cache_min_distance(1, ENGINE_PART_STATIC, r, ppm, 1.0f) };
         engine_cache_settings_t was = now;
         float between = (new_d + old_d) * 0.5f - r;
         float inside = 0.95f * new_d - r, beyond = new_d + 1.0f;
@@ -2834,7 +2940,7 @@ static void test_impostor_decision(void) {
     }
     /* What the image cache cannot draw stays out at any distance, as does anything the level or its movement forbids. */
     for (float far_m = 25.0f; far_m <= 5000.0f; far_m *= 2.0f) {
-        engine_cache_settings_t c = { 1, 8.55f, 0.085f * 0.085f, engine_cache_min_distance(1, 0, ENGINE_PART_STATIC, 4.0f, ppm, 1.0f) };
+        engine_cache_settings_t c = { 1, 8.55f, 0.085f * 0.085f, engine_cache_min_distance(1, ENGINE_PART_STATIC, 4.0f, ppm, 1.0f) };
         engine_partition_t p = cacheable_mesh(4.0f, 1.0f);
         p.flags &= ~PARTITION_CACHEABLE;
         CHECK(engine_cache_refusal(&p, &c, far_m * far_m) == CACHE_REFUSED_NOT_CACHEABLE);
@@ -2853,13 +2959,12 @@ static void test_impostor_decision(void) {
         p.flags &= ~PARTITION_CACHEABLE_VOLUME;
         CHECK(engine_cache_refusal(&p, &c, far_m * far_m) == CACHE_REFUSED_VOLUME);
     }
-    /* Entities, meshes the CPU draws and the software renderer keep 1998's distance, however small the object. */
-    CHECK(engine_cache_min_distance(1, 0, ENGINE_PART_ENTITY, 16.0f, ppm, 1.0f) == ENGINE_CACHE_DISTANCE_ORIGINAL);
-    CHECK(engine_cache_min_distance(1, 1, ENGINE_PART_SPATIAL, 16.0f, ppm, 1.0f) == ENGINE_CACHE_DISTANCE_ORIGINAL);
-    CHECK(engine_cache_min_distance(0, 0, ENGINE_PART_STATIC, 16.0f, ppm, 1.0f) == ENGINE_CACHE_DISTANCE_ORIGINAL);
+    /* Entities and the software renderer keep 1998's distance, however small the object. */
+    CHECK(engine_cache_min_distance(1, ENGINE_PART_ENTITY, 16.0f, ppm, 1.0f) == ENGINE_CACHE_DISTANCE_ORIGINAL);
+    CHECK(engine_cache_min_distance(0, ENGINE_PART_STATIC, 16.0f, ppm, 1.0f) == ENGINE_CACHE_DISTANCE_ORIGINAL);
     /* The guest multiplies the stored distance by CacheMul again: the product is the distance of the policy. */
     for (float mul = 0.5f; mul <= 8.0f; mul *= 2.0f)
-        CHECK(fabsf(engine_cache_min_distance(1, 0, ENGINE_PART_STATIC, 6.0f, ppm, mul) * mul -
+        CHECK(fabsf(engine_cache_min_distance(1, ENGINE_PART_STATIC, 6.0f, ppm, mul) * mul -
                     engine_full_3d_distance(6.0f, ppm, mul)) < 0.01f);
 }
 
@@ -2980,8 +3085,9 @@ static void test_store_only_polygon_callers(void) {
         0x0056F400u, 0x005BF090u, 0x005BFFD0u, 0x00571A30u, 0x005C2F10u, 0x005C37B0u,
         0x00567A90u, 0x005B5010u, 0x005B3E10u, 0x005C1FE0u,
         0x00569A20u, 0x005B6E30u, 0x005B7960u,
+        0x005705D0u, 0x005C0DE0u, 0x00572560u, 0x005C3E00u, 0x005C4930u,
     };
-    const uint32_t others[] = { 0u, 0x0057B7B0u, 0x0057DB50u, 0x00560666u, 0x005D3340u, 0x00641A40u, 0x0055F540u,
+    const uint32_t others[] = { 0x00573320u, 0x00575850u, 0x005705D1u, 0u, 0x0057B7B0u, 0x0057DB50u, 0x00560666u, 0x005D3340u, 0x00641A40u, 0x0055F540u,
                                 0x0057C981u, 0x0057C97Fu, 0x00503400u, 0x005668C0u, 0x00568EF0u, 0x005B67E0u, 0x00567A91u, 0x005B5011u,
                                 0x005D66F0u, 0x005D5E70u, 0x00571A31u, 0x0056F3FFu, 0x0063C5F0u, 0x0063DA50u };
     for (int i = 0; i < CPU_POLYGON_STORE_ONLY_CALLERS; i++) CHECK(cpu_polygon_store_only_caller(store_only[i]) == i);
@@ -3256,7 +3362,10 @@ static void test_polygon_spans(void) {
           cpu_polygon_span(0x005C37B0u) == 0x0063C5F0u);
     CHECK(cpu_polygon_span(0x0056F400u) == 0x0063DA50u && cpu_polygon_span(0x005BF090u) == 0x0063DA50u &&
           cpu_polygon_span(0x005BFFD0u) == 0x0063DA50u);
-    CHECK(cpu_polygon_span(0x005C1FE0u) == 0x0063F360u);
+    CHECK(cpu_polygon_span(0x005C1FE0u) == 0x0063F360u && cpu_polygon_span(0x005705D0u) == 0x0063F360u &&
+          cpu_polygon_span(0x005C0DE0u) == 0x0063F360u);
+    CHECK(cpu_polygon_span(0x00572560u) == 0x0063DE90u && cpu_polygon_span(0x005C3E00u) == 0x0063DE90u &&
+          cpu_polygon_span(0x005C4930u) == 0x0063DE90u);
     CHECK(cpu_polygon_span(0x00569A20u) == 0x0063E900u && cpu_polygon_span(0x005B7960u) == 0x0063E900u);
     CHECK(cpu_polygon_span(0x00401000u) == 0u);
     CHECK(cpu_polygon_store_only_caller(0x005D66F0u) == -1 && cpu_polygon_store_only_caller(0x0057DB50u) == -1);
@@ -4974,6 +5083,7 @@ int main(void) {
     test_coverage_selection();
     test_texture_gpu();
     test_texture_gpu_rows();
+    test_gouraud_gpu();
     test_texture_gpu_session();
     test_texture_gpu_run();
     test_texture_gpu_bump();

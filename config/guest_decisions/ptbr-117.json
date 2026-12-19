@@ -229,6 +229,12 @@
    "to": "00737050",
    "category": "PROVED_CHANGED_EQUIVALENT",
    "evidence": "CPipelineHeap::darpolyPolygons {count, data}: CRenderShape reads the count at [0x732f2c] and the data at [0x732f30] in 116 (0x0051B8C9..0x0051B8DB, dec at 0x0051BCD5); ptbr-117 reads [0x73704c] and [0x737050] at 0x00500CA3..0x00500CAB with the dec at 0x00500EBA; the count maps to 0x0073704C, so the data word is the next dword"
+  },
+  {
+   "va": "0051CF90",
+   "to": "005045C0",
+   "category": "PROVED_CHANGED_EQUIVALENT",
+   "evidence": "the terrain's CRenderShape::Render: same frame (7 arguments, ret 0x1C), the same test for hardware polygons ([0x006D503A], [0x006D4FB9], settings +0x3B and +0x39, shape flag 0x10000), the iterator at [ebp-0x90] and the polygon count taken back by 'dec [0x0073704C]'; the growth of the polygon arrays is inlined and registers are allocated differently"
   }
  ]
 }

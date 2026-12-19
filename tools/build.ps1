@@ -376,10 +376,6 @@ if ($forwarded -notcontains '--game' -and -not $env:TRESPASSER_GAME_DIR) {
 # The development run always carries the performance telemetry; it is not part of any packaged launch.
 if ($forwarded -notcontains '--perf-log') { $forwarded = @('--perf-log') + $forwarded }
 $runArguments = @('--run', '--log-file', $script:RunLogPath) + $forwarded
-# Paths checked headless that still need sessions in the game before they become the default: on in this development run
-# only, in this process's environment. A variable already set (0 turns a path off) is left as it is.
-$developmentPaths = [ordered]@{ JPT_GPU_SHADE = '1'; JPT_REPLAY_THREAD = '1' }
-$developmentSet = @($developmentPaths.Keys | Where-Object { -not [Environment]::GetEnvironmentVariable($_) })
 $quiet = -not $VerboseRuntime
 $code = $null
 $startError = $null
@@ -389,10 +385,6 @@ if ($quiet) { Write-Host 'Run output goes to the log only; -VerboseRuntime shows
 $quotedArguments = @($runArguments | ForEach-Object {
     if ($_ -eq '' -or $_ -match '[\s"]') { '"' + ($_ -replace '(\\*)"', '$1$1\"' -replace '(\\+)$', '$1$1') + '"' } else { $_ }
 })
-foreach ($name in $developmentSet) { [Environment]::SetEnvironmentVariable($name, $developmentPaths[$name]) }
-$pathStates = ($developmentPaths.Keys | ForEach-Object { "$_=$([Environment]::GetEnvironmentVariable($_))" }) -join ', '
-Add-RunLog "development paths for this run: $pathStates"
-Write-Host "Development paths for this run: $pathStates"
 Add-RunLog "> $hostExe $($quotedArguments -join ' ')"
 Add-RunLog '--- trespasser_recomp.exe appends to this file from here until it exits ---'
 Suspend-RunLog
@@ -413,7 +405,6 @@ try {
 }
 catch { $startError = $_ }
 finally {
-    foreach ($name in $developmentSet) { [Environment]::SetEnvironmentVariable($name, $null) }
     Pop-Location
     Resume-RunLog
 }

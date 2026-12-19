@@ -18,10 +18,12 @@
 #include "ddraw/d3d_translate.h"
 #include "ddraw/ddraw_compat.h"
 #include "ddraw/renderer_backend.h"
+#include "ddraw/target_sync.h"
 #include "ce_effects.h"
 #include "jpt_config.h"
 #include "render_host.h"
 #include "texture_gpu_policy.h"
+#include "near_wall_cases.h"
 #include "terrain_material_fixture.h"
 #include "vertex_shade_cases.h"
 
@@ -1005,6 +1007,193 @@ static void test_texture_polygon(void) {
     CHECK(near565(at(250, 70, LEGACY_W), 0, 0, 0), "the bump polygon spilled past its edge");
 }
 
+/* The Gouraud-lit primitive: the texel through the CLUT row its trapezoid's plane gives the pixel, a ramp across one
+ * trapezoid and two trapezoids side by side over the same rows (two triangles of a fan). */
+static void test_gouraud_polygon(void) {
+    static uint8_t texels[64];
+    static uint16_t clut[4u * TGPU_CLUT_ENTRIES];
+    static const uint16_t colours[4] = { 0x001F, 0x07E0, 0xF800, 0xFFFF };
+    gpu_texture_polygon_t p;
+    for (unsigned i = 0; i < 64; i++) texels[i] = 3;
+    for (unsigned r = 0; r < 4; r++) clut[r * TGPU_CLUT_ENTRIES + 3u] = colours[r];
+    CHECK(open_frame(LEGACY_W, LEGACY_H, 0xFF000000u), "no frame opened for the Gouraud polygons");
+    polygon_box(&p, 40.0f, 130.0f, 120.0f, 190.0f);
+    p.kind = GPU_POLYGON_GOURAUD;
+    p.texels = texels, p.texel_bytes = sizeof texels;
+    p.clut = clut, p.clut_entries = TGPU_CLUT_ENTRIES;
+    CHECK(d3d11_seam_texture_polygon_prepare(&p) == GPU_POLYGON_READY, "the Gouraud polygon was refused");
+    p.clut_entries = 4u * TGPU_CLUT_ENTRIES;
+    p.shades = 1;
+    p.shade[0][0][0] = 0.0f, p.shade[0][0][1] = 59.0f, p.shade[0][0][2] = 0.0f, p.shade[0][0][3] = 0.0f;
+    p.shade[0][1][0] = p.shade[0][1][1] = 80.0f;
+    p.shade[0][2][0] = 0.5f, p.shade[0][2][1] = 0.05f;
+    CHECK(d3d11_seam_texture_polygon(&p), "the Gouraud polygon was not drawn");
+
+    polygon_box(&p, 160.0f, 130.0f, 240.0f, 190.0f);
+    p.kind = GPU_POLYGON_GOURAUD;
+    p.texels = texels, p.texel_bytes = sizeof texels;
+    p.clut = clut, p.clut_entries = TGPU_CLUT_ENTRIES;
+    CHECK(d3d11_seam_texture_polygon_prepare(&p) == GPU_POLYGON_READY, "the fan polygon was refused");
+    p.clut_entries = 4u * TGPU_CLUT_ENTRIES;
+    p.shades = 2;
+    p.shade[0][0][1] = p.shade[1][0][1] = 59.0f;
+    p.shade[0][1][0] = p.shade[0][1][1] = 40.0f;
+    p.shade[0][2][0] = 1.0f;
+    p.shade[1][0][2] = p.shade[1][0][3] = 40.0f;
+    p.shade[1][1][0] = p.shade[1][1][1] = 80.0f;
+    p.shade[1][2][0] = 3.0f;
+    CHECK(d3d11_seam_texture_polygon(&p), "the fan polygon was not drawn");
+    p.shades = 0;
+    CHECK(d3d11_seam_texture_polygon_prepare(&p) == GPU_POLYGON_READY && !d3d11_seam_texture_polygon(&p),
+          "a Gouraud polygon without trapezoids was drawn");
+
+    CHECK(read_all(LEGACY_W, LEGACY_H), "the scene could not be read after the Gouraud polygons");
+    CHECK(near565(at(45, 160, LEGACY_W), 0, 0, 255), "row 0 at the ramp's start %04X", at(45, 160, LEGACY_W));
+    CHECK(near565(at(55, 160, LEGACY_W), 0, 255, 0), "row 1 at x 15 %04X", at(55, 160, LEGACY_W));
+    CHECK(near565(at(75, 160, LEGACY_W), 255, 0, 0), "row 2 at x 35 %04X", at(75, 160, LEGACY_W));
+    CHECK(near565(at(115, 160, LEGACY_W), 255, 255, 255), "the last row clamps the ramp's end %04X", at(115, 160, LEGACY_W));
+    CHECK(near565(at(170, 160, LEGACY_W), 0, 255, 0), "the left trapezoid's row %04X", at(170, 160, LEGACY_W));
+    CHECK(near565(at(230, 160, LEGACY_W), 255, 255, 255), "the right trapezoid's row %04X", at(230, 160, LEGACY_W));
+    CHECK(near565(at(130, 160, LEGACY_W), 0, 0, 0), "the Gouraud polygon spilled past its edge");
+}
+
+/* A white polygon of 40 by 20 whose depth runs from left to right. */
+static void deep_polygon(uint32_t kind, float l, float t, int tested, float left, float right) {
+    static uint8_t texels[64], table[TGPU_BUMP_TABLE_BYTES];
+    static uint16_t clut[TGPU_CLUT_ENTRIES], bump_texels[64];
+    gpu_texture_polygon_t p;
+    for (unsigned i = 0; i < TGPU_CLUT_ENTRIES; i++) clut[i] = 0xFFFF;
+    polygon_box(&p, l, t, l + 40.0f, t + 20.0f);
+    p.kind = kind;
+    p.texels = texels, p.texel_bytes = sizeof texels;
+    p.clut = clut, p.clut_entries = TGPU_CLUT_ENTRIES;
+    if (kind == GPU_POLYGON_BUMP) {
+        p.texels = (const uint8_t*)bump_texels, p.texel_bytes = sizeof bump_texels;
+        p.bump_table = table;
+        p.clut_entries = tgpu_bump_clut_entries(table);
+    } else if (kind == GPU_POLYGON_GOURAUD) {
+        p.shades = 1;
+        p.shade[0][0][1] = 19.0f;
+        p.shade[0][1][0] = p.shade[0][1][1] = 40.0f;
+    }
+    p.depth_test = tested;
+    p.depth[0] = p.depth[3] = left;
+    p.depth[1] = p.depth[2] = right;
+    CHECK(d3d11_seam_texture_polygon_prepare(&p) == GPU_POLYGON_READY && d3d11_seam_texture_polygon(&p), "polygon of kind %u was not drawn", kind);
+}
+
+/* Software polygons against the scene's depth, as GPU polygons of each kind and as a box of CPU pixels: a blue wall at
+ * depth 0.5 covers the left half of the screen, nothing the right one. */
+static void test_polygon_depth(void) {
+    enum { BOX_W = 60, BOX_H = 20 };
+    static uint32_t packed[BOX_W * BOX_H];
+    const jpt_render_rect_t wall_box = { 20, 160, BOX_W, BOX_H }, open_box = { 200, 160, BOX_W, BOX_H };
+    const uint16_t codes[3] = { tsync_depth_code(0.25f), tsync_depth_code(0.75f), TSYNC_DEPTH_PASS };
+    jpt_render_state_t st = flat_state();
+    uint32_t w = 0, h = 0;
+    st.z_enable = st.z_write = 1;
+    st.z_func = CMP_GREATEREQUAL;
+    for (unsigned y = 0; y < BOX_H; y++)
+        for (unsigned x = 0; x < BOX_W; x++) packed[y * BOX_W + x] = y < 4 ? 0u : (uint32_t)codes[x / 20u] << 16 | 0xF800u;
+    CHECK(open_frame(LEGACY_W, LEGACY_H, 0xFF000000u), "no frame opened for the depth of polygons");
+    d3d11_seam_target_size(&w, &h);
+    draw_quad(&st, 0.0f, 0.0f, (float)w / 2.0f, (float)h, 0xFF0000FFu);
+    for (uint32_t kind = GPU_POLYGON_TEXTURE; kind <= GPU_POLYGON_GOURAUD; kind++) {
+        const float top = 20.0f + 40.0f * (float)kind;
+        deep_polygon(kind, 20.0f, top, 1, 0.25f, 0.75f);
+        deep_polygon(kind, 80.0f, top, 0, 0.25f, 0.25f);
+        deep_polygon(kind, 200.0f, top, 1, 0.25f, 0.25f);
+    }
+    deep_polygon(GPU_POLYGON_TEXTURE, 20.0f, 130.0f, 1, 0.1f, 4.0f);
+    CHECK(d3d11_seam_overlay_depth(packed, BOX_W, &wall_box, LEGACY_W, LEGACY_H) &&
+              d3d11_seam_overlay_depth(packed, BOX_W, &open_box, LEGACY_W, LEGACY_H),
+          "a box of pixels with depth was refused");
+    CHECK(!d3d11_seam_overlay_depth(packed, BOX_W - 1, &wall_box, LEGACY_W, LEGACY_H), "a short pitch was accepted");
+    CHECK(read_all(LEGACY_W, LEGACY_H), "the scene could not be read after the polygons with depth");
+    for (uint32_t kind = GPU_POLYGON_TEXTURE; kind <= GPU_POLYGON_GOURAUD; kind++) {
+        const unsigned y = 30u + 40u * kind;
+        CHECK(near565(at(30, y, LEGACY_W), 0, 0, 255), "kind %u shows through the wall (%04X)", kind, at(30, y, LEGACY_W));
+        CHECK(near565(at(50, y, LEGACY_W), 255, 255, 255), "kind %u in front of the wall is hidden (%04X)", kind, at(50, y, LEGACY_W));
+        CHECK(near565(at(90, y, LEGACY_W), 255, 255, 255), "kind %u without a depth test is hidden (%04X)", kind, at(90, y, LEGACY_W));
+        CHECK(near565(at(220, y, LEGACY_W), 255, 255, 255), "kind %u over nothing is hidden (%04X)", kind, at(220, y, LEGACY_W));
+    }
+    CHECK(near565(at(21, 140, LEGACY_W), 0, 0, 255) && near565(at(30, 140, LEGACY_W), 255, 255, 255) && near565(at(58, 140, LEGACY_W), 255, 255, 255),
+          "a polygon that reaches the eye loses its depth away from it (%04X, %04X, %04X)", at(21, 140, LEGACY_W), at(30, 140, LEGACY_W),
+          at(58, 140, LEGACY_W));
+    CHECK(near565(at(30, 170, LEGACY_W), 0, 0, 255), "pixels behind the wall show through it (%04X)", at(30, 170, LEGACY_W));
+    CHECK(near565(at(50, 170, LEGACY_W), 255, 0, 0) && near565(at(70, 170, LEGACY_W), 255, 0, 0),
+          "pixels in front of the wall are hidden (%04X, %04X)", at(50, 170, LEGACY_W), at(70, 170, LEGACY_W));
+    CHECK(near565(at(70, 161, LEGACY_W), 0, 0, 255), "unwritten pixels were drawn (%04X)", at(70, 161, LEGACY_W));
+    CHECK(near565(at(210, 170, LEGACY_W), 255, 0, 0) && near565(at(250, 170, LEGACY_W), 255, 0, 0), "pixels over nothing are hidden (%04X, %04X)",
+          at(210, 170, LEGACY_W), at(250, 170, LEGACY_W));
+
+    /* None of it wrote depth: the scene at the wall's own depth covers it all. */
+    draw_quad(&st, 0.0f, 0.0f, (float)w, (float)h, 0xFF00FF00u);
+    CHECK(read_all(LEGACY_W, LEGACY_H), "the scene could not be read again");
+    CHECK(near565(at(50, 30, LEGACY_W), 0, 255, 0) && near565(at(70, 170, LEGACY_W), 0, 255, 0), "the polygons wrote depth (%04X, %04X)",
+          at(50, 30, LEGACY_W), at(70, 170, LEGACY_W));
+}
+
+/* A wall reaching past the camera hides what is behind it as the game's own fan, as ground and as a host-drawn mesh. */
+static void test_near_wall(void) {
+    static const char* const how[] = { "the game's fan", "the terrain mesh", "a mesh instance" };
+    jpt_render_state_t st = flat_state();
+    const jpt_terrain_mesh_t ground = nw_terrain();
+    st.z_enable = st.z_write = 1;
+    st.z_func = CMP_GREATEREQUAL;
+    for (unsigned path = 0; path < 3; path++) {
+        jpt_render_vertex_t v[4];
+        int drawn;
+        CHECK(open_frame(LEGACY_W, LEGACY_H, 0xFF000000u), "no frame opened for a near wall");
+        if (path == 0) {
+            nw_fan(v);
+            drawn = d3d11_seam_draw(&st, JPT_PRIM_TRIANGLEFAN, v, 4, NULL, 0);
+        } else if (path == 1) {
+            const jpt_terrain_draw_t d = nw_terrain_draw();
+            drawn = d3d11_seam_terrain_mesh(&ground) && d3d11_seam_terrain_draw(&st, &d);
+        } else {
+            jpt_mesh_gpu_vertex_t corners[4];
+            jpt_mesh_gpu_instance_t instance;
+            jpt_mesh_gpu_draw_t d;
+            uint32_t colours[8];
+            const jpt_mesh_gpu_store_t store = { NW_SERIAL, corners, 4, nw_indices, 6 };
+            memset(corners, 0, sizeof corners);
+            memset(&instance, 0, sizeof instance);
+            memset(&d, 0, sizeof d);
+            for (unsigned i = 0; i < 4; i++) {
+                memcpy(&corners[i].x, nw_points + 3u * i, 3 * sizeof(float));
+                corners[i].corner = i;
+                corners[i].plane[3] = 1.0f;
+                colours[2 * i] = NW_WALL;
+                colours[2 * i + 1] = 0;
+            }
+            for (unsigned i = 0; i < 3; i++) instance.row[i][i] = 1.0f;
+            d.frame = NW_SERIAL;
+            d.instances = &instance;
+            d.instance_total = d.instance_count = 1;
+            d.colours = colours;
+            d.colour_total = 4;
+            memcpy(d.projection, nw_projection, sizeof d.projection);
+            d.depth_cap = NW_LIMIT;
+            d.depth_scale = d.scale_x = d.scale_y = 1.0f;
+            d.near_y = NW_NEAR;
+            d.far_y = 1000.0f;
+            d.fog_slot = JPT_TERRAIN_NO_FOG;
+            d.index_count = 6;
+            drawn = d3d11_seam_mesh_draw(&st, &store, &d);
+        }
+        CHECK(drawn, "%s was refused", how[path]);
+        nw_behind(v);
+        CHECK(d3d11_seam_draw(&st, JPT_PRIM_TRIANGLEFAN, v, 4, NULL, 0), "the picture behind %s was refused", how[path]);
+        CHECK(read_all(LEGACY_W, LEGACY_H), "the near wall could not be read");
+        for (unsigned i = 0; i < NW_PIXELS; i++) {
+            const uint16_t got = at(nw_pixels[i].x, 120, LEGACY_W);
+            CHECK(nw_pixels[i].wall ? near565(got, 255, 255, 255) : near565(got, 255, 0, 0), "%s at sx %u: %04X, expected the %s",
+                  how[path], nw_pixels[i].x, got, nw_pixels[i].wall ? "wall" : "picture behind it");
+        }
+    }
+}
+
 static void test_texture_filtering(void) {
     const unsigned point = grey_pixels(D3DR_FILTER_POINT, TFILTER_LINEAR);
     const unsigned bilinear = grey_pixels(D3DR_FILTER_BILINEAR, TFILTER_POINT);
@@ -1127,6 +1316,8 @@ static void test_render_thread(void) {
     test_scene_layers();
     test_video();
     test_texture_polygon();
+    test_gouraud_polygon();
+    test_polygon_depth();
     test_shaded_vertices();
     d3d11_seam_stop();
 }
@@ -1196,6 +1387,8 @@ int main(int argc, char** argv) {
     test_scene_layers();
     test_video();
     test_texture_polygon();
+    test_gouraud_polygon();
+    test_polygon_depth();
     test_shaded_vertices();
     d3d11_seam_texture_destroy(green);
     CHECK(!d3d11_seam_texture_alive(green), "a destroyed texture is alive");
@@ -1208,6 +1401,8 @@ int main(int argc, char** argv) {
     CHECK(!d3d11_seam_texture_alive(green), "a handle of the previous run is alive");
     white = solid_texture(4, 4, 0xFFFFFFFFu, 1, 0);
     test_fog_and_sky(white);
+    test_polygon_depth();
+    test_near_wall();
     test_state_changes();
     test_water();
     test_ambient_occlusion();

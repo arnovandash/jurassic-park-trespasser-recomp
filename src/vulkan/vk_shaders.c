@@ -7,6 +7,8 @@
 
 JPT_STATIC_ASSERT((int)JPT_VK_SHADER_COUNT == (int)JPT_VK_SH_COUNT &&
                       (int)JPT_VK_SPV_TERRAIN_VERT == (int)JPT_VK_SH_TERRAIN_VERT &&
+                      (int)JPT_VK_SPV_POLY_GOURAUD_FRAG == (int)JPT_VK_SH_POLY_GOURAUD_FRAG &&
+                      (int)JPT_VK_SPV_COPY_CPU_DEPTH_FRAG == (int)JPT_VK_SH_COPY_CPU_DEPTH_FRAG &&
                       (int)JPT_VK_SPV_FIXED_BL_FRAG == (int)JPT_VK_SH_FIXED_BL_FRAG &&
                       (int)JPT_VK_SPV_LIT_BL_FRAG == (int)JPT_VK_SH_LIT_BL_FRAG,
                   vk_shader_bundle_ids);

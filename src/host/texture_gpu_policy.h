@@ -6,10 +6,12 @@
 /* The perspective-textured primitive (TTexturePerspective, SelfMod 0x0063D020) as a GPU polygon: one row of its
  * DrawSubtriangle and the arithmetic its pixel shader repeats. */
 
-/* The left edge of the scanline walk (pscan): 16.16 x, its own remainder, and u/z, v/z, 1/z at pixel x. */
+/* The left edge of the scanline walk (pscan): 16.16 x, its own remainder, u/z, v/z, 1/z at pixel x and, for the
+ * Gouraud span, the 16.16 CLUT row there. */
 typedef struct {
     int32_t fx, rem;
     float uz, vz, wz;
+    int32_t shade;
 } tgpu_scan_t;
 
 /* One row of the trapezoid (pdtri). */
@@ -17,11 +19,14 @@ typedef struct {
     int32_t y, y_end, line, len, dlen;
 } tgpu_rows_t;
 
-/* What each row adds to the edge, and the extra that a remainder carry adds. */
+/* What each row adds to the edge, and the extra that a remainder carry adds. The Gouraud span also carries on a
+ * remainder of exactly 0x10000 (jl where the textured span has jle). */
 typedef struct {
     int32_t fx_inc, rem_inc;
     float step[3], carry[3];
     int32_t line_pixels;
+    int32_t shade_inc, shade_carry;
+    int carry_at_limit;
 } tgpu_steps_t;
 
 typedef struct {
@@ -104,6 +109,25 @@ tgpu_run_t tgpu_run_action(int locked, int run_active, int lock_untouched, int r
 /* CLUT entries the table can reach: (largest intensity + 1) rows. */
 uint32_t tgpu_bump_clut_entries(const uint8_t table[TGPU_BUMP_TABLE_BYTES]);
 uint32_t tgpu_bump_clut_index(uint32_t texel, uint32_t theta, const uint8_t table[TGPU_BUMP_TABLE_BYTES]);
+
+/* The Gouraud-lit perspective span (SelfMod 0x0063E900): pixel = clut[((I >> 16) & 0xFF) * 256 + texel], I the 16.16
+ * CLUT row at the row's first pixel plus a constant per pixel. Each DrawSubtriangle call is one trapezoid, affine in
+ * I; it is kept by its first and last drawn rows. */
+typedef struct {
+    int rows;
+    float y[2], left[2], right[2], shade[2]; /* right: past the last pixel; shade in CLUT rows */
+    float shade_x;
+} tgpu_trapezoid_t;
+void tgpu_trapezoid_row(tgpu_trapezoid_t* t, int32_t y, int32_t x0, int32_t x1, int32_t shade);
+/* The trapezoid for the shader, in pixels from (origin_x, origin_y): rows and edges, then I at the origin, per x, per y. */
+void tgpu_trapezoid_shade(const tgpu_trapezoid_t* t, float origin_x, float origin_y, float out[3][4]);
+/* The largest CLUT row the trapezoid's corner pixels reach, at least 0. */
+int32_t tgpu_trapezoid_last_row(const tgpu_trapezoid_t* t);
+/* The CLUT row the shader gives pixel (qx, qy): the trapezoid holding it (else the nearest), clamped to [0, last_row];
+ * shade holds count trapezoids of 12 floats as tgpu_trapezoid_shade writes them. */
+uint32_t tgpu_shade_row(const float* shade, uint32_t count, uint32_t last_row, float qx, float qy);
+/* CLUT entries uploaded for rows [0, last_row]: whole groups of 16 rows when readable is 1 for them. */
+uint32_t tgpu_shade_clut_entries(int32_t last_row, int group_readable);
 
 /* The texel and CLUT caches of the GPU path. A texture is identified by its address and size and re-checked by hash
  * once per frame; a CLUT by its address and its 256 entries. Device and level changes empty both. */

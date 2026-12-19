@@ -298,6 +298,11 @@ static void TestHostRecovery() {
     CHECK(textures < renderer_backend && renderer_backend < sdl_backend && sdl_backend < context && context < renderer && renderer < closed &&
           closed != std::string::npos);
 
+    const std::string shut = Between(host, "void LauncherHost::Close()", "\n}\n");
+    const size_t native = shut.find("NativeWindow()"), hidden = shut.find("SDL_HideWindow(window_)"), released = shut.find("ReleaseWindow()"),
+                 quit = shut.find("SDL_Quit()"), left = shut.find("RemoveLeftWindow(native)");
+    CHECK(native < hidden && hidden < released && released < quit && quit < left && left != std::string::npos);
+
     const std::string launcher = Source("launcher/launcher.cpp");
     const std::string retry = Between(launcher, "bool RetryWithSoftware(", "    bool Ready() const");
     const size_t reset = retry.find("launcher_.reset()"), icons = retry.find("page_icons_.clear()"), close = retry.find("host_.Close()"),

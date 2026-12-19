@@ -42,6 +42,7 @@
 #include "linux_user32.h"
 #include "minimap.h"
 #include "early_transparent.h"
+#include "scene_walk.h"
 #include "polygon_partition.h"
 #include "geometry_kernels.h"
 #include "polygon_sort.h"
@@ -231,6 +232,16 @@ static void geometry_summary(void) {
              st.calls, st.native, st.native ? (double)st.points / (double)st.native : 0.0, st.lifted);
 }
 
+static void walk_summary(void) {
+    scene_walk_stats_t st;
+    scene_walk_stats(&st);
+    if (!st.calls) return;
+    host_log("renderer",
+             "walk over the scene's partitions (sub_00519B20): %llu calls, %llu left to the lifted body | native: %llu hidden, "
+             "%llu out of range, %llu empty, %llu out of sight, %llu accepted",
+             st.calls, st.retail, st.hidden, st.out_of_range, st.empty, st.out_of_sight, st.accepted);
+}
+
 static void sort_summary(void) {
     polygon_sort_stats_t st;
     polygon_sort_stats(&st);
@@ -280,6 +291,7 @@ int lx_features_start(const jpt_config_t* cfg, const char* game_dir, const char*
         l10n_set_user_folder("D:\\");
         lx_text_set_codepage(jpt_l10n_display_codepage());
     }
+    engine_world_detail_set_gpu_meshes(lx_d3d_draws_meshes() && !engine_limits_original());
     guest_features_configure(cfg);
     cheats_start(cfg->cheat);
     minimap_configure(cfg->minimap);
@@ -292,6 +304,7 @@ int lx_features_start(const jpt_config_t* cfg, const char* game_dir, const char*
     }
     terrain_quality_install();
     stable_terrain_install(lx_d3d_hardware() ? lx_d3d_draw_terrain : NULL, texhw_terrain_lights);
+    stable_terrain_install_lists(GSUB(0x0049CE90));
     stable_terrain_set_scene_target(lx_d3d_scene_surface);
     lx_d3d_set_draw_skip(stable_terrain_skip_draw);
     engine_limits_install(lx_d3d_hardware(), cfg->texture_filter != JPT_FILTER_ORIGINAL);
@@ -327,6 +340,7 @@ void lx_features_stop(void) {
     early_transparent_summary();
     sort_summary();
     geometry_summary();
+    walk_summary();
     span_kernels_uninstall();
     guest_features_stop();
     lx_d3d_guest_remove();

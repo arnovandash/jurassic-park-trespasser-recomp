@@ -97,6 +97,30 @@ void tsync_overlay_box(const uint8_t* copy, long pitch, uint16_t* reference, uns
 void tsync_fill_unwritten(uint8_t* copy, long pitch, uint16_t* reference, unsigned width, const d3dt_rect_t* r,
                           const uint16_t* gpu, size_t gpu_pitch_pixels);
 
+/* Where a software polygon sits in depth, so its pixels can be tested against the scene's depth when the GPU takes them:
+ * its outline and the plane through its vertices' depths (the Direct3D depth, nearer is greater). count 0: every pixel
+ * of box passes (text, a polygon without depth). */
+#define TSYNC_SHAPE_VERTICES 16u
+#define TSYNC_DEPTH_PASS 0xFFFFu
+typedef struct {
+    d3dt_rect_t box;
+    unsigned count;
+    float x[TSYNC_SHAPE_VERTICES], y[TSYNC_SHAPE_VERTICES];
+    float plane[3], low, high; /* plane: at (0, 0), per pixel x, per row */
+} tsync_shape_t;
+
+/* 1 when the shape has depth; otherwise (no vertices, too many, a depth not above 0) it is a box that always passes. */
+int tsync_shape_make(tsync_shape_t* s, const d3dt_rect_t* box, const float* x, const float* y, const float* depth, unsigned count);
+/* A depth in 16 bits: 1 to 0xFFFE, rounded to the nearer; TSYNC_DEPTH_PASS is the nearest depth there is. The shaders
+ * decode it as tsync_depth_decode does. */
+uint16_t tsync_depth_code(float depth);
+float tsync_depth_decode(uint16_t code);
+/* The code of every pixel of box (packed rows), the last shape over a pixel giving it; TSYNC_DEPTH_PASS outside all. */
+void tsync_shape_codes(uint16_t* codes, const d3dt_rect_t* box, const tsync_shape_t* shapes, unsigned count);
+/* Overlay texels (tsync_overlay_box) to code << 16 | RGB565, 0 where the CPU wrote nothing, and back. */
+void tsync_depth_pack(uint32_t* texels, const uint16_t* codes, size_t count);
+void tsync_depth_unpack(uint32_t* texels, size_t count);
+
 /* The parts of a Lock already captured for CPU polygons, in tiles, so a later polygon of the same Lock captures only
  * what no earlier one may have written. */
 #define TSYNC_TILE 32

@@ -59,12 +59,17 @@ const char d3d11_shader_source[] =
     "  nointerpolation uint layer : TEXCOORD1;\n"
     "  noperspective float rhw : TEXCOORD2;\n"
     "};\n"
+    /* Clip-space z of a TL vertex. The game stores min(rhw, 0.99): held at the limit, a corner within 10 cm of the camera
+     * would push the whole polygon away, so it gets its own rhw back and the viewport limits each pixel. */
+    "float clip_depth(float2 zw, float w) {\n"
+    "  return zw.x >= 0.9899 && zw.y > zw.x ? zw.x / 0.99 : saturate(zw.x) * w;\n"
+    "}\n"
     /* Pre-transformed vertices: Direct3D 6 pixel centres are integers, D3D11's are at +0.5. */
     "PSIn vs_tl(VSIn v) {\n"
     "  PSIn o;\n"
     "  float w = v.pos.w > 1e-20 ? 1.0 / v.pos.w : 1.0;\n"
     "  float2 ndc = float2((v.pos.x + 0.5) * target.z * 2.0 - 1.0, 1.0 - (v.pos.y + 0.5) * target.w * 2.0);\n"
-    "  o.pos = float4(ndc * w, saturate(v.pos.z) * w, w);\n"
+    "  o.pos = float4(ndc * w, clip_depth(v.pos.zw, w), w);\n"
     "  o.diffuse = v.diffuse; o.flat_diffuse = v.diffuse;\n"
     "  o.specular = v.specular; o.flat_specular = v.specular;\n"
     "  o.uv = v.uv;\n"
@@ -166,7 +171,7 @@ const char d3d11_shader_source[] =
     "  float sxy = x * terrain_proj.x + y * terrain_proj.y, syy = z * terrain_proj.z + y * terrain_proj.w;\n"
     "  float w = y / k;\n"
     "  o.pos = float4(((sxy + 0.5 * y) * target.z * 2.0 - y) / k, (y - (syy + 0.5 * y) * target.w * 2.0) / k,\n"
-    "                 min(1.0, terrain_depth.y * max(w, terrain_depth.z / k)) * asfloat(terrain_misc.z), w);\n"
+    "                 asfloat(terrain_misc.z), w);\n"
     "  float4 white = float4(1.0, 1.0, 1.0, 1.0), fog = float4(0.0, 0.0, 0.0, terrain_fog_alpha(y));\n"
     "  o.diffuse = white; o.flat_diffuse = white;\n"
     "  o.specular = fog; o.flat_specular = fog;\n"
@@ -195,7 +200,7 @@ const char d3d11_shader_source[] =
     "  float sxy = x * mesh_proj.x + y * mesh_proj.y, syy = z * mesh_proj.z + y * mesh_proj.w;\n"
     "  float w = y / k;\n"
     "  o.pos = float4(((sxy + 0.5 * y) * target.z * 2.0 - y) / k, (y - (syy + 0.5 * y) * target.w * 2.0) / k,\n"
-    "                 min(1.0, mesh_depth.y * max(w, mesh_depth.z / k)) * asfloat(mesh_misc.z), w);\n"
+    "                 asfloat(mesh_misc.z), w);\n"
     "  uint2 c = mesh_colours[i.colour_base + i.corner];\n"
     "  float4 diffuse = d3d_colour(c.x), specular = float4(d3d_colour(c.y).rgb, fog_alpha_at(y, mesh_misc.y));\n"
     "  o.diffuse = diffuse; o.flat_diffuse = diffuse;\n"
@@ -370,7 +375,7 @@ const char d3d11_shader_source[] =
     "  PSLit o;\n"
     "  float w = v.pos.w > 1e-20 ? 1.0 / v.pos.w : 1.0;\n"
     "  float2 ndc = float2((v.pos.x + 0.5) * target.z * 2.0 - 1.0, 1.0 - (v.pos.y + 0.5) * target.w * 2.0);\n"
-    "  o.pos = float4(ndc * w, saturate(v.pos.z) * w, w);\n"
+    "  o.pos = float4(ndc * w, clip_depth(v.pos.zw, w), w);\n"
     "  o.dark = v.diffuse; o.full = v.specular; o.uv = v.uv; o.layer = v.layer;\n"
     "  o.light = v.light; o.material = v.material; o.shade = v.shade; o.normal = v.normal;\n"
     "  return o;\n"
@@ -441,6 +446,7 @@ const char d3d11_shader_source[] =
     "cbuffer Poly : register(b4) {\n"
     "  float4 poly_xy[32]; float4 poly_u; float4 poly_v; float4 poly_w;\n"
     "  float4 poly_origin; float4 poly_size; float4 poly_clamp; uint4 poly_tex; uint4 poly_lut; uint4 poly_bump;\n"
+    "  float4 poly_shade[72]; uint4 poly_shade_info; float4 poly_depth[16];\n"
     "};\n"
     "Buffer<uint> poly_texels : register(t21);\n"
     "Buffer<uint> poly_clut : register(t22);\n"
@@ -451,7 +457,7 @@ const char d3d11_shader_source[] =
     "  uint k = corner == 0u ? 0u : tri + corner;\n"
     "  float4 pair = poly_xy[k >> 1];\n"
     "  float2 p = (k & 1u) ? pair.zw : pair.xy;\n"
-    "  return float4(p.x / poly_size.x * 2.0 - 1.0, 1.0 - p.y / poly_size.y * 2.0, 0.0, 1.0);\n"
+    "  return float4(p.x / poly_size.x * 2.0 - 1.0, 1.0 - p.y / poly_size.y * 2.0, poly_depth[k >> 2][k & 3u], 1.0);\n"
     "}\n"
     "uint poly_index(float4 pos) {\n"
     "  float2 q = floor(pos.xy * poly_size.zw) - poly_origin.xy;\n"
@@ -469,6 +475,24 @@ const char d3d11_shader_source[] =
     "  c = uint3((c.r << 3) | (c.r >> 2), (c.g << 2) | (c.g >> 4), (c.b << 3) | (c.b >> 2));\n"
     "  return float4(c / 255.0, 1.0);\n"
     "}\n"
+    /* Software polygon pixels with their own depth (tsync_depth_pack): depth code << 16 | RGB565, 0 for none. */
+    "uint cpu_packed(float2 uv) {\n"
+    "  uint4 k = (uint4)(tex0.Sample(samp0, uv) * 255.0 + 0.5);\n"
+    "  return (k.a << 24) | (k.r << 16) | (k.g << 8) | k.b;\n"
+    "}\n"
+    "float cpu_depth(uint code) { return code == 0xFFFFu ? 1.0 : asfloat((code << 12) + 0x2F800000u); }\n"
+    "float4 ps_copy_cpu_depth(QuadOut i, out float depth : SV_Depth) : SV_Target {\n"
+    "  uint v = cpu_packed(i.uv);\n"
+    "  depth = cpu_depth(v >> 16);\n"
+    "  if (v == 0u) discard;\n"
+    "  return poly_color(v & 0xFFFFu);\n"
+    "}\n"
+    "float4 ps_mask_cpu_depth(QuadOut i, out float depth : SV_Depth) : SV_Target {\n"
+    "  uint v = cpu_packed(i.uv);\n"
+    "  depth = cpu_depth(v >> 16);\n"
+    "  if (v == 0u) discard;\n"
+    "  return 0;\n"
+    "}\n"
     "float4 ps_poly_texture(float4 pos : SV_Position) : SV_Target {\n"
     "  return poly_color(poly_clut[poly_lut.x + poly_texels[poly_tex.x + poly_index(pos)]]);\n"
     "}\n"
@@ -479,6 +503,26 @@ const char d3d11_shader_source[] =
     "  uint texel = poly_texels[at] | (poly_texels[at + 1u] << 8);\n"
     "  uint intensity = poly_bump_table[poly_bump.x + ((texel - poly_bump.y) & 0x3FFu)];\n"
     "  return poly_color(poly_bump_clut[poly_bump.z + intensity * 64u + (texel >> 10)]);\n"
+    "}\n"
+    /* The Gouraud-lit perspective primitive (SelfMod 0x0063E900): the CLUT row of the trapezoid holding the pixel (else
+     * the nearest), poly_shade_info = (trapezoids, last CLUT row, CLUT offset); tgpu_shade_row is the same. */
+    "uint poly_shade_row(float2 q) {\n"
+    "  uint pick = 0u;\n"
+    "  float best = 3.0e38;\n"
+    "  [loop] for (uint k = 0u; k < poly_shade_info.x; k++) {\n"
+    "    float4 a = poly_shade[k * 3u], b = poly_shade[k * 3u + 1u];\n"
+    "    float t = a.y > a.x ? saturate((q.y - a.x) / (a.y - a.x)) : 0.0;\n"
+    "    float l = a.z + (a.w - a.z) * t, r = b.x + (b.y - b.x) * t;\n"
+    "    float d = max(max(max(a.x - q.y, q.y - a.y), max(l - q.x, q.x - (r - 1.0))), 0.0);\n"
+    "    if (d < best) { best = d; pick = k; }\n"
+    "  }\n"
+    "  float4 c = poly_shade[pick * 3u + 2u];\n"
+    "  return (uint)clamp(floor(c.x + c.y * q.x + c.z * q.y), 0.0, (float)poly_shade_info.y);\n"
+    "}\n"
+    "float4 ps_poly_gouraud(float4 pos : SV_Position) : SV_Target {\n"
+    "  float2 q = floor(pos.xy * poly_size.zw) - poly_origin.xy;\n"
+    "  uint texel = poly_texels[poly_tex.x + poly_index(pos)];\n"
+    "  return poly_color(poly_bump_clut[poly_shade_info.z + poly_shade_row(q) * 256u + texel]);\n"
     "}\n"
     /* Readback in the surface's own format, rounded as d3dt_bgra_to_rgb565 does. */
     "uint ps_pack565(QuadOut i) : SV_Target {\n"
@@ -622,6 +666,9 @@ const d3d11_shader_entry_t d3d11_shader_entries[D3D11_SHADER_COUNT] = {
     { "ps_terrain_material_mesh", "ps_4_0" },
     { "ps_terrain_material_mesh_ao", "ps_4_0" },
     { "vs_mesh", "vs_4_0" },
+    { "ps_poly_gouraud", "ps_4_0" },
+    { "ps_copy_cpu_depth", "ps_4_0" },
+    { "ps_mask_cpu_depth", "ps_4_0" },
 };
 
 /* Bump-mapped spans of the software renderer (bump_spans.c), one instance per span record: the texel index by the

@@ -9,6 +9,7 @@
 #include "polygon_sort.h"
 #include "polygon_submit.h"
 #include "render_bounds.h"
+#include "scene_walk.h"
 #include "water_kernels.h"
 
 void guest_kernels_install(void) {
@@ -24,6 +25,7 @@ void guest_kernels_install(void) {
         { WATER_WAVE_STEP_VA, water_wave_step, &water_wave_step_lifted },
 #endif
         { OCCLUSION_TEST_VA, occlusion_test, &occlusion_test_lifted },
+        { SCENE_WALK_VA, scene_walk, &scene_walk_lifted },
         { POLYGON_SUBMIT_VA, polygon_submit, &polygon_submit_lifted },
         { RENDER_BOUNDS_VA, render_bounds, &render_bounds_lifted },
         { POLYGON_PARTITION_VA, polygon_partition, &polygon_partition_lifted },

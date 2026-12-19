@@ -27,10 +27,20 @@ release), **experimental** (off by default, or on only in development builds, an
   game's own software renderer remains available. **Released.**
 - The game's draw calls are batched across textures and render states, scenes are joined across `EndScene` and
   `BeginScene`, and texture uploads are prepared on worker threads in row bands with generated mipmaps.
-- A render thread, persistent shader and pipeline caches and Vulkan bindless textures sit behind the
-  **Performance optimizations** switch. **Released**, off by default.
+- A render thread, persistent shader and pipeline caches and Vulkan bindless textures are always
+  on where the card and driver support them. **Released** as an option that was off by default; always on **in testing**.
 - Alt+Tab keeps the Direct3D device and its textures: the game's screen is no longer released and rebuilt when the
   window loses focus, since the exclusive mode it was written for is emulated. **In testing.**
+- Software polygons the game still rasterises itself (perspective-textured, bump-mapped and, with this release,
+  Gouraud-lit) are drawn by the GPU from the game's own texels, colour tables and lighting steps, instead of being
+  written on the CPU into a locked screen (1.0.116). **In testing.**
+- Those polygons, and the ones still written by the CPU, are tested against the depth of the 3D scene, so an object drawn
+  by the game's software path (some vehicles and dinosaurs) no longer shows through the trees or hills in front of it.
+  **In testing.**
+- Walls, pipes and ground within a few centimetres of the camera no longer let what is behind them show through: the depth
+  limit the game applies to each corner of a polygon is applied to each pixel, in every level. **In testing.**
+- The scene the game draws when its window is uncovered (Alt+Tab, a screenshot tool) is discarded before the next frame,
+  instead of being drawn over. **In testing.**
 - Frame telemetry: the log and the F6 overlay report frame times, draw calls, uploads, GPU time and the guest code's
   hottest functions, so two builds can be compared on the same route.
 
@@ -49,20 +59,33 @@ All of these keep the game's own textures and files; nothing on the disc is chan
 ## 3D world
 
 - **World Detail** (Standard, High, Maximum): how far real 3D models are kept before they turn into flat impostors, and
-  whether meshes stay at their most detailed level. Textures and impostors use 256 pixels instead of 128.
+  whether meshes stay at their most detailed level. Textures and impostors use 256 pixels instead of 128. With
+  Direct3D 11, Standard keeps objects 3D and their models as High does, for less pop-in.
   **Released.**
 - Fewer visible changes as you move: a held level of detail near its switching distance and a short fade when a mesh
   changes level, turns into an impostor or comes into range. **In testing.**
 - **Stable terrain**: the level's full-detail terrain mesh is drawn on the GPU with the original ground textures in
-  world space, in place of the game's adaptive terrain polygons, which change as the camera moves. **Experimental**,
-  Direct3D 11 and Vulkan.
+  world space, in place of the game's adaptive terrain polygons, which change as the camera moves. On by
+  default with Direct3D 11 and Vulkan. **In testing.**
+- With that mesh on screen, the game prepares only the ground its moving shadows touch, instead of every terrain polygon
+  in view. **In testing.**
+- The renderer's walk over the scene's objects (distance, camera and occluder tests) is native code with the same results.
+  **In testing.**
 - **Regular transparent polygons** (leaves, fences and other colour-keyed textures) are drawn before the game's depth
   sort, with the depth buffer ordering them, which takes most of them out of the sort. **In testing.**
-- **Static meshes drawn by the host**: once the game has lit a static mesh, the host projects it and draws it in one
-  batch per texture through the same Direct3D device, skipping the game's per-polygon pipeline for it. A mesh with
+- **Static and movable meshes drawn by the host**: once the game has lit a mesh, the host projects it and draws it in one
+  batch per texture through the same Direct3D device, skipping the game's per-polygon pipeline for it. Movable objects
+  (vehicles, crates, doors and other physics objects) are lit again through the game's light list whenever they move
+  or turn, so a large object nearby no longer goes through the per-polygon pipeline every frame. A mesh with
   software-rendered polygons wholly behind it is drawn right after them, in the place the game's depth sort gives them;
-  the game keeps drawing a mesh only when such a polygon reaches into its depth, and now and then while its textures
-  come from a coarser level. Polygons the game has not lit yet, and meshes that turn to face the camera, are lit by the
+  the game keeps drawing a mesh only when such a polygon reaches into the depth of one of the mesh's own visible
+  polygons (not merely into the depth range of a large object as a whole). The host draws each texture from the finest
+  level the card holds, filtered by the GPU's own mipmaps, and the game's own draws of those textures use the same
+  level, so a mesh looks the same whichever of the two draws it; when the game's mipmap choice asks for a finer level
+  than the card holds, the game draws the mesh and loads it, and is asked again while the level is still missing. The host
+  only starts taking a frame's meshes once the game has added polygons of its own to that frame, because the game leaves an
+  empty frame before the point where the host draws. Meshes drawn after software polygons cut out their
+  transparent texels as the other host-drawn meshes do, so a leaf edge never keeps the sky's colour. Polygons the game has not lit yet, and meshes that turn to face the camera, are lit by the
   host each frame through the game's own light list, so they stay on this path; a surface the game has not lit at all
   takes its shading and tiling from its texture, as the game's renderer does. With Direct3D 11 each mesh is kept in
   GPU buffers in its own space, and all visible copies of it are drawn by one instanced draw per texture, with only their positions and

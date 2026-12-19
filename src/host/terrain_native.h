@@ -28,6 +28,8 @@ int terrain_native_static(terrain_native_t* n, const jpt_wtd_mesh_t* mesh, const
 /* Only the dirty rectangle still holds palette indices and light before ClutConvert. */
 void terrain_native_light(terrain_native_t* n, int x0, int y0, int size, const uint8_t* pixels, unsigned w, unsigned h,
                           unsigned pitch, const uint32_t* rect, int frozen);
+/* Whether a moving shadow may still darken the ground of this square: 0 only when none does. */
+int terrain_native_moving(const terrain_native_t* n, int x0, int y0, int size);
 /* Freeze the static channel. Without mesh lighting, extend the available raster samples. */
 void terrain_native_freeze(terrain_native_t* n);
 /* The light of the first raster the game rendered, for the texels it never lights. */

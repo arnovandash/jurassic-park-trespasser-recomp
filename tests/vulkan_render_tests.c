@@ -15,6 +15,7 @@
 #include "vertex_shade_cases.h"
 #include "jpt_blob_cache.h"
 #include "ddraw/d3d_translate.h"
+#include "near_wall_cases.h"
 #include "terrain_fixture.h"
 #include "jpt_config.h"
 #include "jpt_fs.h"
@@ -1085,6 +1086,75 @@ static void run_ao_fill_and_polygon_fixture(void) {
     CHECK(px_at(rgba, 64, 6, 50)[0] < 245, "the depth-written reference pixel is darkened (%u)", px_at(rgba, 64, 6, 50)[0]);
     CHECK(px_at(rgba, 64, 6, 20)[0] >= 253, "a colour fill is not darkened (%u)", px_at(rgba, 64, 6, 20)[0]);
     CHECK(px_at(rgba, 64, 26, 48)[0] >= 253, "a GPU polygon is not darkened (%u)", px_at(rgba, 64, 26, 48)[0]);
+    jpt_vk_renderer_destroy(r);
+}
+
+/* Software polygons against the scene's depth, as a polygon the GPU draws and as a box of CPU pixels (tsync_depth_pack): a
+ * blue wall at depth 0.5 covers the left half of the screen, nothing the right one. */
+static void run_polygon_depth_fixture(uint32_t msaa) {
+    uint8_t rgba[64 * 64 * 4], texels[4096];
+    uint16_t clut[256];
+    uint32_t rw, rh, packed[24 * 8];
+    const jpt_render_rect_t wall_box = { 4, 40, 24, 8 }, open_box = { 36, 40, 24, 8 };
+    static const uint32_t k_codes[3] = { 0xF000u, 0xFC00u, 0xFFFFu }; /* depth 0.25, 0.75 and the one that always passes */
+    jpt_vk_renderer_t* r = open_renderer(64, 64, msaa);
+    jpt_render_state_t st = default_state();
+    jpt_render_vertex_t wall[4], after[4];
+    if (!r) return;
+    const int clamps = jpt_vk_renderer_context(r)->gpu.has_depth_clamp;
+    memset(texels, 0, sizeof texels);
+    for (int i = 0; i < 256; i++) clut[i] = 0xFFFF;
+    for (uint32_t i = 0; i < 24 * 8; i++) packed[i] = i < 24 * 2 ? 0u : k_codes[i % 24u / 8u] << 16 | 0xF800u;
+    set_quad(wall, 0, 0, 32, 64, 0.5f, 0xFF0000FFu);
+    set_quad(after, 0, 56, 64, 64, 0.5f, 0xFF00FF00u);
+    jpt_vk_renderer_set_ao_params(r, JPT_AO_OFF, 0.577f, 1);
+    CHECK(jpt_vk_renderer_begin_frame(r), "polygon depth frame");
+    jpt_vk_renderer_clear(r, 1, 0xFF000000u, 1, 0.0f, 1, 0);
+    jpt_vk_renderer_draw(r, &st, JPT_PRIM_TRIANGLEFAN, wall, 4, NULL, NULL, 0);
+    CHECK(jpt_vk_renderer_poly_ready(r) && jpt_vk_renderer_poly_upload(r, JPT_VK_POLY_TEXELS, 0, texels, sizeof texels) &&
+              jpt_vk_renderer_poly_upload(r, JPT_VK_POLY_CLUT, 0, clut, sizeof clut),
+          "GPU polygon resources");
+    for (int i = 0; i < 3; i++) {
+        const float x = i == 2 ? 36.0f : 4.0f, y = i == 1 ? 20.0f : 4.0f;
+        jpt_vk_poly_constants_t pc;
+        ao_poly_constants(&pc, x, y, x + 24.0f, y + 12.0f);
+        pc.shade_info[3] = i != 1;
+        pc.depth[0][0] = pc.depth[0][3] = 0.25f;
+        pc.depth[0][1] = pc.depth[0][2] = i == 0 ? 0.75f : 0.25f;
+        CHECK(jpt_vk_renderer_poly_draw(r, JPT_VK_POLY_KIND_TEXTURE, &pc, 4), "polygon %d", i);
+    }
+    {
+        jpt_vk_poly_constants_t pc;
+        ao_poly_constants(&pc, 0.0f, 56.0f, 64.0f, 64.0f);
+        pc.shade_info[3] = 1;
+        pc.depth[0][0] = pc.depth[0][1] = pc.depth[0][2] = pc.depth[0][3] = 0.75f;
+        CHECK(jpt_vk_renderer_poly_draw(r, JPT_VK_POLY_KIND_TEXTURE, &pc, 4), "a polygon in front of everything");
+        ao_poly_constants(&pc, 4.0f, 33.0f, 28.0f, 39.0f);
+        pc.shade_info[3] = 1;
+        pc.depth[0][0] = pc.depth[0][3] = 0.1f;
+        pc.depth[0][1] = pc.depth[0][2] = 4.0f;
+        CHECK(jpt_vk_renderer_poly_draw(r, JPT_VK_POLY_KIND_TEXTURE, &pc, 4), "a polygon that reaches the eye");
+    }
+    CHECK(jpt_vk_renderer_draw_overlay_depth(r, packed, 24, &wall_box, 64, 64) &&
+              jpt_vk_renderer_draw_overlay_depth(r, packed, 24, &open_box, 64, 64),
+          "boxes of pixels with depth");
+    jpt_vk_renderer_draw(r, &st, JPT_PRIM_TRIANGLEFAN, after, 4, NULL, NULL, 0);
+    CHECK(jpt_vk_renderer_end_and_present(r), "polygon depth frame presented");
+    CHECK(jpt_vk_renderer_readback_rgba(r, rgba, &rw, &rh, sizeof rgba), "polygon depth readback");
+    CHECK(near_rgb(px_at(rgba, 64, 8, 10), 0, 0, 255, 4), "msaa %u: the polygon's part behind the wall is hidden", msaa);
+    CHECK(near_rgb(px_at(rgba, 64, 24, 10), 255, 255, 255, 4), "msaa %u: its part in front is drawn", msaa);
+    CHECK(near_rgb(px_at(rgba, 64, 8, 26), 255, 255, 255, 4), "msaa %u: without a depth test it is drawn over the wall", msaa);
+    CHECK(near_rgb(px_at(rgba, 64, 48, 10), 255, 255, 255, 4), "msaa %u: over nothing it is drawn", msaa);
+    CHECK(near_rgb(px_at(rgba, 64, 4, 36), 0, 0, 255, 4) && (!clamps || near_rgb(px_at(rgba, 64, 10, 36), 255, 255, 255, 4)) &&
+              near_rgb(px_at(rgba, 64, 26, 36), 255, 255, 255, 4),
+          "msaa %u: one that reaches the eye keeps its depth away from it", msaa);
+    CHECK(near_rgb(px_at(rgba, 64, 8, 45), 0, 0, 255, 4), "msaa %u: pixels behind the wall are hidden", msaa);
+    CHECK(near_rgb(px_at(rgba, 64, 16, 45), 255, 0, 0, 4) && near_rgb(px_at(rgba, 64, 24, 45), 255, 0, 0, 4), "msaa %u: those in front are drawn", msaa);
+    CHECK(near_rgb(px_at(rgba, 64, 24, 41), 0, 0, 255, 4), "msaa %u: unwritten pixels are not", msaa);
+    CHECK(near_rgb(px_at(rgba, 64, 40, 45), 255, 0, 0, 4), "msaa %u: over nothing all are drawn", msaa);
+    CHECK(near_rgb(px_at(rgba, 64, 8, 60), 0, 255, 0, 4) && near_rgb(px_at(rgba, 64, 48, 60), 0, 255, 0, 4), "msaa %u: no polygon writes depth", msaa);
+    CHECK(!jpt_vk_renderer_validation_enabled(r) || jpt_vk_renderer_validation_errors(r) == 0, "msaa %u: no Vulkan validation errors (%ld)", msaa,
+          jpt_vk_renderer_validation_errors(r));
     jpt_vk_renderer_destroy(r);
 }
 
@@ -2731,6 +2801,43 @@ static int terrain_fan_frame(void* ctx, const jpt_render_vertex_t* fan, const jp
     return ok && drawn == jpt_terrain_page_valid(page);
 }
 
+/* As test_near_wall in d3d11_seam_tests.c; Vulkan draws host meshes as the game's fans. */
+static void run_near_wall_fixture(uint32_t msaa) {
+    static uint8_t rgba[NW_WIDTH * NW_HEIGHT * 4];
+    const jpt_terrain_mesh_t ground = nw_terrain();
+    const jpt_render_state_t st = default_state();
+    jpt_vk_renderer_t* r = open_renderer(NW_WIDTH, NW_HEIGHT, msaa);
+    CHECK(r, "near wall target (MSAA %u)", msaa);
+    if (!r) return;
+    if (!jpt_vk_renderer_context(r)->gpu.has_depth_clamp) printf("vulkan_render_tests: near wall skipped: no depth clamp\n");
+    for (unsigned path = 0; path < 2 && jpt_vk_renderer_context(r)->gpu.has_depth_clamp; path++) {
+        jpt_render_vertex_t v[4];
+        uint32_t w = 0, h = 0;
+        if (path && !jpt_vk_renderer_context(r)->gpu.has_clip_distance) continue;
+        CHECK(!path || jpt_vk_renderer_terrain_mesh(r, &ground), "the near wall as a terrain mesh");
+        CHECK(jpt_vk_renderer_begin_frame(r), "near wall frame");
+        jpt_vk_renderer_clear(r, 1, 0xFF000000u, 1, 0.0f, 1, 0);
+        if (path) {
+            const jpt_terrain_draw_t d = nw_terrain_draw();
+            CHECK(jpt_vk_renderer_terrain_draw(r, &st, &d) == JPT_VK_DRAW_SUBMITTED, "the near wall as ground");
+        } else {
+            nw_fan(v);
+            CHECK(jpt_vk_renderer_draw(r, &st, JPT_PRIM_TRIANGLEFAN, v, 4, NULL, NULL, 0) == JPT_VK_DRAW_SUBMITTED, "the near wall as a fan");
+        }
+        nw_behind(v);
+        jpt_vk_renderer_draw(r, &st, JPT_PRIM_TRIANGLEFAN, v, 4, NULL, NULL, 0);
+        CHECK(jpt_vk_renderer_end_and_present(r) && jpt_vk_renderer_readback_rgba(r, rgba, &w, &h, sizeof rgba) && w == NW_WIDTH &&
+                  h == NW_HEIGHT, "near wall readback");
+        for (unsigned i = 0; i < NW_PIXELS; i++) {
+            const uint8_t* p = px_at(rgba, NW_WIDTH, nw_pixels[i].x, 120);
+            const int side = nw_pixels[i].wall ? 255 : 0;
+            CHECK(near_rgb(p, 255, side, side, 4), "near wall %u at sx %u (MSAA %u): %u %u %u", path, nw_pixels[i].x, msaa, p[0], p[1], p[2]);
+        }
+    }
+    CHECK(!jpt_vk_renderer_validation_errors(r), "near wall validation");
+    jpt_vk_renderer_destroy(r);
+}
+
 static void run_stable_terrain_fixture(uint32_t msaa) {
     static terrain_fixture_t f;
     static uint8_t guest[320 * 240 * 4], mesh[320 * 240 * 4], wall[320 * 240 * 4];
@@ -3062,6 +3169,10 @@ int main(int argc, char** argv) {
     run_shaded_vertex_fixture();
     run_ao_cpu_mask_fixture();
     run_ao_fill_and_polygon_fixture();
+    run_polygon_depth_fixture(1);
+    run_polygon_depth_fixture(4);
+    run_near_wall_fixture(1);
+    run_near_wall_fixture(4);
     run_ao_blended_box_fixture();
     run_overlay_fixture();
     test_texture_coverage_unlimited();

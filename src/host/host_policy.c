@@ -475,6 +475,7 @@ int cpu_polygon_store_only_caller(uint32_t caller) {
         0x0056F400u, 0x005BF090u, 0x005BFFD0u, 0x00571A30u, 0x005C2F10u, 0x005C37B0u,
         0x00567A90u, 0x005B5010u, 0x005B3E10u, 0x005C1FE0u,
         0x00569A20u, 0x005B6E30u, 0x005B7960u,
+        0x005705D0u, 0x005C0DE0u, 0x00572560u, 0x005C3E00u, 0x005C4930u,
     };
     for (int i = 0; i < CPU_POLYGON_STORE_ONLY_CALLERS; i++)
         if (caller == callers[i]) return i;
@@ -490,7 +491,8 @@ uint32_t cpu_polygon_span(uint32_t caller) {
     case 0x0056F400u: case 0x005BF090u: case 0x005BFFD0u: return 0x0063DA50u;
     case 0x00571A30u: case 0x005C2F10u: case 0x005C37B0u: return 0x0063C5F0u;
     case 0x00567A90u: case 0x005B5010u: case 0x005B3E10u: return 0x0063F5E0u;
-    case 0x005C1FE0u: return 0x0063F360u;
+    case 0x005705D0u: case 0x005C0DE0u: case 0x005C1FE0u: return 0x0063F360u;
+    case 0x00572560u: case 0x005C3E00u: case 0x005C4930u: return 0x0063DE90u;
     case 0x00569A20u: case 0x005B6E30u: case 0x005B7960u: return 0x0063E900u;
     default: return 0;
     }
@@ -548,8 +550,8 @@ float planar_gradient_limit(long raster_lines) {
     return (float)(PLANAR_GRADIENT_LIMIT_1998 * scale * scale);
 }
 
-/* Standard keeps the values the earlier releases used; High and Maximum were chosen from the engine's own measures at
- * 1440 lines (about 1251 px per metre): High keeps a 4 m tree 3D to about 78 m (Standard 39 m), Maximum to about
+/* Standard keeps the values the earlier releases used where the processor draws the game's meshes; High and Maximum were
+ * chosen from the engine's own measures at 1440 lines (about 1251 px per metre): High keeps a 4 m tree 3D to about 78 m (Standard 39 m), Maximum to about
  * 208 m, where the 256 px impostor would be drawn under a fifth of its size. Both keep every mesh at its most detailed
  * model: a lower level of detail is a different model (IJ vegetation cards are 2-4x darker than their full mesh), so
  * the swap is seen wherever it happens. */
@@ -561,18 +563,28 @@ static const world_detail_t k_world_detail[] = {
     { 3.0f, 48.0f, 54.0f, 25.0f * 256.0f / 48.0f, 800.0f, 1, 4.0f, 1, 2.0f, 6.0f, 1000.0f, 1.1f, 8u, 8u },
 };
 #define WORLD_DETAIL_LEVELS (int)(sizeof k_world_detail / sizeof k_world_detail[0])
-static int s_world_configured, s_world_effective;
+/* Standard where the graphics card draws the game's meshes: keeping one 3D costs less there than building its impostor. */
+static const world_detail_t k_standard_gpu_meshes = {
+    1.5f, 128.0f, 144.0f, 50.0f, 300.0f, 1, 4.0f, 1, TERRAIN_PIXEL_TOL_480, TERRAIN_PIXEL_TOL_FAR_480, ENGINE_FAR_CLIP_MAX,
+    1.1f, ENGINE_PIPELINE_HEAP_SCALE, TERRAIN_HEAP_SCALE
+};
+static int s_world_configured, s_world_effective, s_world_gpu_meshes;
+
+static int world_detail_level(int level) {
+    return level < 0 ? 0 : level >= WORLD_DETAIL_LEVELS ? WORLD_DETAIL_LEVELS - 1 : level;
+}
 
 const world_detail_t* world_detail_params(int level) {
-    return &k_world_detail[level < 0 ? 0 : level >= WORLD_DETAIL_LEVELS ? WORLD_DETAIL_LEVELS - 1 : level];
+    level = world_detail_level(level);
+    return level == 0 && s_world_gpu_meshes ? &k_standard_gpu_meshes : &k_world_detail[level];
 }
 
-void engine_world_detail_set(int level) {
-    s_world_configured = s_world_effective = (int)(world_detail_params(level) - k_world_detail);
-}
+void engine_world_detail_set_gpu_meshes(int on) { s_world_gpu_meshes = on != 0; }
+
+void engine_world_detail_set(int level) { s_world_configured = s_world_effective = world_detail_level(level); }
 
 void engine_world_detail_lower(int level) {
-    int to = (int)(world_detail_params(level) - k_world_detail);
+    int to = world_detail_level(level);
     if (to < s_world_effective) s_world_effective = to;
 }
 
@@ -580,7 +592,7 @@ int engine_world_detail_configured(void) { return s_world_configured; }
 
 int engine_world_detail_effective(void) { return s_world_effective; }
 
-const world_detail_t* engine_world_detail(void) { return &k_world_detail[s_world_effective]; }
+const world_detail_t* engine_world_detail(void) { return world_detail_params(s_world_effective); }
 
 int world_detail_capacity_exceeded(unsigned polygons, unsigned capacity) {
     return capacity && (float)polygons >= WORLD_DETAIL_CAPACITY_SHARE * (float)capacity;
@@ -705,18 +717,17 @@ engine_part_kind_t engine_partition_kind(uint32_t vtable) {
     return ENGINE_PART_ENTITY;
 }
 
-float engine_cache_min_distance_held(int modern, int software, engine_part_kind_t kind, float radius,
-                                     float pixels_per_metre, float cache_mul, int impostor_now) {
-    if (!modern || software || (kind == ENGINE_PART_ENTITY && !engine_world_detail()->entities_modern))
+float engine_cache_min_distance_held(int modern, engine_part_kind_t kind, float radius, float pixels_per_metre,
+                                     float cache_mul, int impostor_now) {
+    if (!modern || (kind == ENGINE_PART_ENTITY && !engine_world_detail()->entities_modern))
         return ENGINE_CACHE_DISTANCE_ORIGINAL;
     return (impostor_now ? engine_return_3d_distance(radius, pixels_per_metre, cache_mul)
                          : engine_full_3d_distance(radius, pixels_per_metre, cache_mul)) /
            positive_or_one(cache_mul);
 }
 
-float engine_cache_min_distance(int modern, int software, engine_part_kind_t kind, float radius, float pixels_per_metre,
-                                float cache_mul) {
-    return engine_cache_min_distance_held(modern, software, kind, radius, pixels_per_metre, cache_mul, 0);
+float engine_cache_min_distance(int modern, engine_part_kind_t kind, float radius, float pixels_per_metre, float cache_mul) {
+    return engine_cache_min_distance_held(modern, kind, radius, pixels_per_metre, cache_mul, 0);
 }
 
 float engine_projected_pixels(float radius, float distance_sqr, float pixels_per_metre) {

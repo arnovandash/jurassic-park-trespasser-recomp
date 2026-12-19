@@ -741,7 +741,7 @@ static void test_performance_policy(void) {
     char line[512];
     jpt_config_t c;
     jpt_config_defaults(&c);
-    CHECK(!c.performance_optimizations && c.force_threaded == -1 && c.force_frame_queue == -1 && c.force_bindless == -1);
+    CHECK(c.performance_optimizations && !jpt_default_value(JPT_KEY_PERFORMANCE_OPTIMIZATIONS) && c.force_threaded == -1 && c.force_frame_queue == -1 && c.force_bindless == -1);
     p = decide(0, JPT_RENDERER_D3D11, 1);
     CHECK(!p.threaded && !p.shader_cache && !p.bindless && !p.workers && !p.low_latency && p.frame_queue == 1);
     p = decide(1, JPT_RENDERER_D3D11, 1);
@@ -772,7 +772,7 @@ static void test_performance_policy(void) {
     r.force_low_latency = 1;
     jpt_perf_policy_decide(&r, &p);
     CHECK(p.low_latency && p.frame_queue == 1);
-    CHECK(jpt_config_apply(&c, JPT_KEY_PERFORMANCE_OPTIMIZATIONS, "on") && c.performance_optimizations);
+    CHECK(jpt_config_apply(&c, JPT_KEY_PERFORMANCE_OPTIMIZATIONS, "off") && !c.performance_optimizations);
     CHECK(jpt_config_apply(&c, JPT_KEY_THREADED_RENDERING, "off") && c.force_threaded == 0);
     CHECK(jpt_config_apply(&c, JPT_KEY_FRAME_QUEUE, "2") && c.force_frame_queue == 2);
 }
@@ -806,7 +806,7 @@ static void test_performance_settings_migration(void) {
                            "settings_version = 3\n"));
     CHECK(jpt_config_load(path, &c) && c.force_threaded == -1 && c.force_frame_queue == -1 &&
           c.force_low_latency == -1 && c.force_shader_cache == -1 && c.force_bindless == -1 &&
-          !c.performance_optimizations);
+          c.performance_optimizations);
     CHECK(jpt_config_migrate(path) == JPT_MIGRATED_PERFORMANCE_SETTINGS);
     CHECK(!file_has(path, "threaded_rendering") && !file_has(path, "async_resources") && !file_has(path, "bindless") &&
           !file_has(path, "shader_cache") && !file_has(path, "frame_queue") && !file_has(path, "low_latency"));
@@ -823,6 +823,9 @@ static void test_performance_settings_migration(void) {
     CHECK(file_has(path, "renderer = auto"));
     CHECK(!strcmp(jpt_default_value(JPT_KEY_RENDERER), "auto"));
 #endif
+    /* The launcher used to offer the choice, Off by default: a saved Off no longer holds. */
+    CHECK(write_text(path, "performance_optimizations = 0\nvsync = 0\nsettings_version = 4\n"));
+    CHECK(jpt_config_load(path, &c) && c.performance_optimizations && !c.vsync);
     CHECK(write_text(path, "renderer = software\nsettings_version = 3\n"));
     CHECK(jpt_config_migrate(path) == JPT_MIGRATED_NOTHING && file_has(path, "settings_version = 3"));
     CHECK(write_text(path, "renderer = nonsense\nsettings_version = 4\n"));
@@ -832,7 +835,7 @@ static void test_performance_settings_migration(void) {
 }
 
 /* The three levels from the engine's own measures: farther objects, later impostors, finer terrain, larger heaps; Standard
- * is exactly the earlier behaviour. */
+ * is exactly the earlier behaviour where the processor draws the game's meshes. */
 static void test_world_detail_levels(void) {
     const world_detail_t* s = world_detail_params(JPT_WORLD_DETAIL_STANDARD);
     const world_detail_t* h = world_detail_params(JPT_WORLD_DETAIL_HIGH);
@@ -861,10 +864,14 @@ static void test_world_detail_levels(void) {
     }
     CHECK(fabsf(tree[0] - 39.1f) < 0.2f && fabsf(tree[1] - 78.2f) < 0.3f && fabsf(tree[2] - 208.5f) < 0.5f);
     engine_world_detail_set(JPT_WORLD_DETAIL_HIGH);
-    CHECK(engine_cache_min_distance(1, 0, ENGINE_PART_ENTITY, 4.0f, ppm, 1.0f) > ENGINE_CACHE_DISTANCE_ORIGINAL);
-    CHECK(engine_cache_min_distance(1, 1, ENGINE_PART_STATIC, 4.0f, ppm, 1.0f) == ENGINE_CACHE_DISTANCE_ORIGINAL);
+    CHECK(engine_cache_min_distance(1, ENGINE_PART_ENTITY, 4.0f, ppm, 1.0f) > ENGINE_CACHE_DISTANCE_ORIGINAL);
+    /* At High the truck (a 4 m bump-mapped mesh, so one the game does not call hardware-able) is an impostor only where
+     * it spans no more than the 128 px it was drawn for. */
+    CHECK(engine_projected_pixels(4.0f, engine_cache_min_distance(1, ENGINE_PART_SPATIAL, 4.0f, ppm, 1.0f) *
+                                            engine_cache_min_distance(1, ENGINE_PART_SPATIAL, 4.0f, ppm, 1.0f), ppm) <=
+          world_detail_params(JPT_WORLD_DETAIL_HIGH)->impostor_switch_px + 0.5f);
     engine_world_detail_set(JPT_WORLD_DETAIL_STANDARD);
-    CHECK(engine_cache_min_distance(1, 0, ENGINE_PART_ENTITY, 4.0f, ppm, 1.0f) == ENGINE_CACHE_DISTANCE_ORIGINAL);
+    CHECK(engine_cache_min_distance(1, ENGINE_PART_ENTITY, 4.0f, ppm, 1.0f) == ENGINE_CACHE_DISTANCE_ORIGINAL);
     engine_world_detail_set(JPT_WORLD_DETAIL_MAXIMUM);
     CHECK(engine_heap_for(0x0025D780u).scale == m->scene_heap_scale && engine_heap_for(1758600u).scale == m->terrain_heap_scale);
     engine_world_detail_lower(JPT_WORLD_DETAIL_HIGH);
@@ -888,6 +895,39 @@ static void test_world_detail_levels(void) {
               fabsf(used.dynamic_texture_distance * level.distance_scale - 1000.0f) < 0.01f);
         engine_world_detail_set(JPT_WORLD_DETAIL_STANDARD);
     }
+}
+
+/* Standard where the graphics card draws the meshes: nothing becomes an impostor sooner than at High and no mesh changes its
+ * model, but objects are drawn less far and the heaps stay the same. */
+static void test_world_detail_gpu_meshes(void) {
+    const float ppm = ENGINE_PIXELS_PER_METRE_DEFAULT;
+    const world_detail_t* earlier = world_detail_params(JPT_WORLD_DETAIL_STANDARD);
+    const world_detail_t* h = world_detail_params(JPT_WORLD_DETAIL_HIGH);
+    const world_detail_t* m = world_detail_params(JPT_WORLD_DETAIL_MAXIMUM);
+    engine_world_detail_set_gpu_meshes(1);
+    const world_detail_t* s = world_detail_params(JPT_WORLD_DETAIL_STANDARD);
+    CHECK(s != earlier && world_detail_params(-3) == s);
+    CHECK(world_detail_params(JPT_WORLD_DETAIL_HIGH) == h && world_detail_params(JPT_WORLD_DETAIL_MAXIMUM) == m);
+    CHECK(s->top_lod && s->entities_modern && s->cull_hysteresis == h->cull_hysteresis);
+    CHECK(s->object_distance_scale > earlier->object_distance_scale && s->object_distance_scale < h->object_distance_scale);
+    CHECK(s->far_reach == earlier->far_reach && s->terrain_tol_480 == earlier->terrain_tol_480 &&
+          s->scene_heap_scale == earlier->scene_heap_scale && s->terrain_heap_scale == earlier->terrain_heap_scale);
+    for (float radius = 0.5f; radius < 40.0f; radius *= 2.0f) {
+        engine_world_detail_set(JPT_WORLD_DETAIL_HIGH);
+        const float high = engine_cache_min_distance(1, ENGINE_PART_ENTITY, radius, ppm, 1.0f);
+        engine_world_detail_set(JPT_WORLD_DETAIL_STANDARD);
+        CHECK(engine_world_detail() == s && engine_world_detail_effective() == JPT_WORLD_DETAIL_STANDARD);
+        CHECK(engine_cache_min_distance(1, ENGINE_PART_ENTITY, radius, ppm, 1.0f) == high);
+        CHECK(engine_cache_min_distance(0, ENGINE_PART_ENTITY, radius, ppm, 1.0f) == ENGINE_CACHE_DISTANCE_ORIGINAL);
+        CHECK(engine_return_3d_distance(radius, ppm, 1.0f) < engine_full_3d_distance(radius, ppm, 1.0f));
+    }
+    CHECK(fabsf(engine_object_cull_combined(1) - 2.25f) < 1e-5f && engine_object_cull_combined(0) == 1.0f);
+    engine_world_detail_set(JPT_WORLD_DETAIL_MAXIMUM);
+    engine_world_detail_lower(JPT_WORLD_DETAIL_HIGH);
+    CHECK(engine_world_detail() == h);
+    engine_world_detail_set_gpu_meshes(0);
+    engine_world_detail_set(JPT_WORLD_DETAIL_STANDARD);
+    CHECK(engine_world_detail() == earlier);
 }
 
 static void test_world_detail_migration(void) {
@@ -1072,6 +1112,7 @@ int main(void) {
     test_performance_policy();
     test_performance_settings_migration();
     test_world_detail_levels();
+    test_world_detail_gpu_meshes();
     test_keys();
     test_script_user_keys();
     test_quick_save_input_order();

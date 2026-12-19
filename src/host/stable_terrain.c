@@ -16,11 +16,12 @@
 #include "terrain_shadows.h"
 #include "vertex_shade.h"
 
-#ifndef JPT_STABLE_TERRAIN_DEFAULT
-#define JPT_STABLE_TERRAIN_DEFAULT 0
-#endif
-
 #define TRIANGLE_TEXTURE_VA GVA(0x0049FB30) /* CTexture* ptexTexture(CPolyIterator*), thiscall */
+#define TRIANGLE_LIST_VA GVA(0x0049F3D0) /* CQuadRootTIN: the triangles in view, into the iterator's array; ret 0x10 */
+#define TERRAIN_RENDER_VA GVA(0x0051CF90) /* the terrain's render shape into the pipeline's polygons; ret 0x1C */
+#define RENDER_POLYGON_COUNT GVA(0x00732F2C)
+#define HARDWARE_PRESENT GVA(0x006D0F1A)
+#define HARDWARE_POLYGONS GVA(0x006D0E99)
 #define TL_VERTICES GVA(0x00738340)
 #define FOG_COUNT GVA(0x00732874)
 #define FOG_TABLE GVA(0x00732878)
@@ -44,6 +45,8 @@
 #define MOST_BATCH 0x10000u
 #define RECORD_SLOTS 0x4000u
 #define PAGE_SLOTS 0x800u
+#define RASTER_SLOTS 0x1000u
+#define RASTER_EPOCHS 64u /* a raster's page is looked at again this often: a freed raster's address can return with another page */
 #define WTD_MOST (64u << 20)
 #define HEIGHT_PROOF 64u
 #define HEIGHT_REFUSAL 512u
@@ -52,6 +55,14 @@
 #define REDRAW_DEPTH_MOST 1.01
 #define REDRAW_RANGES 8u
 #define REDRAW_LEAF_INDICES 3072u
+#define LIST_ANCHORS 3u
+#define LIST_DEPTH 24u /* levels of the game's quad tree: more than a 16-bit square has */
+#define LIST_WAIT 8u    /* whole lists after a short one no polygon of which was seen */
+#define LIST_RETRY 240u /* and after one whose frame the mesh did not draw */
+#define VIEW_STEP 1.25
+#define NODE_WHOLE_VIEW 0x7Fu
+#define TEXTURE_AGE 6u /* int16 frames since the texture was last used; the game never expects it to wrap */
+#define TEXTURE_AGE_MOST 0x7000
 #define PRERASTERIZED_Z_BIAS 1.0025f /* fZBias: the depth scale of the game's redraw of a prerasterised polygon */
 #define POLYGON_HARDWARE_TYPE 0x74u /* CRenderPolygon: 0 for a software polygon */
 #define POLYGON_PRERASTERIZED 0x73u
@@ -85,6 +96,10 @@ typedef struct {
     uint32_t epoch, texture, device;
 } covered_texture_t;
 
+typedef struct {
+    uint32_t raster, generation, epoch;
+} noted_raster_t;
+
 /* A camera-space plane as a function of the quad position: g . (qx, qy, h) + g0. */
 typedef struct {
     double g[3], g0;
@@ -114,6 +129,7 @@ static struct {
     uint32_t current_polygon, covered_count;
     covered_texture_t covered[RECORD_SLOTS];
     covered_texture_t pages[PAGE_SLOTS];
+    noted_raster_t rasters[RASTER_SLOTS];
     uint32_t page_count, page_generation, native_device;
     uint32_t scene, scene_epoch, native_scene;
     int native_mesh;
@@ -164,6 +180,16 @@ static struct {
     jpt_terrain_draw_t draw;
 } B;
 
+/* The game's triangle list while the mesh draws the ground. */
+static struct {
+    recomp_func_t list_lifted, render_lifted, visit;
+    int asked, shortened;
+    uint32_t drawn_epoch; /* the terrain transform the last short list led to */
+    uint32_t wait;
+    uint32_t visited[LIST_ANCHORS];
+    unsigned visited_count;
+} L;
+
 static float rdf(uint32_t va) {
     float f;
     memcpy(&f, (const void*)ADDR(va), 4);
@@ -190,8 +216,7 @@ static uint32_t record_hash(uint32_t texture, int32_t x0, int32_t y0, int32_t si
 
 int stable_terrain_enabled(void) {
     const char* v = getenv("JPT_STABLE_TERRAIN");
-    if (v && (v[0] == '0' || v[0] == '1') && !v[1]) return v[0] == '1';
-    return JPT_STABLE_TERRAIN_DEFAULT;
+    return !(v && v[0] == '0' && !v[1]);
 }
 
 static void refuse(const char* why) {
@@ -251,6 +276,8 @@ static void release_mesh(void) {
     pages_purge();
     S.native_scene = S.scene_epoch = 0;
     S.native_mesh = 0;
+    L.asked = L.shortened = 0;
+    L.drawn_epoch = L.wait = 0;
     B.stable = 0;
     B.array = 0;
 }
@@ -313,16 +340,17 @@ static void log_summary(void) {
         if (w < 0) break;
         used += (size_t)w;
     }
-    host_log("terrain", "stable terrain: %llu terrain draws (%llu polygons replaced, %llu failures), %llu of %llu mesh batches "
-             "from the mesh, %u material triangles on a %u grid at %.1f texels/m, %u materials, %llu light updates, "
+    host_log("terrain", "stable terrain: %llu terrain draws (%llu polygons replaced, %llu of them before the game sent them, %llu failures), %llu of "
+             "%llu mesh batches from the mesh, %u material triangles on a %u grid at %.1f texels/m, %u materials, %llu light updates, "
              "%llu draws of a terrain page outside the mesh redrawn from the materials (%llu drawn by the game, %llu left "
              "out over the host's ground); ground in front of %llu software polygons drawn again from the mesh in %llu draws, %llu "
              "adaptive fans left out, %llu frames refused it (the game's fans drew there); overlap fans at the game's "
-             "depth bias %llu, left out as the mesh could not redraw them %llu%s%s%s",
-             s->nodes_drawn, s->polygons_replaced, s->draw_failures, s->stable_batches, s->batches, n.triangles, n.side,
+             "depth bias %llu, left out as the mesh could not redraw them %llu; %llu triangle lists with only the moving "
+             "shadows' ground (%llu made whole, %llu not drawn)%s%s%s",
+             s->nodes_drawn, s->polygons_replaced, s->polygons_left_out, s->draw_failures, s->stable_batches, s->batches, n.triangles, n.side,
              n.texels_per_metre, n.materials, n.light_updates, s->pages_redrawn, s->pages_fallback, s->pages_left_out,
              s->polygons_restored, s->restore_draws, s->fans_left_out, s->restore_failures, s->fans_biased,
-             s->fans_dropped, gates,
+             s->fans_dropped, s->lists_short, s->lists_repeated, s->lists_missed, gates,
              S.refused ? "; off: " : "", S.refused ? S.refusal : "");
 }
 
@@ -1123,6 +1151,42 @@ static void note_page(uint32_t texture, uint32_t device) {
     ++S.page_count;
 }
 
+/* The raster the terrain batch binds for a polygon; 0: none. */
+static uint32_t polygon_raster(uint32_t polygon) {
+    const uint32_t texture = MEM32(polygon + 0xC);
+    return texture && MEM32(texture + 0x20) ? MEM32(texture + 8) : 0;
+}
+
+static void note_raster(uint32_t raster) {
+    noted_raster_t* r = &S.rasters[mix(raster) & (RASTER_SLOTS - 1u)];
+    r->raster = raster;
+    r->generation = S.page_generation;
+    r->epoch = S.epoch;
+}
+
+static int raster_noted(uint32_t raster) {
+    const uint32_t slot = mix(raster) & (RASTER_SLOTS - 1u);
+    const noted_raster_t* r = &S.rasters[slot];
+    if (!raster) return 1;
+    return r->raster == raster && r->generation == S.page_generation &&
+           (r->epoch == S.epoch || (S.epoch + slot) % RASTER_EPOCHS);
+}
+
+/* The mesh drawn at the batch's first polygon is the whole ground; the others would be lit, sent and dropped one by one.
+ * Moves the lifted loop's cursor [ebp-4] and count [ebp-0x10] on to the last polygon before one whose page is not known
+ * yet, or before the end. */
+static void leave_out_covered(uint32_t ebp, uint32_t cursor, uint32_t remaining) {
+    uint32_t left = 0;
+    if (!S.native_armed || !S.lighting_frozen || S.surface_state != NODE_MESH || S.surface_device != MEM32(DEVICE_HOLDER) ||
+        remaining > MOST_BATCH)
+        return;
+    while (left + 1u < remaining && raster_noted(polygon_raster(MEM32(cursor + 4u * (left + 1u))))) ++left;
+    MEM32(ebp - 4) = cursor + 4u * left;
+    MEM32(ebp - 0x10) = remaining - left;
+    S.stats.polygons_replaced += left;
+    S.stats.polygons_left_out += left;
+}
+
 static void vertices_hook(void) {
     const uint32_t ebp = g_ebp;
     uint32_t cursor, remaining, index, node;
@@ -1140,6 +1204,8 @@ static void vertices_hook(void) {
             S.skip_count = 0;
             return;
         }
+        note_raster(polygon_raster(g_edi));
+        leave_out_covered(ebp, cursor, remaining);
         if (!S.projection_valid) {
             S.projection_valid = main_projection(&S.projection);
             S.screen_offset[0] = rdf(SCREEN_OFFSET);
@@ -1429,9 +1495,15 @@ static int ground_inside(const quad_plane_t* planes, unsigned count) {
 
 /* The frame draws the ground in front of each software polygon from its own mesh, so the game's adaptive fans that
  * would restore that occlusion are left out. */
+static int (*s_depth_tested)(void);
+
+void stable_terrain_set_depth_tested(int (*tested)(void)) { s_depth_tested = tested; }
+
+static int depth_tested(void) { return s_depth_tested && s_depth_tested(); }
+
 static int restoring(uint32_t device) {
-    return S.scene_target && S.native_armed && S.native_ready && !S.refused && S.node_low && ground_drawn(device) &&
-           S.native_mesh && S.restore_failed != S.scene;
+    if (!S.native_armed || !S.native_ready || S.refused || !ground_drawn(device) || !S.native_mesh) return 0;
+    return depth_tested() || (S.scene_target && S.node_low && S.restore_failed != S.scene);
 }
 
 /* A software polygon the game rasterised over the ground: the mesh on the eye's side of the polygon's plane, inside its
@@ -1539,7 +1611,7 @@ static void restore_refused(void) {
 }
 
 void stable_terrain_polygon_drawn(uint32_t polygon, uint32_t surface) {
-    if (!S.drawer || !S.scene_target || !S.native_armed || S.refused || !polygon || !guest_readable(polygon, 0x7C) ||
+    if (depth_tested() || !S.drawer || !S.scene_target || !S.native_armed || S.refused || !polygon || !guest_readable(polygon, 0x7C) ||
         MEM8(polygon + POLYGON_PRERASTERIZED))
         return;
     /* Drawn through Direct3D, or rasterised without a Lock: its pixels land after any ground drawn here. */
@@ -1808,6 +1880,229 @@ int stable_terrain_skip_draw(uint32_t type, uint32_t fvf, uint32_t vertices_va, 
     }
     S.stats.polygons_replaced++;
     return 1;
+}
+
+static int quad_of_view(const float m[12], const double camera[3], double q[3]) {
+    double along = 0, length = 0;
+    if (!quad_of_camera(m, camera, &q[0], &q[1])) return 0;
+    for (unsigned i = 0; i < 3; ++i) {
+        along += (camera[i] - m[i] * q[0] - m[3 + i] * q[1] - m[9 + i]) * m[6 + i];
+        length += (double)m[6 + i] * m[6 + i];
+    }
+    if (!(length > 0)) return 0;
+    q[2] = along / length;
+    return isfinite(q[2]);
+}
+
+static int under_ground(const double eye[3], const double ahead[3], double y, double q[3]) {
+    for (unsigned k = 0; k < 3; ++k) q[k] = eye[k] + (ahead[k] - eye[k]) * y;
+    if (!(fabs(q[0]) < 1e6) || !(fabs(q[1]) < 1e6)) return -1;
+    const jpt_wtd_mesh_node_t* leaf = light_leaf((int)floor(q[0]), (int)floor(q[1]));
+    if (!leaf) return -1;
+    const ptrdiff_t id = leaf - S.mesh.nodes;
+    /* Heights of the mesh grow downwards. */
+    return q[2] > 0.5 * ((double)S.node_low[id] + S.node_high[id]);
+}
+
+/* The ground first met, in the last frame the mesh drew, behind a point of the screen at -1..1 across and down. */
+static int ground_seen(double across, double down, double* qx, double* qy) {
+    const jpt_terrain_draw_t* f = &S.native_frame;
+    const float* p = f->projection;
+    const double origin[3] = { 0, 0, 0 }, view[3] = { across * p[1] / p[0], 1, down * p[3] / p[2] };
+    double eye[3], ahead[3], q[3], low = 0, high = 0;
+    if (!(f->near_y > 0) || !isfinite(view[0]) || !isfinite(view[2]) || !quad_of_view(f->transform, origin, eye) ||
+        !quad_of_view(f->transform, view, ahead) || under_ground(eye, ahead, f->near_y, q) > 0) return 0;
+    for (double y = f->near_y * VIEW_STEP; y < f->far_y; y *= VIEW_STEP) {
+        if (under_ground(eye, ahead, y, q) > 0) {
+            high = y;
+            break;
+        }
+        low = y;
+    }
+    if (!(high > 0)) return 0;
+    for (unsigned i = 0; i < 4; ++i) {
+        const double middle = 0.5 * (low + high);
+        if (under_ground(eye, ahead, middle, q) > 0) high = middle;
+        else low = middle;
+    }
+    if (under_ground(eye, ahead, high, q) <= 0) return 0;
+    *qx = q[0];
+    *qy = q[1];
+    return 1;
+}
+
+static int node_square(uint32_t node, int* x0, int* y0, int* size) {
+    const uint32_t v0 = MEM32(node + 0x10), v1 = MEM32(node + 0x14);
+    if (!v0 || !v1) return 0;
+    *x0 = (int)rd16(v0);
+    *y0 = (int)rd16(v0 + 2);
+    *size = (int)rd16(v1) - *x0;
+    return *size > 0;
+}
+
+/* Whether the game must look at a texture of the ground this frame: a moving shadow lies on it, lay on it in the last
+ * one, or is still on the host's ground although the game has thrown its texture away. */
+static int texture_moves(uint32_t node, uint32_t info) {
+    int x0, y0, size;
+    if (MEM8(info) && (int16_t)rd16(info + TEXTURE_AGE) > TEXTURE_AGE_MOST) {
+        const int16_t age = TEXTURE_AGE_MOST;
+        memcpy((void*)ADDR(info + TEXTURE_AGE), &age, sizeof age);
+    }
+    if (MEM32(info + 0x5C) || MEM32(info + 0x64)) return 1;
+    return !node_square(node, &x0, &y0, &size) || terrain_native_moving(S.native, x0, y0, size);
+}
+
+static int node_is_leaf(uint32_t node) { return MEM8(node + 1) & 6; }
+
+/* The leaf, or the texture a moving shadow is on, at a place of the ground. */
+static uint32_t node_at(uint32_t node, double qx, double qy) {
+    for (unsigned depth = 0; depth < LIST_DEPTH; ++depth) {
+        const uint32_t info = MEM32(node + 0x2C);
+        uint32_t child;
+        unsigned k = 0;
+        if (node_is_leaf(node) || (info && texture_moves(node, info))) return node;
+        for (child = MEM32(node + 8); child && k < 4; child = MEM32(child + 0xC), ++k) {
+            int x0, y0, size;
+            if (node_square(child, &x0, &y0, &size) && qx >= x0 && qy >= y0 && qx < (double)x0 + size && qy < (double)y0 + size)
+                break;
+        }
+        if (!child || k == 4) return 0;
+        node = child;
+    }
+    return 0;
+}
+
+static void visit_node(uint32_t node, uint32_t context) {
+    g_esp = context;
+    PUSH32(g_esp, NODE_WHOLE_VIEW);
+    PUSH32(g_esp, context);
+    PUSH32(g_esp, RECOMP_RETADDR);
+    g_ecx = node;
+    L.visit();
+}
+
+static int node_visited(uint32_t node) {
+    for (unsigned i = 0; i < L.visited_count; ++i)
+        if (L.visited[i] == node) return 1;
+    return 0;
+}
+
+/* Ground that was in view in the last frame: one polygon of it reaching the batch draws the mesh. */
+static int visit_anchors(uint32_t root, uint32_t context, uint32_t triangles) {
+    static const float places[][2] = { { 0, .5f }, { -.5f, .65f }, { .5f, .65f }, { 0, .2f }, { -.7f, .3f }, { .7f, .3f }, { 0, .9f } };
+    L.visited_count = 0;
+    for (unsigned i = 0; i < sizeof places / sizeof *places && L.visited_count < LIST_ANCHORS; ++i) {
+        const uint32_t before = MEM32(triangles + 4);
+        double qx, qy;
+        uint32_t node;
+        if (!ground_seen(places[i][0], places[i][1], &qx, &qy) || !(node = node_at(root, qx, qy)) || node_visited(node)) continue;
+        visit_node(node, context);
+        if (MEM32(triangles + 4) != before) L.visited[L.visited_count++] = node;
+    }
+    return L.visited_count != 0;
+}
+
+/* 0: a part of the tree without the textures it should have. */
+static int visit_moving(uint32_t node, uint32_t context, unsigned depth) {
+    const uint32_t info = MEM32(node + 0x2C);
+    uint32_t child;
+    if (info) {
+        if (texture_moves(node, info) && !node_visited(node)) visit_node(node, context);
+        return 1;
+    }
+    if (node_is_leaf(node) || depth == LIST_DEPTH) return 0;
+    child = MEM32(node + 8);
+    for (unsigned k = 0; k < 4; ++k, child = MEM32(child + 0xC))
+        if (!child || !visit_moving(child, context, depth + 1u)) return 0;
+    return 1;
+}
+
+static void triangle_list(void) {
+    const uint32_t esp = g_esp, root = g_ecx, context = esp - 0x14u;
+    const int asked = L.asked;
+    uint32_t triangles, before;
+    L.asked = 0;
+    if (!asked || g_alias_entry || !MEM32(root + 8)) {
+        L.list_lifted();
+        return;
+    }
+    triangles = MEM32(esp + 4);
+    before = MEM32(triangles + 4);
+    MEM32(context) = triangles;
+    MEM32(context + 4) = root;
+    MEM32(context + 8) = MEM32(esp + 8);
+    MEM32(context + 0xC) = MEM32(esp + 0xC);
+    MEM32(context + 0x10) = MEM32(esp + 0x10);
+    if (!visit_anchors(root, context, triangles) || !visit_moving(root, context, 0)) {
+        MEM32(triangles + 4) = before;
+        g_esp = esp;
+        g_ecx = root;
+        L.list_lifted();
+        return;
+    }
+    L.shortened = 1;
+    g_esp = esp + 0x14u;
+}
+
+static int hardware_ground(uint32_t esp) {
+    const uint32_t settings = MEM32(MEM32(MEM32(esp + 0xC)));
+    return MEM8(HARDWARE_PRESENT) && MEM8(HARDWARE_POLYGONS) && !MEM8(settings + 0x3B) && !MEM8(settings + 0x39) &&
+           (MEM32(MEM32(esp + 8) + 0x10) & 0x10000u);
+}
+
+static int short_list_wanted(uint32_t esp) {
+    if (!L.visit || !S.ready || S.refused || !S.retail_geometry || !S.native_ready || !S.native_armed || !S.lighting_frozen ||
+        !S.node_low || !depth_tested()) return 0;
+    const int drawn = ground_drawn(MEM32(DEVICE_HOLDER)) && S.native_mesh;
+    if (L.drawn_epoch && L.drawn_epoch == S.scene_epoch && !drawn) {
+        S.stats.lists_missed++;
+        L.wait = LIST_RETRY;
+    }
+    L.drawn_epoch = 0;
+    if (L.wait) {
+        --L.wait;
+        return 0;
+    }
+    return drawn && hardware_ground(esp);
+}
+
+static void terrain_render(void) {
+    const uint32_t esp = g_esp, shape = g_ecx;
+    uint32_t frame[8], before;
+    if (g_alias_entry || !short_list_wanted(esp)) {
+        L.render_lifted();
+        return;
+    }
+    memcpy(frame, (const void*)ADDR(esp), sizeof frame);
+    before = MEM32(RENDER_POLYGON_COUNT);
+    L.asked = 1;
+    L.shortened = 0;
+    L.render_lifted();
+    L.asked = 0;
+    if (!L.shortened) return;
+    L.shortened = 0;
+    S.stats.lists_short++;
+    if (MEM32(RENDER_POLYGON_COUNT) != before) {
+        L.drawn_epoch = S.epoch;
+        return;
+    }
+    /* Nothing of the short list is in view: the whole one, before anything is drawn. */
+    S.stats.lists_repeated++;
+    L.wait = LIST_WAIT;
+    memcpy((void*)ADDR(esp), frame, sizeof frame);
+    g_esp = esp;
+    g_ecx = shape;
+    L.render_lifted();
+}
+
+void stable_terrain_install_lists(void (*visit)(void)) {
+    if (!S.drawer || !visit) return;
+    if (!guest_override_install(TRIANGLE_LIST_VA, triangle_list, &L.list_lifted) ||
+        !guest_override_install(TERRAIN_RENDER_VA, terrain_render, &L.render_lifted)) {
+        host_log("terrain", "stable terrain: the game lists every triangle of the ground (its overrides are not in this lift)");
+        return;
+    }
+    L.visit = visit;
 }
 
 void stable_terrain_install(stable_terrain_drawer_t drawer, stable_terrain_lights_t lights) {

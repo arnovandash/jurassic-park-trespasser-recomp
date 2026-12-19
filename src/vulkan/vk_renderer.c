@@ -342,7 +342,7 @@ struct jpt_vk_renderer_s {
     uint32_t ov_count;
     uint8_t* ov_rgba[64];
     jpt_render_rect_t ov_box[64];
-    uint8_t ov_opaque[64];
+    uint8_t ov_mode[64];
     VkPipeline world_bound_pipe;
     VkViewport world_bound_vp;
     VkRect2D world_bound_sc;
@@ -521,6 +521,7 @@ struct jpt_vk_renderer_s {
     VkPipeline water_composite_pipe;
     VkPipeline overlay_blend_pipe;
     VkPipeline overlay_opaque_pipe;
+    VkPipeline overlay_depth_pipe;
 
     /* Per-frame ring buffers */
     vk_frame_rings_t rings[JPT_VK_FRAMES_IN_FLIGHT];
@@ -564,7 +565,7 @@ struct jpt_vk_renderer_s {
     VkBuffer poly_ubo[JPT_VK_FRAMES_IN_FLIGHT];
     jpt_vk_allocation_t poly_ubo_alloc[JPT_VK_FRAMES_IN_FLIGHT];
     VkDeviceSize poly_ubo_used, poly_ubo_stride;
-    VkPipeline poly_pipe[2];
+    VkPipeline poly_pipe[2][JPT_VK_POLY_KINDS]; /* 1: tested against the scene's depth */
 
     /* Active frame state */
     int in_frame;
@@ -1744,6 +1745,13 @@ static void set_ao_stencil(VkPipelineDepthStencilStateCreateInfo* d, const jpt_v
     d->back = d->front;
 }
 
+/* A software polygon shows where the scene's depth is not nearer than its own, and writes none. */
+static void set_polygon_depth(VkPipelineDepthStencilStateCreateInfo* d) {
+    d->depthTestEnable = VK_TRUE;
+    d->depthWriteEnable = VK_FALSE;
+    d->depthCompareOp = VK_COMPARE_OP_GREATER_OR_EQUAL;
+}
+
 static int create_quad_pipeline_ex(jpt_vk_renderer_t* r, VkRenderPass rp, jpt_vk_shader_id_t frag_id, int blend_mode,
                                    VkSampleCountFlagBits samples, int with_depth, VkPipeline* out_pipe) {
     /* blend_mode: 0=opaque, 1=straight alpha, 2=multiply, 3=premultiplied alpha */
@@ -1804,6 +1812,7 @@ static int create_quad_pipeline_ex(jpt_vk_renderer_t* r, VkRenderPass rp, jpt_vk
     memset(&quad_dss, 0, sizeof quad_dss);
     quad_dss.sType = VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO;
     set_ao_stencil(&quad_dss, r, VK_STENCIL_OP_INCREMENT_AND_CLAMP);
+    if (frag_id == JPT_VK_SH_COPY_CPU_DEPTH_FRAG) set_polygon_depth(&quad_dss);
 
     memset(&cba, 0, sizeof cba);
     cba.colorWriteMask = VK_COLOR_COMPONENT_R_BIT | VK_COLOR_COMPONENT_G_BIT | VK_COLOR_COMPONENT_B_BIT |
@@ -1981,6 +1990,7 @@ static VkResult build_world_pipeline(const jpt_vk_renderer_t* r, const jpt_vk_pi
     rs.polygonMode = (VkPolygonMode)key->fill_mode;
     rs.cullMode = map_cull_mode(key->cull_mode);
     rs.frontFace = VK_FRONT_FACE_CLOCKWISE;
+    rs.depthClampEnable = r->ctx.enabled_features.depthClamp;
     rs.depthBiasEnable = VK_TRUE;
     rs.lineWidth = 1.0f;
 
@@ -2163,6 +2173,7 @@ static VkPipeline get_water_mask_pipeline(jpt_vk_renderer_t* r, const jpt_vk_pip
     rs.polygonMode = (VkPolygonMode)key->fill_mode;
     rs.cullMode = map_cull_mode(key->cull_mode);
     rs.frontFace = VK_FRONT_FACE_CLOCKWISE;
+    rs.depthClampEnable = r->ctx.enabled_features.depthClamp;
     rs.lineWidth = 1.0f;
     memset(&ms, 0, sizeof ms);
     ms.sType = VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO;
@@ -3027,7 +3038,9 @@ jpt_vk_renderer_t* jpt_vk_renderer_create(const jpt_vk_renderer_desc_t* desc, ch
         !create_quad_pipeline_ex(r, r->scene_rp_load, JPT_VK_SH_COPY_CPU_FRAG, 1, msaa_bits(r->active_msaa), 1,
                                  &r->overlay_blend_pipe) ||
         !create_quad_pipeline_ex(r, r->scene_rp_load, JPT_VK_SH_COPY_FRAG, 0, msaa_bits(r->active_msaa), 1,
-                                 &r->overlay_opaque_pipe)) {
+                                 &r->overlay_opaque_pipe) ||
+        !create_quad_pipeline_ex(r, r->scene_rp_load, JPT_VK_SH_COPY_CPU_DEPTH_FRAG, 1, msaa_bits(r->active_msaa), 1,
+                                 &r->overlay_depth_pipe)) {
         if (err && err_cap) snprintf(err, err_cap, "Vulkan core pipeline creation failed");
         jpt_vk_renderer_destroy(r);
         return NULL;
@@ -3186,6 +3199,7 @@ void jpt_vk_renderer_destroy(jpt_vk_renderer_t* r) {
     r->water_draw_cap = r->water_draw_count = 0;
     destroy_pipe(r, &r->overlay_blend_pipe);
     destroy_pipe(r, &r->overlay_opaque_pipe);
+    destroy_pipe(r, &r->overlay_depth_pipe);
     destroy_video_resources(r);
     destroy_poly_resources(r);
     destroy_rt_image(r, &r->overlay_img, &r->overlay_alloc, &r->overlay_view);
@@ -4421,6 +4435,7 @@ static void world_push(const jpt_vk_renderer_t* r, const jpt_render_state_t* sta
     push->draw_u[0] = flags;
     push->draw_u[1] = state->tex_map_blend;
     push->draw_u[2] = state->alpha_func;
+    push->draw_u[3] = r->ctx.enabled_features.depthClamp;
     push->fog_color[0] = ((state->fog_color >> 16) & 0xFFu) / 255.0f;
     push->fog_color[1] = ((state->fog_color >> 8) & 0xFFu) / 255.0f;
     push->fog_color[2] = (state->fog_color & 0xFFu) / 255.0f;
@@ -5192,7 +5207,10 @@ static VkDeviceSize poly_pool_bytes(jpt_vk_poly_pool_t pool) {
 
 static void destroy_poly_resources(jpt_vk_renderer_t* r) {
     const jpt_vk_loader_t* vk = &r->ctx.vk;
-    for (int i = 0; i < 2; i++) destroy_pipe(r, &r->poly_pipe[i]);
+    for (int i = 0; i < JPT_VK_POLY_KINDS; i++) {
+        destroy_pipe(r, &r->poly_pipe[0][i]);
+        destroy_pipe(r, &r->poly_pipe[1][i]);
+    }
     for (int i = 0; i < JPT_VK_POLY_POOLS; i++)
         if (r->poly_pool[i] != VK_NULL_HANDLE) jpt_vk_destroy_buffer(&r->ctx.alloc, &r->poly_pool[i], &r->poly_pool_alloc[i]);
     for (int i = 0; i < JPT_VK_FRAMES_IN_FLIGHT; i++)
@@ -5214,7 +5232,9 @@ static void destroy_poly_resources(jpt_vk_renderer_t* r) {
     r->poly_ready = 0;
 }
 
-static VkPipeline create_poly_pipeline(jpt_vk_renderer_t* r, int bump) {
+static VkPipeline create_poly_pipeline(jpt_vk_renderer_t* r, int kind, int depth_test) {
+    static const jpt_vk_shader_id_t k_fragment[JPT_VK_POLY_KINDS] = { JPT_VK_SH_POLY_TEXTURE_FRAG, JPT_VK_SH_POLY_BUMP_FRAG,
+                                                                     JPT_VK_SH_POLY_GOURAUD_FRAG };
     VkPipelineShaderStageCreateInfo stages[2];
     VkPipelineVertexInputStateCreateInfo vi;
     VkPipelineInputAssemblyStateCreateInfo ia;
@@ -5236,7 +5256,7 @@ static VkPipeline create_poly_pipeline(jpt_vk_renderer_t* r, int bump) {
     stages[0].pName = "main";
     stages[1].sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
     stages[1].stage = VK_SHADER_STAGE_FRAGMENT_BIT;
-    stages[1].module = r->shaders[bump ? JPT_VK_SH_POLY_BUMP_FRAG : JPT_VK_SH_POLY_TEXTURE_FRAG];
+    stages[1].module = r->shaders[k_fragment[kind]];
     stages[1].pName = "main";
     memset(&vi, 0, sizeof vi);
     vi.sType = VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO;
@@ -5252,6 +5272,7 @@ static VkPipeline create_poly_pipeline(jpt_vk_renderer_t* r, int bump) {
     rs.polygonMode = VK_POLYGON_MODE_FILL;
     rs.cullMode = VK_CULL_MODE_NONE;
     rs.frontFace = VK_FRONT_FACE_CLOCKWISE;
+    rs.depthClampEnable = r->ctx.enabled_features.depthClamp;
     rs.lineWidth = 1.0f;
     memset(&ms, 0, sizeof ms);
     ms.sType = VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO;
@@ -5260,6 +5281,7 @@ static VkPipeline create_poly_pipeline(jpt_vk_renderer_t* r, int bump) {
     dss.sType = VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO;
     dss.depthCompareOp = VK_COMPARE_OP_ALWAYS;
     set_ao_stencil(&dss, r, VK_STENCIL_OP_INCREMENT_AND_CLAMP);
+    if (depth_test) set_polygon_depth(&dss);
     memset(&cba, 0, sizeof cba);
     cba.colorWriteMask = VK_COLOR_COMPONENT_R_BIT | VK_COLOR_COMPONENT_G_BIT | VK_COLOR_COMPONENT_B_BIT |
                          VK_COLOR_COMPONENT_A_BIT;
@@ -5386,9 +5408,10 @@ int jpt_vk_renderer_poly_ready(jpt_vk_renderer_t* r) {
         }
         vk->vkUpdateDescriptorSets(r->ctx.device, 5, w, 0, NULL);
     }
-    r->poly_pipe[0] = create_poly_pipeline(r, 0);
-    r->poly_pipe[1] = create_poly_pipeline(r, 1);
-    if (r->poly_pipe[0] == VK_NULL_HANDLE || r->poly_pipe[1] == VK_NULL_HANDLE) goto fail;
+    for (int k = 0; k < JPT_VK_POLY_KINDS; k++)
+        if ((r->poly_pipe[0][k] = create_poly_pipeline(r, k, 0)) == VK_NULL_HANDLE ||
+            (r->poly_pipe[1][k] = create_poly_pipeline(r, k, 1)) == VK_NULL_HANDLE)
+            goto fail;
     r->poly_ready = 1;
     r->poly_failed = 0;
     return 1;
@@ -5498,14 +5521,16 @@ static void add_water_invalidation(jpt_vk_renderer_t* r, int32_t x0, int32_t y0,
     rect->h = y1 - y0;
 }
 
-int jpt_vk_renderer_poly_draw(jpt_vk_renderer_t* r, int bump, const jpt_vk_poly_constants_t* c, unsigned count) {
+int jpt_vk_renderer_poly_draw(jpt_vk_renderer_t* r, int kind, const jpt_vk_poly_constants_t* c, unsigned count) {
     const jpt_vk_loader_t* vk;
     vk_frame_rings_t* ring;
     VkViewport vp;
     VkRect2D sc;
     uint32_t dyn_off;
     int32_t bx0 = 0, by0 = 0, bx1 = 0, by1 = 0;
-    if (!r || !c || !r->in_frame || count < 3 || count > JPT_VK_POLY_MAX_VERTICES || !r->poly_ready) return 0;
+    if (!r || !c || !r->in_frame || count < 3 || count > JPT_VK_POLY_MAX_VERTICES || !r->poly_ready || kind < 0 ||
+        kind >= JPT_VK_POLY_KINDS)
+        return 0;
     if (r->poly_ubo_used + r->poly_ubo_stride > JPT_VK_POLY_UBO_RING) {
         r->stats.poly_failures++;
         return 0;
@@ -5515,7 +5540,12 @@ int jpt_vk_renderer_poly_draw(jpt_vk_renderer_t* r, int bump, const jpt_vk_poly_
     (void)ring;
     ensure_scene_pass(r, 0, NULL, 0.0f, 0);
     flush_batch(r);
-    memcpy((uint8_t*)r->poly_ubo_alloc[r->sc.frame_index].mapped + r->poly_ubo_used, c, sizeof *c);
+    {
+        jpt_vk_poly_constants_t* to = (jpt_vk_poly_constants_t*)((uint8_t*)r->poly_ubo_alloc[r->sc.frame_index].mapped + r->poly_ubo_used);
+        memcpy(to, c, sizeof *c);
+        for (unsigned i = 0; i < count && !r->ctx.enabled_features.depthClamp; i++)
+            if (c->depth[i / 4][i % 4] > 1.0f) to->depth[i / 4][i % 4] = 1.0f;
+    }
     dyn_off = (uint32_t)r->poly_ubo_used;
     r->poly_ubo_used += r->poly_ubo_stride;
     vp.x = 0.0f;
@@ -5529,7 +5559,7 @@ int jpt_vk_renderer_poly_draw(jpt_vk_renderer_t* r, int bump, const jpt_vk_poly_
     sc.extent.width = r->rt_w;
     sc.extent.height = r->rt_h;
     r->world_bound_valid = 0;
-    vk->vkCmdBindPipeline(r->cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, r->poly_pipe[bump ? 1 : 0]);
+    vk->vkCmdBindPipeline(r->cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, r->poly_pipe[c->shade_info[3] ? 1 : 0][kind]);
     vk->vkCmdSetViewport(r->cmd, 0, 1, &vp);
     vk->vkCmdSetScissor(r->cmd, 0, 1, &sc);
     vk->vkCmdBindDescriptorSets(r->cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, r->poly_pl, 0, 1, &r->poly_ds[r->sc.frame_index],
@@ -6383,6 +6413,7 @@ static int ensure_overlay_image(jpt_vk_renderer_t* r, uint32_t w, uint32_t h) {
 }
 
 #define JPT_VK_OVERLAY_QUEUE 64u
+enum { OVERLAY_WRITTEN, OVERLAY_OPAQUE, OVERLAY_DEPTH };
 
 static int overlay_boxes_overlap(const jpt_render_rect_t* a, const jpt_render_rect_t* b) {
     return a->x < b->x + (int32_t)b->w && b->x < a->x + (int32_t)a->w && a->y < b->y + (int32_t)b->h &&
@@ -6415,8 +6446,11 @@ int jpt_vk_renderer_flush_overlays(jpt_vk_renderer_t* r, uint32_t legacy_w, uint
             push.pass_uv[2] = (float)(box->x + (int32_t)box->w) / (float)legacy_w;
             push.pass_uv[3] = (float)(box->y + (int32_t)box->h) / (float)legacy_h;
             push.pass_color[0] = push.pass_color[1] = push.pass_color[2] = push.pass_color[3] = 1.0f;
-            draw_quad(r, r->ov_opaque[i] ? r->overlay_opaque_pipe : r->overlay_blend_pipe,
-                      r->ov_opaque[i] ? r->overlay_ds_linear : r->overlay_ds_point, &push, 0, 0, r->rt_w, r->rt_h);
+            draw_quad(r,
+                      r->ov_mode[i] == OVERLAY_OPAQUE  ? r->overlay_opaque_pipe
+                      : r->ov_mode[i] == OVERLAY_DEPTH ? r->overlay_depth_pipe
+                                                       : r->overlay_blend_pipe,
+                      r->ov_mode[i] == OVERLAY_OPAQUE ? r->overlay_ds_linear : r->overlay_ds_point, &push, 0, 0, r->rt_w, r->rt_h);
             r->scene_has_draws = 1;
             if (r->water_mask_enabled && legacy_w && legacy_h) {
                 const int32_t x0 = (int32_t)((int64_t)box->x * r->rt_w / legacy_w);
@@ -6435,8 +6469,8 @@ int jpt_vk_renderer_flush_overlays(jpt_vk_renderer_t* r, uint32_t legacy_w, uint
     return ok;
 }
 
-int jpt_vk_renderer_queue_overlay(jpt_vk_renderer_t* r, const uint32_t* bgra, size_t bgra_pitch_pixels, const jpt_render_rect_t* box,
-                                  uint32_t legacy_w, uint32_t legacy_h, int opaque) {
+static int queue_overlay(jpt_vk_renderer_t* r, const uint32_t* bgra, size_t bgra_pitch_pixels, const jpt_render_rect_t* box,
+                         uint32_t legacy_w, uint32_t legacy_h, int mode) {
     uint8_t* rgba;
     uint32_t bw, bh;
     if (!r || !r->in_frame || !bgra || !box || !box->w || !box->h || !legacy_w || !legacy_h) return 0;
@@ -6464,9 +6498,20 @@ int jpt_vk_renderer_queue_overlay(jpt_vk_renderer_t* r, const uint32_t* bgra, si
     }
     r->ov_rgba[r->ov_count] = rgba;
     r->ov_box[r->ov_count] = *box;
-    r->ov_opaque[r->ov_count] = opaque ? 1 : 0;
+    r->ov_mode[r->ov_count] = (uint8_t)mode;
     r->ov_count++;
     return 1;
+}
+
+int jpt_vk_renderer_queue_overlay(jpt_vk_renderer_t* r, const uint32_t* bgra, size_t bgra_pitch_pixels, const jpt_render_rect_t* box,
+                                  uint32_t legacy_w, uint32_t legacy_h, int opaque) {
+    return queue_overlay(r, bgra, bgra_pitch_pixels, box, legacy_w, legacy_h, opaque ? OVERLAY_OPAQUE : OVERLAY_WRITTEN);
+}
+
+int jpt_vk_renderer_draw_overlay_depth(jpt_vk_renderer_t* r, const uint32_t* packed, size_t pitch_pixels, const jpt_render_rect_t* box,
+                                       uint32_t legacy_w, uint32_t legacy_h) {
+    return queue_overlay(r, packed, pitch_pixels, box, legacy_w, legacy_h, OVERLAY_DEPTH) &&
+           jpt_vk_renderer_flush_overlays(r, legacy_w, legacy_h);
 }
 
 int jpt_vk_renderer_draw_overlay(jpt_vk_renderer_t* r, const uint32_t* bgra, size_t bgra_pitch_pixels,

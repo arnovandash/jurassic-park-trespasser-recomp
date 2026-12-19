@@ -124,6 +124,10 @@ uint32_t g_recomp_site_lo, g_recomp_site_hi, g_recomp_fixed_lo, g_recomp_fixed_s
 static FILE* g_export;
 static int g_export_kind = -1;
 
+#ifdef WATER_SPAN_KERNELS
+static recomp_func_t walk_lookup(uint32_t va);
+#endif
+
 recomp_func_t recomp_lookup(uint32_t va) {
     switch (va) {
     case FAKE_SET_RENDER_STATE: return stub_set_render_state;
@@ -133,6 +137,7 @@ recomp_func_t recomp_lookup(uint32_t va) {
 #ifdef WATER_SPAN_KERNELS
     case 0x00633720u: return lifted_sub_00633720;
     case 0x00633721u: return lifted_sub_00633720; /* a camera the terrain region does not stand for */
+    default: return walk_lookup(va);
 #endif
     }
     return NULL;
@@ -1368,6 +1373,43 @@ static void occlusion_benchmark(void) {
     kernel = (seconds() - t0) / calls;
     printf("benchmark: occlusion test (8 corners x 6 planes) lifted %.3f us, kernel %.3f us (x%.1f)\n",
            lifted * 1e6, kernel * 1e6, lifted / kernel);
+}
+
+/* Boxes in sight of 24 occluders, as most in the game: each occluder refuses the first corner at one of its first planes. */
+static void occlusion_benchmark_visible(void) {
+    enum { OCCLUDERS = 24, CLIP_PLANES = 5, BOXES = 64, CALLS = 100000 };
+    double times[2];
+    start_t s;
+    uint32_t array, data;
+    occlusion_setup(OCCLUDERS, 8 * BOXES, CLIP_PLANES, ORDINARY, 0);
+    array = MEM32(STACK_TOP + 8);
+    data = MEM32(array + 4);
+    put32(array, 8);
+    for (uint32_t o = 0; o < OCCLUDERS; o++) {
+        uint32_t occluder = MEM32(MEM32(MEM32(STACK_TOP + 4) + 4) + o * 4), table = alloc(CLIP_PLANES * 16), front = rnd_below(4);
+        put32(occluder + 0x28, CLIP_PLANES);
+        put32(occluder + 0x2C, table);
+        for (uint32_t p = 0; p < CLIP_PLANES; p++) {
+            for (uint32_t k = 0; k < 3; k++) putf(table + p * 16 + k * 4, rnd_range(-1.0f, 1.0f));
+            putf(table + p * 16 + 12, p == front ? 100.0f : 0.0f);
+        }
+    }
+    memcpy(g_initial, G(REGION_LO), sizeof g_initial);
+    random_start(&s, 0);
+    s.cw = 0x027F;
+    for (int kernel = 0; kernel < 2; kernel++) {
+        const double t0 = (enter(&s), seconds());
+        for (uint32_t i = 0; i < CALLS; i++) {
+            g_esp = STACK_TOP;
+            put32(STACK_TOP + 8, array);
+            put32(array + 4, data + i * 37 % BOXES * 8 * 12);
+            if (kernel) occlusion_test();
+            else lifted_sub_00630D90();
+        }
+        times[kernel] = (seconds() - t0) / CALLS;
+    }
+    printf("benchmark: occlusion test (box in sight of 24 occluders) lifted %.3f us, kernel %.3f us (x%.1f)\n", times[0] * 1e6,
+           times[1] * 1e6, times[0] / times[1]);
 }
 
 static unsigned long g_polygon_fallbacks;
@@ -3104,6 +3146,7 @@ static void sort_benchmarks(void) {
 
 #ifdef WATER_SPAN_KERNELS
 #include "geometry_cases.h"
+#include "scene_walk_cases.h"
 #endif
 
 static int export_cases(const char* path) {
@@ -3207,6 +3250,7 @@ int main(int argc, char** argv) {
     spans = plain_memory_cases() && spans;
     spans = geometry_cases(per_kind) && spans;
     spans = terrain_cases(per_kind) && spans;
+    spans = walk_cases(per_kind) && spans;
 #endif
     alias = alias_reaches_lifted();
     printf("occlusion cases: %lu occluded, %lu visible\n", g_occluded, g_visible);
@@ -3226,6 +3270,7 @@ int main(int argc, char** argv) {
     shared_tables(1);
     benchmark();
     occlusion_benchmark();
+    occlusion_benchmark_visible();
     polygon_benchmark();
 #ifdef WATER_SPAN_KERNELS
     span_benchmark_160();

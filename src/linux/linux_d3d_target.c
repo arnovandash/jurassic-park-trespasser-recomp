@@ -25,6 +25,7 @@
 
 #define TARGETS 4
 #define COPY_BUFFERS 3
+#define SHAPES 1024u
 #define DDSCAPS_TEXTURE 0x1000u
 #define BLEND_SRCALPHA 5u
 #define BLEND_INVSRCALPHA 6u
@@ -58,6 +59,10 @@ typedef struct {
         tsync_marks_t marks;
     } copies[COPY_BUFFERS];
     unsigned copy_turn;
+    /* The software polygons behind the pixels not yet composited, in order; lost: more than the list holds. */
+    tsync_shape_t* shapes;
+    unsigned shape_count, shapes_tested;
+    int shapes_lost;
 } target_t;
 
 typedef struct {
@@ -92,6 +97,7 @@ static int (*s_blt_writes_only)(void);
 static struct {
     int pending, reads, captured;
     d3dt_rect_t box;
+    tsync_shape_t shape;
     target_t* target;
     d3dt_dirty_t dirty;
     tsync_tiles_t tiles;
@@ -99,6 +105,13 @@ static struct {
 static target_t* s_gpu_polygon_target;
 static target_t* s_text_target;
 static int s_capture_text;
+/* The last clear of both colour and depth over one rectangle: what the game starts a frame with, after each Flip. */
+static struct {
+    int slot, held;
+    int32_t rect[4];
+    uint32_t color;
+    float z;
+} s_frame_clear;
 
 static struct {
     int drawn; /* slot of the water texture, -1 for none */
@@ -110,7 +123,7 @@ typedef struct {
     void* p;
     size_t cap;
 } buffer_t;
-static buffer_t s_vertex_buf, s_texel_buf, s_wave_buf, s_read_buf;
+static buffer_t s_vertex_buf, s_texel_buf, s_wave_buf, s_read_buf, s_code_buf;
 
 static void* grow(buffer_t* b, size_t bytes) {
     if (bytes > b->cap) {
@@ -133,6 +146,7 @@ static void forget_waves(void) {
 static void free_target(target_t* t) {
     free(t->reference);
     free(t->scratch);
+    free(t->shapes);
     memset(t, 0, sizeof *t);
 }
 
@@ -173,6 +187,7 @@ void lx_target_reset(void) {
     s_gpu_polygon_target = NULL;
     s_text_target = NULL;
     s_capture_text = 0;
+    memset(&s_frame_clear, 0, sizeof s_frame_clear);
     forget_waves();
     s_front_from_gpu = -1;
     s_sky_drawing = s_sky_layers = s_water_lock = 0;
@@ -504,6 +519,41 @@ static int changed_box(const target_t* t, const lx_surface_view_t* v, const d3dt
     return changed;
 }
 
+static void forget_shapes(target_t* t) {
+    t->shape_count = t->shapes_tested = 0;
+    t->shapes_lost = 0;
+}
+
+static void forget_dirty(target_t* t) {
+    memset(&t->dirty, 0, sizeof t->dirty);
+    forget_shapes(t);
+}
+
+static void add_shape(target_t* t, const tsync_shape_t* shape) {
+    if (d3dt_rect_empty(&shape->box) || !lx_d3d_polygon_depth()) return;
+    if (!t->shapes) t->shapes = (tsync_shape_t*)malloc(SHAPES * sizeof *t->shapes);
+    if (!t->shapes || t->shape_count == SHAPES) {
+        t->shapes_lost = 1;
+        return;
+    }
+    t->shapes[t->shape_count++] = *shape;
+    t->shapes_tested += shape->count != 0;
+}
+
+/* The box's texels, already in t->scratch, drawn against the scene's depth; 0 leaves them to the plain overlay. */
+static int composite_depth(target_t* t, const lx_gpu_ops_t* gpu, const d3dt_rect_t* box, const jpt_render_rect_t* rect) {
+    const size_t texels = (size_t)rect->w * rect->h;
+    uint16_t* codes;
+    if (!gpu->overlay_depth || !t->shapes_tested || t->shapes_lost) return 0;
+    codes = (uint16_t*)grow(&s_code_buf, texels * sizeof *codes);
+    if (!codes) return 0;
+    tsync_shape_codes(codes, box, t->shapes, t->shape_count);
+    tsync_depth_pack(t->scratch, codes, texels);
+    if (gpu->overlay_depth(t->scratch, rect->w, rect, t->w, t->h)) return 1;
+    tsync_depth_unpack(t->scratch, texels);
+    return 0;
+}
+
 static void composite_region(target_t* t, const lx_gpu_ops_t* gpu, const lx_surface_view_t* v, const d3dt_rect_t* written) {
     d3dt_rect_t region = d3dt_rect_empty(written) ? whole(t) : clipped(t, written), box, apron;
     const tsync_tiles_t* fresh = t->lazy ? &t->fresh : NULL;
@@ -524,7 +574,7 @@ static void composite_region(target_t* t, const lx_gpu_ops_t* gpu, const lx_surf
     tsync_overlay_box_in(v->bits, v->pitch, t->reference, t->w, &apron, fresh, t->scratch, &counts);
     tsync_marks_compared(copy_marks(t, v->bits), &t->reference_marks, &region, fresh, &apron);
     fm_time(FM_T_COMPOSITE, ms_since(start));
-    gpu->overlay(t->scratch, rect.w, &rect, t->w, t->h, 0);
+    if (!composite_depth(t, gpu, &apron, &rect)) gpu->overlay(t->scratch, rect.w, &rect, t->w, t->h, 0);
     s_stats.composites++;
 }
 
@@ -534,9 +584,11 @@ static void sync_composite(target_t* t) {
     const lx_gpu_ops_t* gpu = begin(t);
     lx_surface_view_t v;
     memset(&t->dirty, 0, sizeof t->dirty);
-    if (!gpu || !copy_of(t, &v)) return;
-    if (!written.n) composite_region(t, gpu, &v, &none);
-    for (unsigned i = 0; i < written.n; i++) composite_region(t, gpu, &v, &written.r[i]);
+    if (gpu && copy_of(t, &v)) {
+        if (!written.n) composite_region(t, gpu, &v, &none);
+        for (unsigned i = 0; i < written.n; i++) composite_region(t, gpu, &v, &written.r[i]);
+    }
+    forget_shapes(t);
 }
 
 static void sync_upload(target_t* t) {
@@ -545,6 +597,7 @@ static void sync_upload(target_t* t) {
     d3dt_rect_t all = whole(t);
     jpt_render_rect_t rect = as_rect(&all);
     int64_t start;
+    forget_shapes(t);
     if (!gpu || !copy_of(t, &v)) return;
     start = jpt_rq_now_ns();
     t->lazy = 0;
@@ -622,6 +675,8 @@ static void add_polygon(target_t* t, const d3dt_rect_t* box, int reads) {
     d3dt_dirty_add(&s_polys.dirty, box);
     s_stats.cpu_polygons++;
     if (d3dt_rect_empty(box)) return;
+    s_polys.shape.box = *box;
+    add_shape(t, &s_polys.shape);
     if (s_polys.captured) {
         tsync_tiles_claim(&s_polys.tiles, box, capture_polygon_tiles, t);
         if (reads) sync_readback_box(t, box);
@@ -666,7 +721,19 @@ static int flush_polygon_run(target_t* t) {
     return 1;
 }
 
-void lx_d3d_cpu_polygon(uint32_t surface_iface, const long raster_box[4], uint32_t origin_bytes, int reads) {
+int lx_d3d_polygon_depth(void) {
+    const lx_gpu_ops_t* gpu = lx_d3d_gpu();
+    return gpu && gpu->overlay_depth;
+}
+
+static void place_shape(const lx_polygon_shape_t* shape, float ox, float oy) {
+    float x[LX_POLYGON_VERTICES] = { 0 }, y[LX_POLYGON_VERTICES] = { 0 };
+    const unsigned n = shape && shape->count <= LX_POLYGON_VERTICES ? shape->count : 0;
+    for (unsigned i = 0; i < n; i++) x[i] = shape->x[i] + ox, y[i] = shape->y[i] + oy;
+    tsync_shape_make(&s_polys.shape, &s_polys.box, x, y, n ? shape->depth : NULL, n);
+}
+
+void lx_d3d_cpu_polygon(uint32_t surface_iface, const long raster_box[4], uint32_t origin_bytes, int reads, const lx_polygon_shape_t* shape) {
     flush_draws_for(LX_BATCH_FLUSH_CPU);
     int slot = lx_ddraw_surface_from(surface_iface);
     target_t* t = slot >= 0 ? target_of(slot) : NULL;
@@ -677,6 +744,7 @@ void lx_d3d_cpu_polygon(uint32_t surface_iface, const long raster_box[4], uint32
     if (caller && !target_access_reads(CPU_ACCESS_LOCK, 0, caller, 1)) return;
     cpu_polygon_to_surface(at, origin_bytes, v.pitch);
     s_polys.box.left = at[0], s_polys.box.top = at[1], s_polys.box.right = at[2], s_polys.box.bottom = at[3];
+    place_shape(shape, (float)(at[0] - raster_box[0]), (float)(at[1] - raster_box[1]));
     s_polys.reads = reads && !(jpt_active_lift() == JPT_LIFT_116 && cpu_polygon_store_only_caller(caller) >= 0);
     if (!v.locked) {
         s_polys.pending = 1;
@@ -867,6 +935,10 @@ void lx_d3d_cpu_written(int slot, const int32_t* rect) {
         if (!text) forget_written(t, &r);
         tsync_cpu_wrote(&t->sync);
         d3dt_dirty_add(&t->dirty, &r);
+        {
+            const tsync_shape_t over = { .box = r };
+            add_shape(t, &over);
+        }
     }
     if (v.caps & DDSCAPS_TEXTURE) {
         if (!rect) s_textures[slot].stale = 1;
@@ -2232,6 +2304,13 @@ uint32_t lx_target_clear(int target_slot, uint32_t count, const int32_t* rects, 
     uint32_t rt_w = 0, rt_h = 0;
     if (!gpu) return LX_DDERR_GENERIC;
     gpu->target_size(&rt_w, &rt_h);
+    if (count == 1 && clear_color && clear_depth) {
+        s_frame_clear.held = 1;
+        s_frame_clear.slot = target_slot;
+        memcpy(s_frame_clear.rect, rects, sizeof s_frame_clear.rect);
+        s_frame_clear.color = color;
+        s_frame_clear.z = z;
+    }
     for (uint32_t i = 0; i < count; i++) {
         const int32_t* r = rects + i * 4u;
         long x = r[0], y = r[1], w = (long)r[2] - r[0], h = (long)r[3] - r[1];
@@ -2239,7 +2318,7 @@ uint32_t lx_target_clear(int target_slot, uint32_t count, const int32_t* rects, 
         if (d3dt_rect_empty(&scaled)) continue;
         if (clear_color && x <= 0 && y <= 0 && x + w >= (long)t->w && y + h >= (long)t->h) {
             tsync_gpu_clear(&t->sync, d3dt_bgra_to_rgb565(color));
-            memset(&t->dirty, 0, sizeof t->dirty);
+            forget_dirty(t);
         } else if (clear_color) {
             gpu_write(t);
         }
@@ -2250,6 +2329,19 @@ uint32_t lx_target_clear(int target_slot, uint32_t count, const int32_t* rects, 
     }
     gpu->scissor(0, 0, 0, rt_w, rt_h);
     return LX_D3D_OK;
+}
+
+unsigned long long lx_d3d_paint_begin(void) {
+    flush_draws_for(LX_BATCH_FLUSH_FRAME);
+    return s_stats.draws;
+}
+
+int lx_d3d_paint_end(unsigned long long draws) {
+    const int32_t rect[4] = { s_frame_clear.rect[0], s_frame_clear.rect[1], s_frame_clear.rect[2], s_frame_clear.rect[3] };
+    flush_draws_for(LX_BATCH_FLUSH_FRAME);
+    if (s_stats.draws == draws || !s_frame_clear.held || !target_of(s_frame_clear.slot)) return 0;
+    return lx_target_clear(s_frame_clear.slot, 1, rect, LX_D3DCLEAR_TARGET | LX_D3DCLEAR_ZBUFFER, s_frame_clear.color,
+                           s_frame_clear.z) == LX_D3D_OK;
 }
 
 /* ---- Flip ---- */
@@ -2277,7 +2369,7 @@ int lx_d3d_flip(const int* chain, unsigned count) {
     apply(t, acts, NULL);
     if (s_scene_shown && !s_scene_shown()) {
         apply(t, tsync_gpu_release(&t->sync), NULL);
-        memset(&t->dirty, 0, sizeof t->dirty);
+        forget_dirty(t);
         t->ao_scene = 0;
         s_stats.cpu_frames++;
         return 0;
@@ -2296,7 +2388,7 @@ void lx_d3d_flipped(int front, const int* chain, unsigned count) {
     if (!t) return;
     s_front_from_gpu = (t->sync.valid & TSYNC_CPU) ? -1 : front;
     tsync_flipped(&t->sync);
-    memset(&t->dirty, 0, sizeof t->dirty);
+    forget_dirty(t);
     t->ao_scene = 0;
     s_stats.gpu_frames++;
 }

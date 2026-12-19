@@ -11,6 +11,7 @@ typedef struct {
 static st_call_t st_calls[ST_MOST_CALLS];
 static unsigned st_call_count;
 static uint32_t st_refused_first = 0xFFFFFFFFu;
+static int st_refuse_all;
 static jpt_render_vertex_t st_fan[4];
 static unsigned st_fan_count;
 
@@ -48,7 +49,7 @@ static int st_drawer(uint32_t device, const jpt_terrain_mesh_t* mesh, jpt_terrai
     draw->scale_x = draw->scale_y = 2.0f;
     draw->projection[1] -= 1536.0f;
     draw->projection[3] -= 240.0f;
-    return draw->first != st_refused_first;
+    return !st_refuse_all && draw->first != st_refused_first;
 }
 
 static uint32_t st_polygon(uint32_t triangle, const st_region_t* r, float lift) {
@@ -172,6 +173,356 @@ static int st_level_load(const char* level, const uint8_t* bytes, size_t length,
                    stable_terrain_materials(beach ? "be.GRF" : "ij.GRF", st_world_file);
     jpt_custom_level_set_game(NULL);
     return ok;
+}
+
+/* A camera in metres, 50 m over the highest ground and looking straight down at a place of it: the whole mesh is drawn
+ * only through a camera that keeps the world's proportions. */
+static void st_camera_above(int32_t qx, int32_t qy) {
+    const jpt_wtd_quad_t* q = st_mesh.quad;
+    uint32_t far_x = 0, tall = 0;
+    for (uint32_t i = 0; i < st_mesh.point_count; ++i) {
+        if (abs(q[i].x - q[0].x) > abs(q[far_x].x - q[0].x)) far_x = i;
+        if (abs(q[i].s) > abs(q[tall].s)) tall = i;
+    }
+    CHECK(q[far_x].x != q[0].x && q[tall].s);
+    const float across = (st_mesh.points[far_x].x - st_mesh.points[0].x) / (float)(q[far_x].x - q[0].x);
+    const float down = st_mesh.points[tall].z / (8.0f * (float)q[tall].s);
+    memset(st_m, 0, sizeof st_m);
+    st_m[0] = st_m[5] = across;
+    st_m[7] = down;
+    st_m[9] = -(float)qx * across;
+    st_m[10] = 50.0f - (float)st_lowest_height() * down;
+    st_m[11] = -(float)qy * across;
+}
+
+/* One batch of the lifted loop over polygons whose textures bind different pages: the bits of those that reach the
+ * vertex region and DrawPrimitive. */
+static unsigned st_paged_batch(const st_region_t* region, int32_t node, const uint32_t* textures, unsigned count) {
+    const uint32_t mark = st_top, array = st_alloc(4u * count);
+    unsigned sent = 0, turns = 0;
+    st_transform(1);
+    st_call_count = 0;
+    for (unsigned i = 0; i < count; ++i) {
+        const uint32_t polygon = st_polygon(st_mesh.nodes[node].first / 3u + i, region, 0);
+        MEM32(polygon + 0xCu) = textures[i];
+        MEM32(array + 4u * i) = polygon;
+    }
+    MEM32(st_frame - 8u) = array;
+    MEM32(st_frame - 4u) = array;
+    MEM32(st_frame - 0x10u) = count;
+    do {
+        const uint32_t polygon = MEM32(MEM32(st_frame - 4u)), texture = MEM32(polygon + 0xCu);
+        jpt_render_vertex_t fan[3];
+        sent |= 1u << (MEM32(st_frame - 4u) - array) / 4u;
+        MEM32(GVA(0x006D210C)) = MEM32(texture + 0x20u) ? MEM32(texture + 8u) + 0x1000u : 0;
+        g_ebp = st_frame;
+        g_edi = polygon;
+        lift_region_terrain_vertices_hook();
+        st_submitted(polygon, fan);
+        memcpy((void*)ADDR(GVA(0x00738340)), fan, sizeof fan);
+        CHECK(stable_terrain_skip_draw(ST_TL_FAN, ST_TL_FVF, GVA(0x00738340), 3));
+        MEM32(st_frame - 4u) += 4u;
+        MEM32(st_frame - 0x10u) -= 1u;
+    } while (MEM32(st_frame - 0x10u) && ++turns < count);
+    CHECK(MEM32(st_frame - 0x10u) == 0 && MEM32(st_frame - 4u) == array + 4u * count);
+    MEM32(GVA(0x006D210C)) = 0;
+    st_top = mark;
+    return sent;
+}
+
+/* Once the mesh is drawn the polygons after it never reach the game's vertex loop or DrawPrimitive, but every page they
+ * would bind is still seen once, again after the pages were released, and each raster again from time to time. */
+static void st_left_out_polygons(const st_region_t* region, int32_t node) {
+    const uint32_t mark = st_top, first = st_alloc(0x30), second = st_alloc(0x30), bare = st_alloc(0x30);
+    const uint32_t textures[6] = { first, first, second, second, bare, second };
+    const uint32_t copy = st_alloc(3u * sizeof(jpt_render_vertex_t));
+    stable_terrain_stats_t before, after;
+    unsigned more = 0;
+    st_camera_above(st_mesh.nodes[node].x0 + st_mesh.nodes[node].size / 2, st_mesh.nodes[node].y0 + st_mesh.nodes[node].size / 2);
+    MEM32(first + 0x20u) = MEM32(second + 0x20u) = 1;
+    MEM32(first + 8u) = 0x00C10000u;
+    MEM32(second + 8u) = 0x00C20000u;
+    for (unsigned purge = 0; purge < 2; ++purge) {
+        stable_terrain_pages_purged();
+        stable_terrain_stats(&before);
+        CHECK(st_paged_batch(region, node, textures, 6) == 7u && st_call_count == 1);
+        stable_terrain_stats(&after);
+        CHECK(after.polygons_replaced == before.polygons_replaced + 6u && after.polygons_left_out == before.polygons_left_out + 3u);
+        memcpy((void*)ADDR(copy), (const void*)ADDR(GVA(0x00738340)), 3u * sizeof(jpt_render_vertex_t));
+        MEM32(GVA(0x006D210C)) = 0x00C21000u;
+        CHECK(stable_terrain_skip_draw(ST_TL_FAN, ST_TL_FVF, copy, 3));
+        MEM32(GVA(0x006D210C)) = 0;
+    }
+    for (unsigned frame = 0; frame < 64; ++frame) {
+        const unsigned sent = st_paged_batch(region, node, textures, 6);
+        CHECK((sent == 3u || sent == 7u) && st_call_count == 1);
+        more += sent == 7u;
+    }
+    CHECK(more == 1);
+    st_top = mark;
+}
+
+/* The game's triangle list of the ground: a tree of texture squares over the level's own mesh, with the lifted bodies
+ * of 0x0051CF90 and 0x0049F3D0 and the game's 0x0049CE90 reduced to what they leave behind. */
+#define ST_TREE_TEXTURES 16u
+#define ST_LIST_RETURN 0x0051D06Du
+static struct {
+    uint32_t root, shape, triangles, clip, position, stack, args[7];
+    uint32_t node[ST_TREE_TEXTURES], info[ST_TREE_TEXTURES];
+    int32_t mesh[ST_TREE_TEXTURES];
+    unsigned textures;
+    uint32_t visited[64];
+    unsigned visits, whole, renders;
+    int unseen, depth;
+} st_l;
+
+static int st_depth(void) { return st_l.depth; }
+
+static uint32_t st_tree(int32_t id, unsigned depth) {
+    const jpt_wtd_mesh_node_t* n = &st_mesh.nodes[id];
+    const uint32_t node = st_alloc(0x30), v0 = st_alloc(4), v1 = st_alloc(4);
+    const int leaf = n->child < 0 || depth == 3;
+    MEM32(node + 0x10u) = v0;
+    MEM32(node + 0x14u) = v1;
+    st_put16(v0, (uint16_t)n->x0);
+    st_put16(v0 + 2u, (uint16_t)n->y0);
+    st_put16(v1, (uint16_t)(n->x0 + n->size));
+    st_put16(v1 + 2u, (uint16_t)(n->y0 + n->size));
+    MEM8(node + 1u) = leaf ? 2 : 0;
+    if ((depth == 2 || (leaf && depth < 2)) && st_l.textures < ST_TREE_TEXTURES) {
+        const uint32_t info = st_alloc(0x70);
+        MEM8(info) = 1;
+        MEM32(info + 0x10u) = node;
+        MEM32(node + 0x2Cu) = info;
+        st_l.node[st_l.textures] = node;
+        st_l.info[st_l.textures] = info;
+        st_l.mesh[st_l.textures++] = id;
+    }
+    if (!leaf) {
+        uint32_t next = 0;
+        for (int32_t k = 3; k >= 0; --k) {
+            const uint32_t child = st_tree(n->child + k, depth + 1u);
+            MEM32(child + 0xCu) = next;
+            next = child;
+        }
+        MEM32(node + 8u) = next;
+    }
+    return node;
+}
+
+static void st_visit(void) {
+    const uint32_t esp = g_esp, context = MEM32(esp + 4u);
+    CHECK(MEM32(esp + 8u) == 0x7Fu && MEM32(context) == st_l.triangles && MEM32(context + 4u) == st_l.root &&
+          MEM32(context + 8u) == st_l.clip && MEM32(context + 0xCu) == st_l.position &&
+          MEM32(context + 0x10u) == 0x3E800000u && context < st_l.stack);
+    if (st_l.visits < 64u) st_l.visited[st_l.visits++] = g_ecx;
+    MEM32(st_l.triangles + 4u) += 1u;
+    g_esp = esp + 12u;
+    g_eax = g_ecx = g_edx = 0xDEAD0001u;
+}
+
+static void st_list_lifted(void) {
+    CHECK(g_ecx == st_l.root && MEM32(st_l.triangles + 4u) == 0 && MEM32(g_esp) == ST_LIST_RETURN &&
+          MEM32(g_esp + 4u) == st_l.triangles && MEM32(g_esp + 8u) == st_l.clip && MEM32(g_esp + 0xCu) == st_l.position &&
+          MEM32(g_esp + 0x10u) == 0x3E800000u);
+    ++st_l.whole;
+    MEM32(st_l.triangles + 4u) = 100;
+    g_esp += 0x14u;
+}
+
+static void st_render_lifted(void) {
+    const uint32_t esp = g_esp, pushed[] = { ST_LIST_RETURN, st_l.triangles, st_l.clip, st_l.position, 0x3E800000u };
+    const unsigned whole = st_l.whole;
+    ++st_l.renders;
+    CHECK(esp == st_l.stack && g_ecx == st_l.shape && MEM32(esp) == 0x00519598u &&
+          !memcmp((const void*)ADDR(esp + 4u), st_l.args, sizeof st_l.args));
+    MEM32(st_l.triangles + 4u) = 0;
+    memcpy((void*)ADDR(esp - 0x200u), pushed, sizeof pushed);
+    g_esp = esp - 0x200u;
+    g_ecx = st_l.root;
+    st_list_entry();
+    CHECK(g_esp == esp - 0x200u + 0x14u && MEM32(st_l.triangles + 4u) > 0);
+    if (st_l.whole != whole || !st_l.unseen) MEM32(GVA(0x00732F2C)) += MEM32(st_l.triangles + 4u);
+    st_transform(1);
+    MEM32(esp + 0x14u) = MEM32(esp + 0x18u) = 0xDEAD0002u;
+    g_ecx = 0xDEAD0003u;
+    g_esp = esp + 0x20u;
+}
+
+static void st_render(void) {
+    st_l.visits = st_l.whole = st_l.renders = 0;
+    MEM32(st_l.stack) = 0x00519598u;
+    memcpy((void*)ADDR(st_l.stack + 4u), st_l.args, sizeof st_l.args);
+    g_esp = st_l.stack;
+    g_ecx = st_l.shape;
+    g_alias_entry = 0;
+    st_render_entry();
+    CHECK(g_esp == st_l.stack + 0x20u);
+}
+
+/* One frame: the ground prepared, then its first polygon drawn. */
+static void st_list_frame(const st_region_t* region, int32_t node) {
+    const uint32_t mark = st_top, polygon = st_polygon(st_mesh.nodes[node].first / 3u, region, 0);
+    st_render();
+    st_call_count = 0;
+    const st_result_t r = st_batch(&polygon, 1);
+    CHECK(r.skipped == 1 && !r.guest && st_call_count == 1);
+    st_top = mark;
+}
+
+static unsigned st_visits_of(uint32_t node) {
+    unsigned n = 0;
+    for (unsigned i = 0; i < st_l.visits; ++i) n += st_l.visited[i] == node;
+    return n;
+}
+
+static int st_holds(uint32_t node, uint32_t inner) {
+    if (node == inner) return 1;
+    for (uint32_t child = MEM32(node + 8u); child; child = MEM32(child + 0xCu))
+        if (st_holds(child, inner)) return 1;
+    return 0;
+}
+
+static void st_short_lists(const st_region_t* region, int32_t a, uint32_t tex) {
+    const uint32_t mark = st_top, settings = st_alloc(0x40), holder = st_alloc(4), context = st_alloc(0x40), flags = st_alloc(0x14);
+    stable_terrain_stats_t before, after;
+    unsigned held = ST_TREE_TEXTURES, away = ST_TREE_TEXTURES, anchors;
+    memset(&st_l, 0, sizeof st_l);
+    if (!st_list_entry || !st_render_entry) {
+        CHECK(0);
+        return;
+    }
+    st_l.triangles = st_alloc(0x20);
+    st_l.clip = st_alloc(0x60);
+    st_l.position = st_alloc(0xC);
+    st_l.stack = st_alloc(0x800) + 0x600u;
+    st_l.shape = st_alloc(0x20);
+    st_l.root = st_tree(0, 0);
+    CHECK(st_l.textures == ST_TREE_TEXTURES);
+    MEM32(holder) = settings;
+    MEM32(context) = holder;
+    MEM32(flags + 0x10u) = 0x00010000u;
+    st_l.args[0] = 0x00777000u;
+    st_l.args[1] = flags;
+    st_l.args[2] = context;
+    for (unsigned i = 3; i < 7; ++i) st_l.args[i] = 0x00777000u + i;
+    MEM8(GVA(0x006D0F1A)) = MEM8(GVA(0x006D0E99)) = 1;
+    st_camera_above(st_mesh.nodes[0].x0 + st_mesh.nodes[0].size / 2, st_mesh.nodes[0].y0 + st_mesh.nodes[0].size / 2);
+    stable_terrain_set_depth_tested(st_depth);
+
+    /* Software polygons that need the game's fans, or a ground the mesh did not draw last: the game's own list. */
+    st_list_frame(region, a);
+    CHECK(st_l.whole == 1 && !st_l.visits && st_l.renders == 1);
+    st_l.depth = 1;
+    stable_terrain_stats(&before);
+    st_list_frame(region, a);
+    CHECK(!st_l.whole && st_l.renders == 1 && st_l.visits >= 1 && st_l.visits <= 3);
+    stable_terrain_stats(&after);
+    CHECK(after.lists_short == before.lists_short + 1u && after.lists_repeated == before.lists_repeated &&
+          after.lists_missed == before.lists_missed);
+    anchors = st_l.visits;
+    for (unsigned i = 0; i < st_l.visits; ++i) CHECK(st_visits_of(st_l.visited[i]) == 1 && (MEM8(st_l.visited[i] + 1u) & 2));
+    for (unsigned t = 0; t < st_l.textures; ++t) {
+        int holds = 0;
+        for (unsigned i = 0; i < st_l.visits; ++i) holds |= st_holds(st_l.node[t], st_l.visited[i]);
+        if (holds && st_l.visited[0] && st_holds(st_l.node[t], st_l.visited[0])) held = t;
+        else if (!holds) away = t;
+    }
+    CHECK(held < st_l.textures && away < st_l.textures);
+    if (held == ST_TREE_TEXTURES || away == ST_TREE_TEXTURES) {
+        stable_terrain_set_depth_tested(NULL);
+        st_top = mark;
+        return;
+    }
+
+    /* The shadows of this frame and of the last one; one over the ground in view is looked at once, as a whole. */
+    MEM32(st_l.info[away] + 0x5Cu) = 1;
+    st_list_frame(region, a);
+    CHECK(!st_l.whole && st_l.visits == anchors + 1u && st_visits_of(st_l.node[away]) == 1);
+    MEM32(st_l.info[away] + 0x5Cu) = 0;
+    MEM32(st_l.info[away] + 0x64u) = 2;
+    st_list_frame(region, a);
+    CHECK(!st_l.whole && st_l.visits == anchors + 1u && st_visits_of(st_l.node[away]) == 1);
+    MEM32(st_l.info[away] + 0x64u) = 0;
+    MEM32(st_l.info[held] + 0x5Cu) = 1;
+    st_list_frame(region, a);
+    CHECK(!st_l.whole && st_visits_of(st_l.node[held]) == 1);
+    MEM32(st_l.info[held] + 0x5Cu) = 0;
+    st_list_frame(region, a);
+    CHECK(!st_l.whole && st_l.visits == anchors);
+
+    /* A shadow still on the host's ground after the game threw its texture away: looked at until it is cleared. */
+    st_light_node(st_l.mesh[away], tex, 64, 20, 0);
+    st_light_node(st_l.mesh[away], tex, 64, 5, 1);
+    for (unsigned frame = 0; frame < 2; ++frame) {
+        st_list_frame(region, a);
+        CHECK(!st_l.whole && st_visits_of(st_l.node[away]) == 1);
+    }
+    st_light_node(st_l.mesh[away], tex, 64, 20, 1);
+    st_list_frame(region, a);
+    CHECK(!st_l.whole && st_l.visits == anchors);
+    st_light_node(st_l.mesh[away], tex, 64, 5, 1);
+    st_light_node(st_l.mesh[away], tex, 64, 20, 0);
+    st_list_frame(region, a);
+    CHECK(!st_l.whole && st_l.visits == anchors);
+
+    /* The age of a texture nobody looks at stops short of its sign. */
+    st_put16(st_l.info[away] + 6u, 0x7FF0u);
+    st_put16(st_l.info[held] + 6u, 0x1234u);
+    st_list_frame(region, a);
+    CHECK((MEM32(st_l.info[away] + 4u) >> 16) == 0x7000u && (MEM32(st_l.info[held] + 4u) >> 16) == 0x1234u);
+
+    /* Nothing of the short list in view: the whole list in the same frame, and for the next ones. */
+    st_l.unseen = 1;
+    stable_terrain_stats(&before);
+    st_list_frame(region, a);
+    stable_terrain_stats(&after);
+    CHECK(st_l.renders == 2 && st_l.whole == 1 && st_l.visits >= 1 && after.lists_repeated == before.lists_repeated + 1u);
+    st_l.unseen = 0;
+    for (unsigned frame = 0; frame < 8; ++frame) {
+        st_list_frame(region, a);
+        CHECK(st_l.renders == 1 && st_l.whole == 1 && !st_l.visits);
+    }
+    st_list_frame(region, a);
+    CHECK(!st_l.whole && st_l.visits == anchors);
+
+    /* A part of the ground without its textures, or polygons that are not the hardware's: the whole list. */
+    MEM32(st_l.node[away] + 0x2Cu) = 0;
+    st_list_frame(region, a);
+    CHECK(st_l.whole == 1 && st_l.renders == 1);
+    MEM32(st_l.node[away] + 0x2Cu) = st_l.info[away];
+    MEM8(settings + 0x3Bu) = 1;
+    st_list_frame(region, a);
+    CHECK(st_l.whole == 1 && !st_l.visits);
+    MEM8(settings + 0x3Bu) = 0;
+    MEM8(GVA(0x006D0E99)) = 0;
+    st_list_frame(region, a);
+    CHECK(st_l.whole == 1 && !st_l.visits);
+    MEM8(GVA(0x006D0E99)) = 1;
+    MEM32(flags + 0x10u) = 0;
+    st_list_frame(region, a);
+    CHECK(st_l.whole == 1 && !st_l.visits);
+    MEM32(flags + 0x10u) = 0x00010000u;
+
+    /* A short list whose frame the mesh could not draw: the game's own ground for a while. */
+    stable_terrain_stats(&before);
+    MEM32(GVA(0x00732874)) = 0;
+    st_list_frame(region, a);
+    CHECK(!st_l.whole);
+    MEM32(GVA(0x00732874)) = VERTEX_SHADE_FOG_ENTRIES;
+    for (unsigned frame = 0; frame < 240; ++frame) {
+        st_list_frame(region, a);
+        CHECK(st_l.whole == 1 && !st_l.visits);
+    }
+    st_list_frame(region, a);
+    CHECK(!st_l.whole);
+    stable_terrain_stats(&after);
+    CHECK(after.lists_missed == before.lists_missed + 1u && !after.refused);
+
+    stable_terrain_set_depth_tested(NULL);
+    st_list_frame(region, a);
+    CHECK(st_l.whole == 1 && !st_l.visits);
+    st_top = mark;
 }
 
 static void st_material_frames(int32_t a, int beach) {
@@ -316,6 +667,8 @@ static void st_material_frames(int32_t a, int beach) {
         CHECK(after.pages_redrawn == before.pages_redrawn + 1u && after.pages_fallback == before.pages_fallback);
     }
 
+    st_left_out_polygons(&region, a);
+
     st_camera_for(&st_mesh.nodes[a]);
     st_m[9] += 0.5f;
     st_m[11] += 0.25f;
@@ -377,6 +730,8 @@ static void st_material_frames(int32_t a, int beach) {
     GHOOK(0x00492730)();
     CHECK(st_getf(st_stack + 8) == 12.0f && st_getf(st_stack + 12) == 13.0f);
 
+    st_short_lists(&region, a, tex);
+
     st_top = mark;
     s_terrain_memory = 0;
 }
@@ -412,6 +767,9 @@ static void test_stable_terrain_hooks(const jpt_game_version_t* version) {
     CHECK(stable_terrain_enabled());
     s_terrain_texture = NULL;
     stable_terrain_install(st_drawer, NULL);
+    st_list_entry = st_render_entry = NULL;
+    stable_terrain_install_lists(st_visit);
+    CHECK(st_list_entry && st_render_entry);
     CHECK(s_terrain_texture && lift_region_terrain_transform_hook && lift_region_terrain_vertices_hook);
     if (!s_terrain_texture || !lift_region_terrain_transform_hook || !lift_region_terrain_vertices_hook) return;
 
@@ -529,6 +887,21 @@ static void test_stable_terrain_hooks(const jpt_game_version_t* version) {
     r = st_scene(two, 2, 0.0f, 1);
     CHECK(st_call_count == 2 && r.skipped == only_b && r.guest == total - only_b);
     st_refused_first = 0xFFFFFFFFu;
+
+    /* a renderer that cannot draw the ground at all leaves all of it to the guest, and draws it again once it can */
+    {
+        stable_terrain_stats_t before;
+        stable_terrain_stats(&before);
+        st_refuse_all = 1;
+        r = st_scene(two, 2, 0.0f, 1);
+        st_refuse_all = 0;
+        stable_terrain_stats(&stats);
+        CHECK(st_call_count == 2 && !r.skipped && r.guest == total);
+        CHECK(!stats.refused && stats.draw_failures == before.draw_failures + 2u &&
+              stats.polygons_replaced == before.polygons_replaced);
+        r = st_scene(two, 2, 0.0f, 1);
+        CHECK(st_call_count == 2 && r.skipped == total && !r.guest);
+    }
 
     /* the DrawPrimitive skipped is only the polygon's own */
     {

@@ -678,8 +678,8 @@ texture job). The worker pool stays for parallel shader compilation and Vulkan p
 
 ### Performance optimizations
 
-One setting replaces Threaded rendering, Frame queue, Low latency mode, Async resource preparation, Shader cache and
-Bindless textures. `src/common/jpt_perf_policy.c` decides for both hosts:
+These replace the Threaded rendering, Frame queue, Low latency mode, Async resource preparation, Shader cache and
+Bindless textures settings. They are always on; `--performance-optimizations off` is for comparisons. `src/common/jpt_perf_policy.c` decides for both hosts:
 
 | Part | Off | On | Why |
 |---|---|---|---|
@@ -690,8 +690,7 @@ Bindless textures. `src/common/jpt_perf_policy.c` decides for both hosts:
 | Workers (shader compilation, pipeline prewarm) | none | 1-3 threads | only start-up work; no per-frame jobs |
 | Vulkan bindless | off | on when the device supports it | removes batch breaks for the 17th texture array; same pixels; conventional descriptors otherwise |
 
-Off is the default until manual runs show On helps. The detailed command-line options remain for controlled
-comparisons and are logged as such.
+The detailed command-line options remain for controlled comparisons and are logged as such.
 
 ### Direct3D 11 by default
 
@@ -719,6 +718,14 @@ Values from the engine's own measures (1440 lines, about 1251 px per metre at 1 
 | scene heaps (polygons) | 80000 | 120000 | 160000 |
 | terrain heaps | 4x | 6x | 8x |
 
+The Standard column holds where the processor prepares the game's meshes (Vulkan). With Direct3D 11 the graphics card
+draws them, and an object kept 3D there no longer costs its impostor. Standard then takes High's 3D distances, model
+level, rule for entities at rest and hysteresis, with objects drawn 1.5x as far; terrain and heaps keep the column's
+values. Logs 728 (High) and 731 (Standard, before this change) followed different routes, so their difference is not an
+isolated measurement: renders into the image cache and other passes 12.2 and 125.7 a frame in InGen Town, texture
+uploads of a frame in the budget 0.4 and 16.5. High's scenes held at most 14773 polygons in those logs, so the column's
+80000 are enough. The new Standard has no measurement yet.
+
 Every distance stays within the level's far clip, which is never changed, and static meshes under 1.5 px are still not
 drawn. A scene at 85% of its polygon or vertex capacity lowers Maximum to High for the rest of that level (logged);
 the heaps' commits stay inside their reservations as before. Address space: Maximum reserves about 34 MB more than
@@ -742,7 +749,7 @@ alpha the D3DTLVERTEX stream does not carry; group impostors follow the same pix
 Build: `.\tools\build.ps1 -Config Release`. Same save, level, camera positions and route; `--perf-log`; quit from the
 menu; three runs per configuration.
 
-1. Direct3D 11, VSync Off, Frame rate limit Unlimited, World detail Standard: Performance optimizations Off, then On.
+1. Direct3D 11, VSync Off, Frame rate limit Unlimited, World detail Standard: `--performance-optimizations off`, then without it.
 2. Direct3D 11, the faster of 1: World detail Standard, High, Maximum, with screenshots (the system's screen capture, for example Win+Shift+S)
    from the same spots: a tree line at 50-150 m, rocks and buildings at 100-300 m, terrain towards the horizon.
 3. Vulkan: the same as 1 and 2 once.
@@ -1520,8 +1527,7 @@ changes for frame-time spikes. No game log has measured the mesh point transform
 
 ## Stable terrain
 
-Non-Release builds enable this experimental path on Direct3D 11 and Vulkan. Set `JPT_STABLE_TERRAIN=0` to disable it.
-Release builds keep it off by default; `JPT_STABLE_TERRAIN=1` enables the same runtime path explicitly for testing.
+Every build enables this path on Direct3D 11 and Vulkan. Set `JPT_STABLE_TERRAIN=0` to compare with the original terrain.
 The game still evaluates its adaptive terrain. At the first matching draw for each camera transform, the renderer
 tries to draw the full WTD mesh from persistent buffers. The vertex shader applies the game's camera transform,
 near and far clipping, projection and fog. Material coordinates come directly from the WTD vertices.
@@ -1539,7 +1545,10 @@ terrain. If that draw fails, the game draws its own page, so the screen keeps it
 summary in the log counts both cases. Whether this removes the texture changes seen while moving still needs
 in-game testing.
 
-After each software polygon is drawn into the scene, the renderer draws the full mesh again inside that polygon's
+On the 64-bit host, with Direct3D 11 or Vulkan, software polygons are tested against the scene's depth (docs/ARCHITECTURE.md), so
+the ground, the trees and every other mesh in front of them hide them without being drawn again, and the terrain fans of
+that overlap are left out. Where the renderer cannot do that (the x86 host), the ground alone is drawn again: after each
+software polygon is drawn into the scene, the renderer draws the full mesh again inside that polygon's
 screen edges, keeping only the ground in front of the polygon's plane. It uses the game's prerasterised terrain depth
 bias (1.0025), tests depth without writing it and keeps those pixels marked as ground for AO. The terrain fans the
 game accepts again for that overlap are left out, so where an object meets a slope the boundary follows the full mesh
@@ -1576,8 +1585,8 @@ and software rendering stay with the game. Vulkan's startup prewarm includes the
 those keys to start from the prewarm list with no first-use creation. `tests/terrain_activation.c::compare_patch` accepts
 patch differences geometrically: the inverse camera transform must keep each sampled world point within 1e-4, colour changes
 must sit within 0.02 world units of a triangle edge or 0.02 texel of the covering triangle's texel boundary, and triangle
-interiors allow two channel levels. Release tests keep the path off by default, check `JPT_STABLE_TERRAIN=0` disables it and
-`JPT_STABLE_TERRAIN=1` runs the full activation path; the Release Vulkan terrain fixture passes those checks and the offscreen
+interiors allow two channel levels. The tests check that the path is on by default, that `JPT_STABLE_TERRAIN=0`
+disables it and run the full activation path in every build configuration; the Release Vulkan terrain fixture passes those checks and the offscreen
 parity cases. The visual results in Beach and Industrial Jungle still need verification in gameplay.
 
 ## Terrain vertices and polygon lighting (X64-K8D4F1)
@@ -1654,10 +1663,10 @@ No game log has measured these changes.
 
 ## GPU colour shading, replay thread, geometry caches (X64-G8C2F5)
 
-Both new paths are experimental and off by default. No game log has measured them. The next section replaces what is said
+Both paths were off by default in this round; they are on now (see the next section). It also replaces what is said
 here about fog, the validation of the replay thread and the non-finite fog case.
 
-### Polygon colours in the vertex shader (`JPT_GPU_SHADE=1`)
+### Polygon colours in the vertex shader (`JPT_GPU_SHADE=0` turns it off)
 
 `polygon_submit` leaves each vertex's colour lighting to the vertex shader: the two colour words carry the light scale, the
 fog factor and the index of a material in an append-only table of 1024. The shaders (Direct3D 11 and Vulkan) round with
@@ -1670,7 +1679,7 @@ vertices first.
 - `polygon_submit` in `water_tests`, processor against shaded, 3 to 40 vertices: x1.12 to x1.34 (Windows), x1.10 to x1.28
   (Linux).
 
-### Replay thread (`JPT_REPLAY_THREAD=1`)
+### Replay thread (`JPT_REPLAY_THREAD=0` turns it off)
 
 Once a draw batch holds 32 groups and the thread is idle, the groups go to it while the guest keeps recording; the guest
 never waits to hand them over. A flush, any operation that changes the renderer, present, resize, gamma and shutdown wait
@@ -1714,9 +1723,10 @@ is no static vertex buffer to keep on the GPU unless transform, clipping and sor
 
 ## Fog in the vertex shader, replay thread on real renderers, geometry caches measured (X64-B7E4D9)
 
-`tools\build.ps1 -Run` sets `JPT_GPU_SHADE=1` and `JPT_REPLAY_THREAD=1` for that development run, unless the variables are
-already set (`0` turns a path off). Release builds and packaged launches leave both off. The session log states which paths
-were requested and, at exit, what each did. No game log has measured them.
+Both are on in every build; `JPT_GPU_SHADE=0` and `JPT_REPLAY_THREAD=0` turn them off for comparisons. Until 2026-12-19 only
+the development run had them on. Its game logs 705 to 728 hold the evidence: in log 728 (Direct3D 11, 61,634 frames) 85.5% of the
+draw groups were drawn on the thread, which overlapped the game for 4734 of its 4871 ms, and the waits took 137 ms in all.
+No log compares the same route with them off. The session log states which paths were requested and, at exit, what each did.
 
 ### Colours and fog in the vertex shader
 
@@ -1751,8 +1761,7 @@ locked mid-scene, a texture released with its draws in flight, the renderer clos
 with a part in flight. Present and a real device loss are not covered headless.
 
 600 draws, each its own group, 1.5 us of guest work each: one thread 993 to 1147 us, parts of 64 groups 1090 to 1136 us.
-Most runs gain 3 to 4%; some are slower (parts of 32 with short flushes, Direct3D 11 with its render thread). That is not
-enough to make it the default. Parts are now 64 groups, shorter flushes stay on the guest's thread, and the exit log gives
+Most runs gain 3 to 4%; some are slower (parts of 32 with short flushes, Direct3D 11 with its render thread). Parts are now 64 groups, shorter flushes stay on the guest's thread, and the exit log gives
 the share of groups drawn on the thread, its time, the waits, the overlap and why work stayed serial.
 
 ### Geometry caches: not built
@@ -1772,3 +1781,51 @@ the share of groups drawn on the thread, its time, the waits, the overlap and wh
   full `water_tests` run passes on Windows and Linux, and on Windows no kernel case differs beyond a NaN's payload or sign.
 - The timing bound of `linux_d3d_tests` that had been raised is now a comparison within one measurement, with no factor.
 - Linux has no Vulkan driver in the test environment: the Vulkan pixels above are from Windows.
+
+## Readbacks of software polygons that only store, and the occluder test
+
+A session of 70,000 frames spent 11.2 s in GPU readbacks asked by the Locks of three software polygon functions
+(`0x005705D0`, `0x00572560`, `0x005C4930`), about 0.3 ms each. Each one made the processor wait for the card. The walkers
+they call reach only two spans (`0x0063F360`, `0x0063DE90`), which skip texel 0 and store the rest without reading the
+screen. They are now in the store-only list of `host_policy.c` with two of the same family (`0x005C0DE0`, `0x005C3E00`), so
+their Locks read nothing back.
+
+`occlusion_test` (`0x00630D90`) was the hottest host function in gameplay, 0.223 ms per frame. An occluder has at least four
+planes, and nearly every occluder refuses a visible box at its first corner, but at a plane that varies. The kernel now
+tests the first corner against four planes at once (SSE2, same order of operations) and leaves every other case to the loop
+it had: a NaN, a yield that is due, or a corner behind all four planes. `water_tests` compares it with the lifted body and
+has a benchmark of a box in sight of 24 occluders. Neither change has been measured in game.
+
+## Terrain polygons the mesh already covers
+
+The stable terrain draws the whole ground at the first polygon of the game's terrain batch (`sub_0055D8B0`). The other
+polygons, about 540 a frame in the same session, still went through the record lookup, the fog of each vertex and a
+DrawPrimitive that the host then dropped; the function cost 0.334 ms per frame with what it calls. `stable_terrain.c` now
+moves the loop past them from the vertex region it already observes. A polygon whose raster has not been seen goes through
+the loop, so that its page stays known to the host, and each raster does again once every 64 frames. The game still builds,
+measures and sorts the list, which its occlusion pass reads. The terrain line of the exit log counts the polygons left out
+this way. `geometry_bridge_tests` runs the loop as the game does. Not measured in game yet.
+
+## Ground the game no longer prepares
+
+With the mesh drawing the whole ground, the game still listed, transformed, textured and clipped about 540 triangles a frame
+(0.59 ms in the same session, with the quad tree update that stays). `stable_terrain.c` replaces the list (`sub_0049F3D0`)
+while the mesh draws the ground on the 64-bit host. It holds the triangles of:
+
+- every terrain texture a moving shadow lies on, lay on in the last frame, or still darkens in the host's light map
+  (`terrain_native_moving`), so the shadows of creatures, vehicles and objects keep moving and leave nothing behind;
+- up to three places of the ground in view in the last frame. One polygon reaching the terrain batch draws the mesh.
+
+The render of the ground (`sub_0051CF90`) is replaced too: when no polygon of a short list stays in view, the same call runs
+again with the whole list before anything is drawn, and the next 8 frames use whole lists. A frame whose ground the mesh
+did not draw goes back to them for 240 frames. The exit log counts all three. `geometry_bridge_tests` covers the rules on an
+emulated quad tree in the three versions. Not measured in game yet.
+
+## Walk over the scene's partitions
+
+The renderer's recursive walk over the partitions (`sub_00519B20`, 0.51 ms of its own per frame in the same session) is
+native in `scene_walk.c` up to the decision to keep or leave out a partition: range, camera volume and occluders. A
+partition that is left out, the common case, returns without the lifted body; one that is kept enters it right after the
+tests, with the frame it expects. Always-face shapes, unknown partition kinds and volumes, and more than 1000 occluders stay
+with the lifted body. `water_tests` walks random trees with both and compares calls, memory and registers. Not measured in
+game yet.

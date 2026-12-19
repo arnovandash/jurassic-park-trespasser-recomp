@@ -154,6 +154,18 @@
    "to": "004D691E",
    "category": "PROVED_CHANGED_EQUIVALENT",
    "evidence": "the instruction after the jump hand-off arms the impulse with z = 1.0: 116 'mov [0x0067AFA8], 0x3f800000' at 0x004F0BF6, es-117 'mov [0x006D02B4], 0x3f800000' at 0x004D6914; 1.1 arms on a new press or with nothing pending, the hook only replaces the z just stored"
+  },
+  {
+   "va": "00741108",
+   "to": "00743D28",
+   "category": "PROVED_CHANGED_EQUIVALENT",
+   "evidence": "the occlusion test counter: 'inc [0x00741108]' at 0x0051A206 and 'inc [0x00743D28]' at 0x00500196, the same instruction of the partition walk 0x00519B20 / 0x004FFAB0"
+  },
+  {
+   "va": "0063DE90",
+   "to": "0063FE90",
+   "category": "PROVED_CHANGED_EQUIVALENT",
+   "evidence": "polygon span: every instruction identical in the first 0x600 bytes; only the addresses of its globals and of its own patched slots differ"
   }
  ]
 }

@@ -164,10 +164,12 @@ typedef struct {
     uint8_t* seen;      /* per corner */
     uint32_t* colour;   /* per corner, the Direct3D colour and specular of its light, valid while colour_ok */
     uint8_t* colour_ok;
-    uint8_t coarse;     /* its textures were drawn from a coarser level than their finest */
-    uint32_t game_frame; /* the last frame the game drew it, and the instance's depth then */
-    float game_depth;
+    uint8_t mip_asked;  /* the finest texture level the host last sent it back to the game for, JPT_MESH_MIP_NONE when none */
+    uint32_t mip_next, mip_wait; /* jpt_mesh_mip_ask: the frame to ask again at, and the wait that led to it */
+    uint32_t game_frame; /* the last frame the game drew it */
     uint32_t game_until; /* the game keeps drawing it up to this frame */
+    float pose[8];       /* the instance's world presence (position, rotation, scale) every lit polygon's light is for */
+    uint8_t posed;
 } jpt_mesh_lighting_t;
 
 typedef struct {
@@ -205,6 +207,11 @@ int jpt_mesh_lighting_varies(const jpt_mesh_lighting_t* lighting, const jpt_mesh
  * camera; 0 when a light failed or `budget` would be passed. */
 int jpt_mesh_lighting_relight(jpt_mesh_lighting_t* lighting, const jpt_mesh_t* mesh, jpt_mesh_light_fn light, void* ctx,
                               uint32_t budget, uint32_t* asked);
+/* Whether a movable instance's world presence {x, y, z, w, i, j, k, scale} moved or turned past what its light shows since
+ * the pose its lighting was recorded for. A first pose is recorded as it is; a later one only once every lit polygon was
+ * lit for it, as the game lights only the polygons it draws. */
+int jpt_mesh_lighting_moved(const jpt_mesh_lighting_t* lighting, const float pose[8]);
+void jpt_mesh_lighting_set_pose(jpt_mesh_lighting_t* lighting, const float pose[8]);
 
 /* The camera's position in the object's space from object_to_camera (camera = p.x * m[0..2] + p.y * m[3..5] +
  * p.z * m[6..8] + m[9..11]); 0 when the transform has no inverse. */
@@ -250,6 +257,54 @@ int jpt_mesh_rect_behind(const jpt_mesh_rect_t* software, const jpt_mesh_rect_t*
  * crossing drawn's depth, which only the depth sort can order. */
 jpt_mesh_software_t jpt_mesh_rects_relation(const jpt_mesh_rect_t* software, uint32_t count, const jpt_mesh_rect_t* drawn,
                                             int32_t margin, uint32_t* behind);
+/* CRenderPolygon::SetMipLevel through CTexture::iSelectMipLevel: the level the game picks for a polygon of this screen
+ * and texture area, given each level's width x height. */
+#define JPT_MESH_MIP_NONE 0xFFu
+typedef struct {
+    float threshold, smallest_area; /* CTexture::fMipmapThreshold, fUseSmallestMipArea */
+    uint32_t use;                   /* emuMipUse: 1 the smallest level only, 2 never the largest */
+} jpt_mesh_mip_rule_t;
+uint32_t jpt_mesh_mip_level(const jpt_mesh_mip_rule_t* rule, const float* texels, uint32_t count, float screen_area, float uv_area);
+/* SetMipLevel's hardware step: a level without a Direct3D picture whose larger side passes the driver's recommended
+ * size gives way to the next smaller one, once. */
+uint32_t jpt_mesh_mip_capped(uint32_t level, uint32_t count, int resident, uint32_t dim, uint32_t max_dim);
+/* The level to bind for one wanted: itself when resident (*held 1), else the nearest smaller resident one, else the
+ * nearest larger; JPT_MESH_MIP_NONE when none is. */
+uint32_t jpt_mesh_mip_bound(const uint8_t* resident, uint32_t count, uint32_t want, int* held);
+/* Whether the instance goes to the game in `frame` for the level `missing` (JPT_MESH_MIP_NONE: none is), which only a draw
+ * of the game's loads. It reads the level from disk behind the frame and uploads within a time limit, so one draw may not
+ * bring it: asked at once for a finer level, then again after a wait that doubles up to JPT_MESH_MIP_WAIT_MOST frames. */
+#define JPT_MESH_MIP_WAIT_FIRST 8u
+#define JPT_MESH_MIP_WAIT_MOST 128u
+int jpt_mesh_mip_ask(jpt_mesh_lighting_t* lighting, uint32_t missing, uint32_t frame);
+/* Direct3D pictures of mesh texture levels below the first, by picture: one entry per slot, a newer picture taking the
+ * slot of an older one, since every use checks the entry against the game's texture again. */
+#define JPT_MESH_PICTURES 4096u
+typedef struct {
+    uint32_t picture, texture, level;
+} jpt_mesh_picture_t;
+typedef struct {
+    jpt_mesh_picture_t slots[JPT_MESH_PICTURES];
+} jpt_mesh_pictures_t;
+void jpt_mesh_pictures_note(jpt_mesh_pictures_t* table, uint32_t picture, uint32_t texture, uint32_t level);
+const jpt_mesh_picture_t* jpt_mesh_pictures_find(const jpt_mesh_pictures_t* table, uint32_t picture);
+void jpt_mesh_pictures_forget(jpt_mesh_pictures_t* table, uint32_t picture);
+void jpt_mesh_pictures_clear(jpt_mesh_pictures_t* table);
+/* The polygon's screen and texture areas as SetArea and SetMipLevel sum them; a corner nearer than near_clip, which
+ * the game clips to the screen's edge, makes the screen area infinite. */
+void jpt_mesh_polygon_areas(const jpt_mesh_t* mesh, uint32_t polygon, const jpt_mesh_screen_t* screens, float near_clip,
+                            float* screen_area, float* uv_area);
+/* The screen rectangle and depth range of one polygon's corners, as jpt_mesh_screen_rect. */
+void jpt_mesh_polygon_rect(const jpt_mesh_t* mesh, uint32_t polygon, const jpt_mesh_screen_t* screens, float near_clip,
+                           jpt_mesh_rect_t* out);
+/* jpt_mesh_rects_relation, and where the whole instance's rectangle finds a crossing, the same question per visible
+ * polygon (its rectangle in polygons): a software polygon wholly behind every polygon it overlaps waits, one wholly in
+ * front of every one is drawn after it by the depth sort when nearer than all that wait, anything else crosses. With
+ * BEHIND, *wait is the rectangle jpt_mesh_late_count_off counts the waited-for polygons off against (drawn, its far
+ * depth brought to the nearest of them). */
+jpt_mesh_software_t jpt_mesh_polygons_relation(const jpt_mesh_rect_t* software, uint32_t count, const jpt_mesh_rect_t* drawn,
+                                               const jpt_mesh_rect_t* polygons, uint32_t polygon_count, int32_t margin,
+                                               jpt_mesh_rect_t* wait);
 /* A software polygon was drawn: each waiting instance (pending[k] > 0) it lies wholly behind counts it off. Returns how
  * many now wait for nothing, their indices in ready. */
 uint32_t jpt_mesh_late_count_off(const jpt_mesh_rect_t* software, const jpt_mesh_rect_t* instances, uint32_t count,
@@ -264,6 +319,8 @@ typedef struct {
 /* The lighting record of (instance, mesh), created empty for `mesh`; NULL when out of memory. A new world empties it. */
 jpt_mesh_lighting_t* jpt_mesh_lighting_get(jpt_mesh_lightings_t* table, uint32_t world, uint32_t instance, const jpt_mesh_t* mesh);
 void jpt_mesh_lightings_clear(jpt_mesh_lightings_t* table);
+/* The record of (instance, mesh address), or NULL. */
+jpt_mesh_lighting_t* jpt_mesh_lighting_find(const jpt_mesh_lightings_t* table, uint32_t instance, uint32_t mesh);
 
 #ifdef __cplusplus
 }

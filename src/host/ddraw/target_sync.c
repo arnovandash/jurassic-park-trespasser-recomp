@@ -1,6 +1,7 @@
 #include "target_sync.h"
 
 #include <emmintrin.h>
+#include <math.h>
 #include <string.h>
 
 void tsync_attach(tsync_t* t) {
@@ -216,6 +217,139 @@ void tsync_fill_unwritten(uint8_t* copy, long pitch, uint16_t* reference, unsign
         for (long x = r->left; x < r->right; x++)
             if (row[x] == keep[x]) row[x] = keep[x] = in[x];
     }
+}
+
+#define DEPTH_CODE_BASE 0x2F800000
+#define DEPTH_CODE_SHIFT 12
+#define DEPTH_CODE_LOW (0x1p-32f * (1.0f + 0x1p-11f)) /* code 1 */
+#define DEPTH_CODE_HIGH (1.0f - 0x1p-11f)             /* code 0xFFFE */
+
+uint16_t tsync_depth_code(float depth) {
+    int32_t bits;
+    if (!(depth > DEPTH_CODE_LOW)) depth = DEPTH_CODE_LOW;
+    if (depth > DEPTH_CODE_HIGH) depth = DEPTH_CODE_HIGH;
+    memcpy(&bits, &depth, sizeof bits);
+    return (uint16_t)((bits - DEPTH_CODE_BASE + (1 << DEPTH_CODE_SHIFT) - 1) >> DEPTH_CODE_SHIFT);
+}
+
+float tsync_depth_decode(uint16_t code) {
+    const uint32_t bits = ((uint32_t)code << DEPTH_CODE_SHIFT) + DEPTH_CODE_BASE;
+    float depth;
+    if (code == TSYNC_DEPTH_PASS) return 1.0f;
+    memcpy(&depth, &bits, sizeof depth);
+    return depth;
+}
+
+int tsync_shape_make(tsync_shape_t* s, const d3dt_rect_t* box, const float* x, const float* y, const float* depth, unsigned count) {
+    double best = 0.0;
+    unsigned a = 0, b = 0;
+    memset(s, 0, sizeof *s);
+    s->box = *box;
+    if (count < 3 || count > TSYNC_SHAPE_VERTICES) return 0;
+    for (unsigned i = 0; i < count; i++) {
+        if (!(depth[i] > 0.0f && depth[i] < 1e30f)) return 0;
+        s->x[i] = x[i], s->y[i] = y[i];
+        if (!i || depth[i] < s->low) s->low = depth[i];
+        if (!i || depth[i] > s->high) s->high = depth[i];
+    }
+    for (unsigned i = 1; i < count; i++)
+        for (unsigned j = i + 1; j < count; j++) {
+            const double area = ((double)x[i] - x[0]) * ((double)y[j] - y[0]) - ((double)x[j] - x[0]) * ((double)y[i] - y[0]);
+            if (fabs(area) > fabs(best)) best = area, a = i, b = j;
+        }
+    s->plane[0] = s->high;
+    if (fabs(best) > 1e-3) {
+        const double ax = (double)x[a] - x[0], ay = (double)y[a] - y[0], ad = (double)depth[a] - depth[0];
+        const double bx = (double)x[b] - x[0], by = (double)y[b] - y[0], bd = (double)depth[b] - depth[0];
+        const double dx = (ad * by - bd * ay) / best, dy = (bd * ax - ad * bx) / best;
+        s->plane[0] = (float)(depth[0] - dx * x[0] - dy * y[0]);
+        s->plane[1] = (float)dx;
+        s->plane[2] = (float)dy;
+    }
+    s->count = count;
+    return 1;
+}
+
+/* The columns a row of the outline may have written: the outline within a pixel of the row, one column wider. */
+static int shape_row(const tsync_shape_t* s, long y, long* left, long* right) {
+    const double top = (double)y - 1.0, bottom = (double)y + 1.0;
+    double lo = 1e30, hi = -1e30;
+    for (unsigned i = 0; i < s->count; i++) {
+        const unsigned j = i + 1u < s->count ? i + 1u : 0u;
+        double x0 = s->x[i], y0 = s->y[i], x1 = s->x[j], y1 = s->y[j];
+        if (y0 > y1) {
+            const double sx = x0, sy = y0;
+            x0 = x1, y0 = y1, x1 = sx, y1 = sy;
+        }
+        if (y1 < top || y0 > bottom) continue;
+        if (y1 > y0) {
+            const double step = (x1 - x0) / (y1 - y0), from = y0 < top ? top : y0, to = y1 > bottom ? bottom : y1;
+            x1 = x0 + step * (to - y0);
+            x0 += step * (from - y0);
+        }
+        lo = fmin(lo, fmin(x0, x1));
+        hi = fmax(hi, fmax(x0, x1));
+    }
+    if (lo > hi) return 0;
+    *left = lo < (double)s->box.left ? s->box.left : (long)floor(lo) - 1;
+    *right = hi > (double)s->box.right ? s->box.right : (long)ceil(hi) + 1;
+    return 1;
+}
+
+static void depth_row(uint16_t* out, size_t n, float start, float step, float low, float high) {
+    const __m128 lo = _mm_set1_ps(low), hi = _mm_set1_ps(high), d0 = _mm_set1_ps(start), dx = _mm_set1_ps(step);
+    const __m128i up = _mm_set1_epi32((1 << DEPTH_CODE_SHIFT) - 1 - DEPTH_CODE_BASE), half = _mm_set1_epi32(32768);
+    const __m128i flip = _mm_set1_epi16((short)-32768);
+    size_t i = 0;
+    for (; i + 4 <= n; i += 4) {
+        const __m128 at = _mm_cvtepi32_ps(_mm_setr_epi32((int)i, (int)i + 1, (int)i + 2, (int)i + 3));
+        const __m128 d = _mm_min_ps(_mm_max_ps(_mm_add_ps(d0, _mm_mul_ps(dx, at)), lo), hi);
+        const __m128i code = _mm_sub_epi32(_mm_srai_epi32(_mm_add_epi32(_mm_castps_si128(d), up), DEPTH_CODE_SHIFT), half);
+        _mm_storel_epi64((__m128i*)(void*)(out + i), _mm_xor_si128(_mm_packs_epi32(code, code), flip));
+    }
+    for (; i < n; i++) {
+        float d = start + step * (float)i;
+        if (!(d > low)) d = low;
+        if (d > high) d = high;
+        out[i] = tsync_depth_code(d);
+    }
+}
+
+void tsync_shape_codes(uint16_t* codes, const d3dt_rect_t* box, const tsync_shape_t* shapes, unsigned count) {
+    const size_t width = (size_t)(box->right - box->left);
+    fill16(codes, width * (size_t)(box->bottom - box->top), TSYNC_DEPTH_PASS);
+    for (unsigned k = 0; k < count; k++) {
+        const tsync_shape_t* s = &shapes[k];
+        const long top = s->box.top > box->top ? s->box.top : box->top;
+        const long bottom = s->box.bottom < box->bottom ? s->box.bottom : box->bottom;
+        const float low = s->low > DEPTH_CODE_LOW ? s->low : DEPTH_CODE_LOW, high = s->high < DEPTH_CODE_HIGH ? s->high : DEPTH_CODE_HIGH;
+        for (long y = top; y < bottom; y++) {
+            uint16_t* row = codes + (size_t)(y - box->top) * width;
+            long left = s->box.left, right = s->box.right;
+            if (s->count && !shape_row(s, y, &left, &right)) continue;
+            if (left < s->box.left) left = s->box.left;
+            if (left < box->left) left = box->left;
+            if (right > s->box.right) right = s->box.right;
+            if (right > box->right) right = box->right;
+            if (left >= right) continue;
+            if (!s->count) {
+                fill16(row + (left - box->left), (size_t)(right - left), TSYNC_DEPTH_PASS);
+                continue;
+            }
+            depth_row(row + (left - box->left), (size_t)(right - left),
+                      s->plane[0] + s->plane[1] * ((float)left + 0.5f) + s->plane[2] * ((float)y + 0.5f), s->plane[1],
+                      low < high ? low : high, high);
+        }
+    }
+}
+
+void tsync_depth_pack(uint32_t* texels, const uint16_t* codes, size_t count) {
+    for (size_t i = 0; i < count; i++)
+        texels[i] = texels[i] >> 31 ? (uint32_t)codes[i] << 16 | d3dt_bgra_to_rgb565(texels[i]) : 0u;
+}
+
+void tsync_depth_unpack(uint32_t* texels, size_t count) {
+    for (size_t i = 0; i < count; i++) texels[i] = texels[i] >> 16 ? d3dt_rgb565_to_bgra((uint16_t)texels[i]) : 0u;
 }
 
 int tsync_tile_claimed(const tsync_tiles_t* m, unsigned tx, unsigned ty) {

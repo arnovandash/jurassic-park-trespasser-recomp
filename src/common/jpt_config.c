@@ -66,7 +66,6 @@ const jpt_setting_t jpt_settings[JPT_SETTING_COUNT] = {
     { JPT_KEY_TEXTURE_FILTER, "anisotropic16" },
     { JPT_KEY_MSAA, "4" },
     { JPT_KEY_VSYNC, "1" },
-    { JPT_KEY_PERFORMANCE_OPTIMIZATIONS, "0" },
     { JPT_KEY_FPS_LIMIT, "unlimited" },
     { JPT_KEY_AMBIENT_OCCLUSION, "medium" },
     { JPT_KEY_SHOW_FPS, "1" },
@@ -122,8 +121,8 @@ const char* const jpt_world_detail_keys[JPT_WORLD_DETAIL_COUNT] = { "standard", 
 
 /* Keys a settings file may hold from earlier versions or a hand edit that must not take effect from it. */
 static int command_line_only(const char* key) {
-    static const char* const keys[] = { JPT_KEY_THREADED_RENDERING, JPT_KEY_FRAME_QUEUE, JPT_KEY_LOW_LATENCY,
-                                        JPT_KEY_SHADER_CACHE, JPT_KEY_BINDLESS_TEXTURES };
+    static const char* const keys[] = { JPT_KEY_PERFORMANCE_OPTIMIZATIONS, JPT_KEY_THREADED_RENDERING, JPT_KEY_FRAME_QUEUE,
+                                        JPT_KEY_LOW_LATENCY, JPT_KEY_SHADER_CACHE, JPT_KEY_BINDLESS_TEXTURES };
     for (size_t i = 0; i < sizeof keys / sizeof keys[0]; i++)
         if (!strcmp(key, keys[i])) return 1;
     return 0;
@@ -349,6 +348,7 @@ int jpt_config_valid(const char* key, const char* value) {
 
 void jpt_config_defaults(jpt_config_t* c) {
     memset(c, 0, sizeof *c);
+    c->performance_optimizations = 1;
     c->force_threaded = c->force_frame_queue = c->force_low_latency = c->force_shader_cache = c->force_bindless = -1;
     for (int i = 0; i < JPT_SETTING_COUNT; i++) apply(c, jpt_settings[i].key, jpt_settings[i].default_value);
     /* uCMD_USER1 to uCMD_USER8 on 1 to 8: none of the game's default controls or the port's hotkeys. */

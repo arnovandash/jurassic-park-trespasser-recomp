@@ -4470,7 +4470,7 @@
   },
   {
    "id": "threaded-rendering",
-   "name": "Threaded rendering (part of Performance optimizations): a render thread executes the recorded GPU work (Direct3D 11 command lists, Vulkan submission and Present) behind a bounded frame queue with backpressure, idle waits by reason before CPU access, synchronous fallback; Low latency mode and the frame rate limit; the launcher's Threaded rendering, Frame queue, Low latency mode and Frame rate limit settings",
+   "name": "Threaded rendering (part of Performance optimizations): a render thread executes the recorded GPU work (Direct3D 11 command lists, Vulkan submission and Present) behind a bounded frame queue with backpressure, idle waits by reason before CPU access, synchronous fallback; Low latency mode and the frame rate limit; the launcher's Frame rate limit setting",
    "owner": "render",
    "scope": "global",
    "requirement": "none",
@@ -4519,7 +4519,7 @@
   },
   {
    "id": "async-resources",
-   "name": "Resource workers and the shader cache: a bounded worker pool for parallel shader compilation and pipeline prewarming, the D3D11 shader and Vulkan pipeline cache files validated and written atomically; textures prepared at upload on the game thread (the speculative texture preparation was removed); part of the launcher's Performance optimizations",
+   "name": "Resource workers and the shader cache: a bounded worker pool for parallel shader compilation and pipeline prewarming, the D3D11 shader and Vulkan pipeline cache files validated and written atomically; textures prepared at upload on the game thread (the speculative texture preparation was removed); part of Performance optimizations",
    "owner": "render",
    "scope": "global",
    "requirement": "none",
@@ -4991,7 +4991,7 @@
   },
   {
    "id": "performance-optimizations",
-   "name": "Performance optimizations: one launcher setting and a shared policy for both hosts (render thread with the driver's own Direct3D 11 command lists, persistent shader and pipeline caches, parallel shader compilation, Vulkan bindless textures when supported); the separate performance settings removed by the version 4 migration; command-line overrides for comparisons",
+   "name": "Performance optimizations: always on, without a launcher setting, by a shared policy for both hosts (render thread with the driver's own Direct3D 11 command lists, persistent shader and pipeline caches, parallel shader compilation, Vulkan bindless textures when supported); the separate performance settings removed by the version 4 migration; command-line overrides for comparisons",
    "owner": "render",
    "scope": "global",
    "requirement": "none",

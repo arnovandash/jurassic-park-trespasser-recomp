@@ -602,6 +602,25 @@ int jpt_mesh_lighting_relight(jpt_mesh_lighting_t* l, const jpt_mesh_t* mesh, jp
     return ok;
 }
 
+/* A centimetre and about a tenth of a degree: less changes no light the game's 8-bit lighting levels can show. */
+#define POSE_MOVE 0.01f
+#define POSE_TURN 0.001f
+
+int jpt_mesh_lighting_moved(const jpt_mesh_lighting_t* l, const float pose[8]) {
+    if (!l || !pose || !l->posed) return 0;
+    for (unsigned i = 0; i < 8u; ++i) {
+        const float d = fabsf(pose[i] - l->pose[i]);
+        if (!(d <= (i < 3u ? POSE_MOVE : POSE_TURN))) return 1;
+    }
+    return 0;
+}
+
+void jpt_mesh_lighting_set_pose(jpt_mesh_lighting_t* l, const float pose[8]) {
+    if (!l || !pose || !all_finite(pose, 8)) return;
+    memcpy(l->pose, pose, sizeof l->pose);
+    l->posed = 1;
+}
+
 int jpt_mesh_lighting_complete(const jpt_mesh_lighting_t* lighting) {
     return lighting && lighting->light && lighting->lit_polygons >= lighting->drawable_polygons;
 }
@@ -662,11 +681,18 @@ static int lighting_init(jpt_mesh_lighting_t* l, uint32_t instance, const jpt_me
     l->seen = (uint8_t*)calloc(mesh->corner_count ? mesh->corner_count : 1u, 1);
     l->colour = (uint32_t*)calloc(mesh->corner_count ? 2u * mesh->corner_count : 2u, sizeof *l->colour);
     l->colour_ok = (uint8_t*)calloc(mesh->corner_count ? mesh->corner_count : 1u, 1);
-    l->coarse = 0;
+    l->mip_asked = JPT_MESH_MIP_NONE;
+    l->mip_next = l->mip_wait = 0;
     l->game_frame = 0;
-    l->game_depth = 0.0f;
     l->game_until = 0;
     return l->light && l->features && l->lit && l->address && l->seen && l->colour && l->colour_ok;
+}
+
+jpt_mesh_lighting_t* jpt_mesh_lighting_find(const jpt_mesh_lightings_t* table, uint32_t instance, uint32_t mesh) {
+    if (!instance || !table->capacity) return NULL;
+    for (uint32_t at = lighting_slot(table->capacity, instance, mesh); table->slots[at].instance; at = (at + 1u) & (table->capacity - 1u))
+        if (table->slots[at].instance == instance && table->slots[at].mesh == mesh) return &table->slots[at];
+    return NULL;
 }
 
 jpt_mesh_lighting_t* jpt_mesh_lighting_get(jpt_mesh_lightings_t* table, uint32_t world, uint32_t instance, const jpt_mesh_t* mesh) {
@@ -823,6 +849,150 @@ jpt_mesh_software_t jpt_mesh_rects_relation(const jpt_mesh_rect_t* software, uin
     }
     if (behind) *behind = n;
     return n ? JPT_MESH_SOFTWARE_BEHIND : JPT_MESH_SOFTWARE_CLEAR;
+}
+
+uint32_t jpt_mesh_mip_level(const jpt_mesh_mip_rule_t* rule, const float* texels, uint32_t count, float screen_area, float uv_area) {
+    if (count <= 1u) return 0;
+    if (screen_area <= rule->smallest_area || rule->use == 1u) return count - 1u;
+    screen_area *= rule->threshold;
+    for (uint32_t i = 0; i < count; ++i)
+        if ((double)texels[i] * uv_area < screen_area) return rule->use == 2u && !i ? 1u : i;
+    return count - 1u;
+}
+
+uint32_t jpt_mesh_mip_capped(uint32_t level, uint32_t count, int resident, uint32_t dim, uint32_t max_dim) {
+    return !resident && level + 1u < count && (int32_t)dim > (int32_t)max_dim ? level + 1u : level;
+}
+
+int jpt_mesh_mip_ask(jpt_mesh_lighting_t* l, uint32_t missing, uint32_t frame) {
+    if (missing == JPT_MESH_MIP_NONE) {
+        l->mip_asked = JPT_MESH_MIP_NONE;
+        return 0;
+    }
+    if (missing < l->mip_asked) {
+        l->mip_asked = (uint8_t)missing;
+        l->mip_wait = JPT_MESH_MIP_WAIT_FIRST;
+    } else {
+        if ((int32_t)(frame - l->mip_next) < 0) return 0;
+        if (l->mip_wait < JPT_MESH_MIP_WAIT_MOST) l->mip_wait *= 2u;
+    }
+    l->mip_next = frame + l->mip_wait;
+    return 1;
+}
+
+uint32_t jpt_mesh_mip_bound(const uint8_t* resident, uint32_t count, uint32_t want, int* held) {
+    *held = 0;
+    if (!count) return JPT_MESH_MIP_NONE;
+    if (want >= count) want = count - 1u;
+    if (resident[want]) {
+        *held = 1;
+        return want;
+    }
+    for (uint32_t m = want + 1u; m < count; ++m)
+        if (resident[m]) return m;
+    for (uint32_t m = want; m-- > 0;)
+        if (resident[m]) return m;
+    return JPT_MESH_MIP_NONE;
+}
+
+static jpt_mesh_picture_t* picture_slot(const jpt_mesh_pictures_t* table, uint32_t picture) {
+    const uint32_t at = ((picture >> 2) * 2654435761u) >> 20;
+    return (jpt_mesh_picture_t*)&table->slots[at & (JPT_MESH_PICTURES - 1u)];
+}
+
+void jpt_mesh_pictures_note(jpt_mesh_pictures_t* table, uint32_t picture, uint32_t texture, uint32_t level) {
+    jpt_mesh_picture_t* p;
+    if (!picture) return;
+    p = picture_slot(table, picture);
+    p->picture = picture;
+    p->texture = texture;
+    p->level = level;
+}
+
+const jpt_mesh_picture_t* jpt_mesh_pictures_find(const jpt_mesh_pictures_t* table, uint32_t picture) {
+    const jpt_mesh_picture_t* p = picture ? picture_slot(table, picture) : NULL;
+    return p && p->picture == picture ? p : NULL;
+}
+
+void jpt_mesh_pictures_forget(jpt_mesh_pictures_t* table, uint32_t picture) {
+    jpt_mesh_picture_t* p = picture ? picture_slot(table, picture) : NULL;
+    if (p && p->picture == picture) memset(p, 0, sizeof *p);
+}
+
+void jpt_mesh_pictures_clear(jpt_mesh_pictures_t* table) { memset(table, 0, sizeof *table); }
+
+void jpt_mesh_polygon_areas(const jpt_mesh_t* mesh, uint32_t polygon, const jpt_mesh_screen_t* screens, float near_clip,
+                            float* screen_area, float* uv_area) {
+    const jpt_mesh_polygon_t* p = &mesh->polygons[polygon];
+    const uint32_t n = p->count < JPT_MESH_MAX_CORNERS ? p->count : JPT_MESH_MAX_CORNERS;
+    const jpt_mesh_vertex_t* v[JPT_MESH_MAX_CORNERS];
+    float screen = 0.0f, uv = 0.0f;
+    int behind = 0;
+    for (uint32_t c = 0; c < n; ++c) {
+        v[c] = &mesh->vertices[mesh->corners[p->first + c]];
+        if (!(screens[v[c]->point].depth >= near_clip)) behind = 1;
+    }
+    for (uint32_t c = 2; c < n; ++c) {
+        const jpt_mesh_screen_t *a = &screens[v[0]->point], *b = &screens[v[c - 1]->point], *d = &screens[v[c]->point];
+        screen += fabsf((b->x - d->x) * (a->y - d->y) - (a->x - d->x) * (b->y - d->y));
+        uv += fabsf((v[c - 1]->uv[0] - v[c]->uv[0]) * (v[0]->uv[1] - v[c]->uv[1]) -
+                    (v[0]->uv[0] - v[c]->uv[0]) * (v[c - 1]->uv[1] - v[c]->uv[1]));
+    }
+    *screen_area = behind ? INFINITY : screen * 0.5f;
+    *uv_area = uv * 0.5f;
+}
+
+void jpt_mesh_polygon_rect(const jpt_mesh_t* mesh, uint32_t polygon, const jpt_mesh_screen_t* screens, float near_clip,
+                           jpt_mesh_rect_t* out) {
+    const jpt_mesh_polygon_t* p = &mesh->polygons[polygon];
+    jpt_mesh_screen_t corners[JPT_MESH_MAX_CORNERS];
+    const uint32_t n = p->count < JPT_MESH_MAX_CORNERS ? p->count : JPT_MESH_MAX_CORNERS;
+    for (uint32_t c = 0; c < n; ++c) corners[c] = screens[mesh->vertices[mesh->corners[p->first + c]].point];
+    jpt_mesh_screen_rect(corners, n, near_clip, out);
+}
+
+/* A software polygon is behind every visible polygon it overlaps, in front of every one, or crosses one's depth. */
+typedef enum { SIDE_NONE, SIDE_BEHIND, SIDE_FRONT, SIDE_CROSSING } side_t;
+
+static side_t software_side(const jpt_mesh_rect_t* s, const jpt_mesh_rect_t* polygons, uint32_t count, int32_t margin) {
+    int behind = 0, front = 0;
+    for (uint32_t i = 0; i < count; ++i) {
+        const jpt_mesh_rect_t* p = &polygons[i];
+        if (!(s->x1 + margin > p->x0 && s->x0 - margin < p->x1 && s->y1 + margin > p->y0 && s->y0 - margin < p->y1)) continue;
+        if (s->near_depth >= p->far_depth) behind = 1;
+        else if (s->far_depth <= p->near_depth) front = 1;
+        else return SIDE_CROSSING;
+    }
+    return behind && front ? SIDE_CROSSING : behind ? SIDE_BEHIND : front ? SIDE_FRONT : SIDE_NONE;
+}
+
+jpt_mesh_software_t jpt_mesh_polygons_relation(const jpt_mesh_rect_t* software, uint32_t count, const jpt_mesh_rect_t* drawn,
+                                               const jpt_mesh_rect_t* polygons, uint32_t polygon_count, int32_t margin,
+                                               jpt_mesh_rect_t* wait) {
+    const jpt_mesh_software_t whole = jpt_mesh_rects_relation(software, count, drawn, margin, NULL);
+    float behind_near = 0.0f, front_far = 0.0f;
+    uint32_t behind = 0, front = 0;
+    if (wait) *wait = *drawn;
+    if (whole != JPT_MESH_SOFTWARE_CROSSING || !polygons || !polygon_count) return whole;
+    for (uint32_t i = 0; i < count; ++i) {
+        const jpt_mesh_rect_t* s = &software[i];
+        if (!rect_hit(s, drawn, margin)) continue;
+        switch (software_side(s, polygons, polygon_count, margin)) {
+        case SIDE_CROSSING: return JPT_MESH_SOFTWARE_CROSSING;
+        case SIDE_BEHIND:
+            if (!behind++ || s->near_depth < behind_near) behind_near = s->near_depth;
+            break;
+        case SIDE_FRONT:
+            if (!front++ || s->far_depth > front_far) front_far = s->far_depth;
+            break;
+        default: break;
+        }
+    }
+    if (!behind) return JPT_MESH_SOFTWARE_CLEAR;
+    /* The depth sort must draw every polygon in front of the instance after the last one behind it, where it is drawn. */
+    if (front && !(front_far < behind_near)) return JPT_MESH_SOFTWARE_CROSSING;
+    if (wait) wait->far_depth = behind_near;
+    return JPT_MESH_SOFTWARE_BEHIND;
 }
 
 uint32_t jpt_mesh_late_count_off(const jpt_mesh_rect_t* software, const jpt_mesh_rect_t* instances, uint32_t count,

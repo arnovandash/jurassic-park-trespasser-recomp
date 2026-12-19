@@ -4,6 +4,7 @@
  * overridden functions change; the software renderer keeps the original values.
  */
 #include "engine_mode.h"
+#include "frame_metrics.h"
 #include "continuous_3d.h"
 #include "guest_abi.h"
 #include "guest_features.h"
@@ -41,7 +42,6 @@
 #define D3D_IN_USE (D3D_DRIVER + 0x1u)          /* CDirect3D::bUse */
 #define D3D_TEXTURE_TOTAL (D3D_DRIVER + 0x604u) /* bytes split among the texture pools */
 #define AGP_TEXTURE_MANAGER GVA(0x006D2040)         /* +8 allocated, +0xC 85% mark, +0x10 95% mark */
-#define SOFTWARE_SLOTS 8192u
 /* CPartition: CShortFloats (a float's high 16 bits), SPartitionData, cache state. */
 #define PARTITION_CACHE_MUL 0x4u
 #define PARTITION_CYLINDER_SQR 0xAu
@@ -90,9 +90,6 @@ static struct {
     int fallback_logged;
 } s_detail;
 #define OBJECT_DEPTH 16
-/* Partitions holding a mesh the CPU draws into the Direct3D frame (a bump map makes it so). */
-static uint32_t s_software[SOFTWARE_SLOTS];
-static unsigned s_software_count;
 
 void engine_limits_keep_original(void) { s_keep_original = 1; }
 
@@ -106,8 +103,6 @@ void engine_limits_level_loaded(void) {
     memset(s_kept_3d, 0, sizeof s_kept_3d);
     memset(s_impostors, 0, sizeof s_impostors);
     memset(s_hidden, 0, sizeof s_hidden);
-    memset(s_software, 0, sizeof s_software);
-    s_software_count = 0;
     memset(&s_cache_stats, 0, sizeof s_cache_stats);
 }
 
@@ -354,8 +349,6 @@ static void terrain_texture_mem(void) {
 /* SetGlobalPartitionData sets 1 for objects and shadows; the image cache doubles and restores whatever is there. */
 static void set_combined_culling(void) {
     if (!g_alias_entry && g_cur_func == SET_GLOBAL_PARTITION_DATA_VA) {
-        memset(s_software, 0, sizeof s_software);
-        s_software_count = 0;
         engine_world_detail_set(engine_world_detail_configured());
         s_detail.fallback_logged = 0;
         if (s_modern) *(float*)ADDR(g_esp + 4) *= engine_object_cull_combined(1);
@@ -363,35 +356,11 @@ static void set_combined_culling(void) {
     s_combined_lifted();
 }
 
-static unsigned software_slot(uint32_t partition) {
-    unsigned i = (partition * 2654435761u) >> 19;
-    while (s_software[i] && s_software[i] != partition) i = (i + 1u) & (SOFTWARE_SLOTS - 1u);
-    return i;
-}
-
-static int holds_software(uint32_t partition) { return s_software[software_slot(partition)] == partition; }
-
-/* The mesh and every group above it: a group cached as one impostor keeps the CPU out of the frame. */
 static float short_float(uint32_t va) {
     uint32_t bits = (uint32_t)MEM16(va) << 16;
     float f;
     memcpy(&f, &bits, sizeof f);
     return f;
-}
-
-static void mark_software(uint32_t partition) {
-    for (unsigned depth = 0; partition && depth < 64 && s_software_count < SOFTWARE_SLOTS / 2; depth++) {
-        unsigned slot = software_slot(partition);
-        if (s_software[slot] == partition) return;
-        s_software[slot] = partition;
-        s_software_count++;
-        partition = MEM32(partition + PARTITION_PARENT);
-    }
-}
-
-static int software_mesh(uint32_t partition) {
-    uint32_t flags = MEM32(partition + PARTITION_FLAGS);
-    return (flags & PARTITION_USES_MESH) && !(flags & PARTITION_HARDWARE_ABLE);
 }
 
 static engine_partition_t partition_view(uint32_t partition) {
@@ -460,7 +429,6 @@ static void in_range(void) {
         g_eax &= ~0xFFu;
         subpixel = 1;
     }
-    if (s_modern && software_mesh(partition)) mark_software(partition);
     if (s_modern && (flags & PARTITION_USES_MESH)) note_visibility(partition, in_view && !subpixel, subpixel);
     if (s_modern) {
         sample_scene();
@@ -508,12 +476,13 @@ static void note_cache_answer(uint32_t partition, uint32_t frame, int impostor, 
     if (++s_cache_stats.in_frame > s_cache_stats.peak) s_cache_stats.peak = s_cache_stats.in_frame;
     if (change != ENGINE_IMPOSTOR_BECAME) return;
     s_cache_stats.became++;
+    fm_count(FM_IMPOSTORS_BUILT, 1);
     s_cache_stats.group_became += (unsigned long long)group;
     if (since && since <= REBUILD_FRAMES) s_cache_stats.rebuilt++;
 }
 
-/* The distance is read only here, so each call sees its own: by the object's projected size; 1998's for entities,
- * meshes the CPU draws and the groups holding them; never while the object it is part of stays 3D. */
+/* The distance is read only here, so each call sees its own: by the object's projected size; never while the object
+ * it is part of stays 3D. */
 static void should_cache(void) {
     uint32_t partition, bits, frame;
     engine_partition_t p;
@@ -537,11 +506,10 @@ static void should_cache(void) {
     p = partition_view(partition);
     held = engine_impostor_held(s_impostors, IMPOSTOR_STATE_SLOTS, partition, frame);
     if (s_modern && s_cache_distance_writable) {
-        int software = holds_software(partition) || software_mesh(partition);
         float distance = object_kept_3d(partition, frame)
                              ? ENGINE_CACHE_DISTANCE_NEVER
-                             : engine_cache_min_distance_held(1, software, kind, sqrtf(p.sphere_sqr),
-                                                              widescreen_pixels_per_metre(), p.cache_mul, held);
+                             : engine_cache_min_distance_held(1, kind, sqrtf(p.sphere_sqr), widescreen_pixels_per_metre(),
+                                                              p.cache_mul, held);
         *(float*)ADDR(CACHE_MIN_DISTANCE) = distance;
     }
     s_should_cache_lifted();
@@ -657,14 +625,14 @@ void engine_limits_log(int hardware, const char* filter, unsigned msaa, int vsyn
                      "most (terrain textures); an object stays 3D while its bounding sphere spans more than %.0f px "
                      "(%.0f-%.0f m, times its CacheMul, never nearer than 1998), then the image cache may draw it as an "
                      "impostor; at 1440 lines radius 2/4/6/10/16 m: %.0f/%.0f/%.0f/%.0f/%.0f m; an object's parts switch "
-                     "with it; %s; meshes drawn by the CPU %.0f m as in 1998; static meshes under %.1f px are not drawn",
+                     "with it; %s; static meshes under %.1f px are not drawn",
                      jpt_world_detail_keys[engine_world_detail_effective()], w->object_distance_scale,
                      (w->cull_hysteresis - 1.0f) * 100.0f, w->far_reach, w->impostor_switch_px, w->full_3d_min,
                      w->full_3d_max, engine_full_3d_distance(2.0f, 0.0f, 1.0f), engine_full_3d_distance(4.0f, 0.0f, 1.0f),
                      engine_full_3d_distance(6.0f, 0.0f, 1.0f), engine_full_3d_distance(10.0f, 0.0f, 1.0f),
                      engine_full_3d_distance(16.0f, 0.0f, 1.0f),
                      w->entities_modern ? "entities at rest the same" : "entities 15 m as in 1998",
-                     ENGINE_CACHE_DISTANCE_ORIGINAL, ENGINE_CULL_PIXELS);
+                     ENGINE_CULL_PIXELS);
             host_log("graphics", "  LOD: the game's own, measured at the native render size, %s",
                      w->top_lod ? "every mesh at its most detailed level"
                                 : w->lod_scale > 1.0f ? "each finer level kept twice as far (detail scale x4)"

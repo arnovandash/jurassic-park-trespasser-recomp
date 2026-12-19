@@ -244,6 +244,7 @@ static struct {
     ID3D11BlendState *blend_overlay, *blend_none, *blend_nowrite, *blend_premultiplied;
     ID3D11DepthStencilState* depth[2][2][9];
     ID3D11DepthStencilState* depth_write_always;
+    ID3D11DepthStencilState* polygon_depth[2]; /* a software polygon behind nearer depth is hidden; 1: what shows is marked as CPU pixels */
     ID3D11RasterizerState* raster[4][4][2][MAX_BIAS_STEPS][2]; /* last: the bias pushes towards greater depth */
     ID3D11RasterizerState* raster_pass;
     ID3D11SamplerState* sampler[2][2][5][5];
@@ -1105,10 +1106,16 @@ static int create_static_objects(void) {
     memset(&dd, 0, sizeof dd);
     stencil_writes(&dd, D3D11_STENCIL_OP_INCR_SAT);
     ID3D11Device_CreateDepthStencilState(R.dev, &dd, &R.ao.cpu);
+    dd.DepthEnable = TRUE;
+    dd.DepthWriteMask = D3D11_DEPTH_WRITE_MASK_ZERO;
+    dd.DepthFunc = D3D11_COMPARISON_GREATER_EQUAL;
+    ID3D11Device_CreateDepthStencilState(R.dev, &dd, &R.polygon_depth[1]);
+    dd.StencilEnable = FALSE;
+    ID3D11Device_CreateDepthStencilState(R.dev, &dd, &R.polygon_depth[0]);
     memset(&rd, 0, sizeof rd);
     rd.FillMode = D3D11_FILL_SOLID;
     rd.CullMode = D3D11_CULL_NONE;
-    rd.DepthClipEnable = TRUE;
+    rd.DepthClipEnable = FALSE;
     rd.ScissorEnable = TRUE;
     ID3D11Device_CreateRasterizerState(R.dev, &rd, &R.raster_pass);
     R.point_clamp = make_sampler(D3D11_FILTER_MIN_MAG_MIP_POINT, D3D11_TEXTURE_ADDRESS_CLAMP, D3D11_TEXTURE_ADDRESS_CLAMP, 0.0f, 1);
@@ -1133,7 +1140,7 @@ static int create_static_objects(void) {
     R.gamma_valid = 0;
     R.draw_cb_valid = R.frame_cb_valid = 0;
     if (!R.vb || !R.ib || !R.cb_frame || !R.cb_draw || !R.cb_pass || !R.blend_none || !R.blend_overlay || !R.blend_nowrite ||
-        !R.depth_write_always || !R.ao.cpu || !R.ao.blend_opaque || !R.raster_pass || !R.point_clamp || !R.linear_clamp ||
+        !R.depth_write_always || !R.polygon_depth[0] || !R.polygon_depth[1] || !R.ao.cpu || !R.ao.blend_opaque || !R.raster_pass || !R.point_clamp || !R.linear_clamp ||
         !R.terrain_wrap || !R.terrain_clamp || !R.gamma_srv) {
         host_log("d3d11", "creating the renderer's buffers and states failed");
         return 0;
@@ -1209,6 +1216,8 @@ static void release_static_objects(void) {
     for (int a = 0; a < 2; a++)
         for (int c = 0; c < 9; c++) SAFE_RELEASE(R.ao.overlay[a][c]);
     SAFE_RELEASE(R.depth_write_always);
+    SAFE_RELEASE(R.polygon_depth[0]);
+    SAFE_RELEASE(R.polygon_depth[1]);
     SAFE_RELEASE(R.ao.cpu);
     ao_stop();
     gpu_span_release();
@@ -2245,24 +2254,29 @@ static void copy_front(d3dr_target_t* t) {
 
 static int water_mask_live(const d3dr_target_t* t);
 
+enum { PICTURE_WRITTEN, PICTURE_OPAQUE, PICTURE_DEPTH };
+
 /* Mark CPU pixels in the stencil so ambient occlusion uses no underlying depth for them. */
-static void draw_picture_box(d3dr_target_t* t, const d3dt_rect_t* box, int opaque) {
+static void draw_picture_box(d3dr_target_t* t, const d3dt_rect_t* box, int mode) {
+    const int opaque = mode == PICTURE_OPAQUE, tested = mode == PICTURE_DEPTH;
     float w = (float)t->legacy_w, h = (float)t->legacy_h;
     float rect[4] = { box->left / w * 2.0f - 1.0f, 1.0f - box->top / h * 2.0f, box->right / w * 2.0f - 1.0f,
                       1.0f - box->bottom / h * 2.0f };
     float uv[4] = { box->left / w, box->top / h, box->right / w, box->bottom / h };
-    int mark = R.ao.marking && t->stencil_srv;
-    ID3D11DeviceContext_OMSetRenderTargets(RCTX, 1, &t->rtv, mark ? t->dsv : NULL);
+    const int mark = R.ao.marking && t->stencil_srv;
+    ID3D11DeviceContext_OMSetRenderTargets(RCTX, 1, &t->rtv, mark || tested ? t->dsv : NULL);
     R.bound.valid = 0;
     set_pass(rect, uv, NULL, 0.0f);
-    draw_pass(R.ps[mark ? D3D11_SHADER_PS_COPY_CPU : D3D11_SHADER_PS_COPY], t->picture_srv,
-              opaque ? R.linear_clamp : R.point_clamp, opaque ? R.blend_none : R.blend_overlay, mark ? R.ao.cpu : NULL,
-              t->width, t->height, NULL);
+    draw_pass(R.ps[tested ? D3D11_SHADER_PS_COPY_CPU_DEPTH : mark ? D3D11_SHADER_PS_COPY_CPU : D3D11_SHADER_PS_COPY],
+              t->picture_srv, opaque ? R.linear_clamp : R.point_clamp, opaque ? R.blend_none : R.blend_overlay,
+              tested ? R.polygon_depth[mark] : mark ? R.ao.cpu : NULL, t->width, t->height, NULL);
     if (water_mask_live(t)) {
-        ID3D11DeviceContext_OMSetRenderTargets(RCTX, 1, &t->water_mask_rtv, NULL);
-        draw_pass(R.ps[opaque ? D3D11_SHADER_PS_MASK_CLEAR : D3D11_SHADER_PS_MASK_CPU],
-                  t->picture_srv, opaque ? R.linear_clamp : R.point_clamp, R.ao.blend_opaque, NULL,
-                  t->width, t->height, NULL);
+        ID3D11DeviceContext_OMSetRenderTargets(RCTX, 1, &t->water_mask_rtv, tested ? t->dsv : NULL);
+        draw_pass(R.ps[opaque   ? D3D11_SHADER_PS_MASK_CLEAR
+                       : tested ? D3D11_SHADER_PS_MASK_CPU_DEPTH
+                                : D3D11_SHADER_PS_MASK_CPU],
+                  t->picture_srv, opaque ? R.linear_clamp : R.point_clamp, R.ao.blend_opaque,
+                  tested ? R.polygon_depth[0] : NULL, t->width, t->height, NULL);
         ID3D11DeviceContext_OMSetRenderTargets(RCTX, 1, &t->rtv, mark ? t->dsv : NULL);
     }
     unbind_views();
@@ -2323,7 +2337,7 @@ static void composite_region(d3dr_target_t* t, const d3dt_rect_t* written, int e
                              t->scratch, &counts);
         d3d11rt_update_subresource((ID3D11Resource*)t->picture, 0, &upload, t->scratch, bw * 4, 0,
                                    D3D11RT_DATA_COMPOSITE);
-        draw_picture_box(t, &box, 0);
+        draw_picture_box(t, &box, PICTURE_WRITTEN);
         gpu_box_add(t, &apron);
         R.overlays++;
         R.perf.composites++;
@@ -2367,7 +2381,7 @@ static void upload_all(d3dr_target_t* t) {
     t->lazy = 0;
     d3d11rt_update_subresource((ID3D11Resource*)t->picture, 0, NULL, t->scratch, t->legacy_w * 4, 0,
                                D3D11RT_DATA_COMPOSITE);
-    draw_picture_box(t, &all, 1);
+    draw_picture_box(t, &all, PICTURE_OPAQUE);
     gpu_box_add(t, &all);
     R.overlays++;
     R.perf.uploads++;
@@ -2510,7 +2524,7 @@ static ID3D11RasterizerState* raster_for(const d3d_device_t* dev, int multisampl
         d.FillMode = (D3D11_FILL_MODE)fill;
         d.CullMode = (D3D11_CULL_MODE)cull;
         d.DepthBias = d3dt_depth_bias(zbias, dev->render[D3DRENDERSTATE_ZFUNC]);
-        d.DepthClipEnable = TRUE;
+        d.DepthClipEnable = FALSE; /* depth nearer than the game's limit is limited per pixel (clip_depth) */
         d.ScissorEnable = TRUE;
         d.MultisampleEnable = multisample != 0;
         ID3D11Device_CreateRasterizerState(R.dev, &d, slot);
@@ -4711,6 +4725,9 @@ typedef struct {
     float u[4], v[4], w[4];
     float origin[4], size[4], clamp[4];
     uint32_t tex[4], lut[4], bump[4];
+    float shade[GPU_POLYGON_SHADES * 3u][4];
+    uint32_t shade_info[4];
+    float depth[POLY_MAX_VERTICES / 4][4];
 } poly_constants_t;
 
 #define POLY_BUMP_TABLE_POOL (1u << 20)
@@ -4859,6 +4876,27 @@ static int dirty_overlaps(const d3dt_dirty_t* d, const d3dt_rect_t* box) {
     return 0;
 }
 
+/* The bump and Gouraud kinds read their CLUT rows from the bump CLUT buffer. */
+static int poly_kind_ready(const gpu_texture_polygon_t* p) {
+    if (p->kind == GPU_POLYGON_TEXTURE) return 1;
+    if (p->kind == GPU_POLYGON_GOURAUD && !R.ps[D3D11_SHADER_PS_POLY_GOURAUD]) return 0;
+    return poly_bump_resources_ready();
+}
+
+/* The Gouraud CLUT rows the captured walk reaches, known once the spans ran. */
+static int poly_upload_shade(const gpu_texture_polygon_t* p) {
+    int upload;
+    int64_t clut;
+    if (p->kind != GPU_POLYGON_GOURAUD) return 1;
+    if (!p->shades || p->shades > GPU_POLYGON_SHADES || p->clut_entries < TGPU_CLUT_ENTRIES || !poly_bump_resources_ready())
+        return 0;
+    clut = tgpu_texture_cache_find(&s_poly.bump_clut_cache, (const uint8_t*)p->clut, p->clut_entries * 2u, R.frames_hw, &upload);
+    if (clut < 0) return 0;
+    if (upload) poly_upload(s_poly.bump_clut, (uint32_t)clut, p->clut, p->clut_entries * 2u);
+    s_poly.bump_clut_offset = (uint32_t)clut / 2u;
+    return 1;
+}
+
 /* The polygon's texels (placed at texels by the cache), its CLUT or its bump table and CLUT. */
 static gpu_polygon_status_t poly_upload_inputs(const gpu_texture_polygon_t* p, int64_t texels, int upload) {
     if (upload) poly_upload(s_poly.texels, (uint32_t)texels, p->texels, p->texel_bytes);
@@ -4875,6 +4913,8 @@ static gpu_polygon_status_t poly_upload_inputs(const gpu_texture_polygon_t* p, i
         if (clut < 0) return GPU_POLYGON_NO_RESOURCES;
         if (upload) poly_upload(s_poly.bump_clut, (uint32_t)clut, p->clut, p->clut_entries * 2u);
         s_poly.bump_clut_offset = (uint32_t)clut / 2u;
+    } else if (p->kind == GPU_POLYGON_GOURAUD) {
+        if (!poly_bump_resources_ready()) return GPU_POLYGON_NO_RESOURCES;
     } else {
         s_poly.clut_slot = tgpu_clut_cache_find(&s_poly.cluts, p->clut, &upload);
         if (upload) poly_upload(s_poly.clut, s_poly.clut_slot * TGPU_CLUT_ENTRIES * 2u, p->clut, TGPU_CLUT_ENTRIES * 2u);
@@ -4895,8 +4935,7 @@ static gpu_polygon_status_t d3d11_be_texture_polygon_prepare(void* surface_iface
     int upload;
     s_poly.prepared = NULL;
     if (!t) return GPU_POLYGON_NO_TARGET;
-    if (p->count < 3 || p->count > POLY_MAX_VERTICES || !poly_resources_ready() ||
-        (p->kind == GPU_POLYGON_BUMP && !poly_bump_resources_ready()))
+    if (p->count < 3 || p->count > POLY_MAX_VERTICES || !poly_resources_ready() || !poly_kind_ready(p))
         return GPU_POLYGON_NO_RESOURCES;
     box = poly_box(p, s, &ox, &oy);
     action = tgpu_run_action(s->locked, s_polys.target == t, R.deferred == t, s_polys.captured,
@@ -4930,11 +4969,13 @@ static void poly_draw(d3dr_target_t* t, const gpu_texture_polygon_t* p, float ox
     D3D11_VIEWPORT vp;
     D3D11_RECT scissor;
     float factor[4] = { 0, 0, 0, 0 };
+    const int tested = p->depth_test != 0;
     int mark;
     memset(&c, 0, sizeof c);
     for (unsigned i = 0; i < p->count; i++) {
         c.xy[i >> 1][(i & 1u) * 2u] = p->x[i] + ox;
         c.xy[i >> 1][(i & 1u) * 2u + 1u] = p->y[i] + oy;
+        if (tested) c.depth[i >> 2][i & 3u] = p->depth[i];
     }
     memcpy(c.u, p->plane[0], 3 * sizeof(float));
     memcpy(c.v, p->plane[1], 3 * sizeof(float));
@@ -4957,8 +4998,14 @@ static void poly_draw(d3dr_target_t* t, const gpu_texture_polygon_t* p, float ox
     c.bump[0] = s_poly.bump_table_offset;
     c.bump[1] = p->light_theta;
     c.bump[2] = s_poly.bump_clut_offset;
+    if (p->kind == GPU_POLYGON_GOURAUD) {
+        memcpy(c.shade, p->shade, (size_t)p->shades * sizeof p->shade[0]);
+        c.shade_info[0] = p->shades;
+        c.shade_info[1] = p->clut_entries / TGPU_CLUT_ENTRIES - 1u;
+        c.shade_info[2] = s_poly.bump_clut_offset;
+    }
     update_constants(s_poly.cb, &c, sizeof c);
-    mark = R.ao.marking && t->stencil_srv;
+    mark = R.ao.marking && t->stencil_srv ? 1 : 0;
     vp.TopLeftX = vp.TopLeftY = 0.0f;
     vp.Width = (float)t->width;
     vp.Height = (float)t->height;
@@ -4972,32 +5019,34 @@ static void poly_draw(d3dr_target_t* t, const gpu_texture_polygon_t* p, float ox
     bump_views[0] = s_poly.bump_clut_srv;
     bump_views[1] = s_poly.bump_tables_srv;
     R.bound.valid = 0;
-    ID3D11DeviceContext_OMSetRenderTargets(RCTX, 1, &t->rtv, mark ? t->dsv : NULL);
+    ID3D11DeviceContext_OMSetRenderTargets(RCTX, 1, &t->rtv, mark || tested ? t->dsv : NULL);
     ID3D11DeviceContext_IASetInputLayout(RCTX, NULL);
     ID3D11DeviceContext_IASetPrimitiveTopology(RCTX, D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
     ID3D11DeviceContext_VSSetShader(RCTX, R.vs_poly, NULL, 0);
     ID3D11DeviceContext_VSSetConstantBuffers(RCTX, 4, 1, &s_poly.cb);
-    ID3D11DeviceContext_PSSetShader(RCTX, R.ps[p->kind == GPU_POLYGON_BUMP ? D3D11_SHADER_PS_POLY_BUMP
-                                                                           : D3D11_SHADER_PS_POLY_TEXTURE], NULL, 0);
+    ID3D11DeviceContext_PSSetShader(RCTX, R.ps[p->kind == GPU_POLYGON_BUMP      ? D3D11_SHADER_PS_POLY_BUMP
+                                               : p->kind == GPU_POLYGON_GOURAUD ? D3D11_SHADER_PS_POLY_GOURAUD
+                                                                                : D3D11_SHADER_PS_POLY_TEXTURE],
+                                    NULL, 0);
     ID3D11DeviceContext_PSSetConstantBuffers(RCTX, 4, 1, &s_poly.cb);
     ID3D11DeviceContext_PSSetShaderResources(RCTX, 21, 2, views);
-    if (p->kind == GPU_POLYGON_BUMP) ID3D11DeviceContext_PSSetShaderResources(RCTX, 23, 2, bump_views);
+    if (p->kind != GPU_POLYGON_TEXTURE) ID3D11DeviceContext_PSSetShaderResources(RCTX, 23, 2, bump_views);
     ID3D11DeviceContext_RSSetState(RCTX, R.raster_pass);
     ID3D11DeviceContext_RSSetViewports(RCTX, 1, &vp);
     ID3D11DeviceContext_RSSetScissorRects(RCTX, 1, &scissor);
     ID3D11DeviceContext_OMSetBlendState(RCTX, R.blend_none, factor, 0xFFFFFFFF);
-    ID3D11DeviceContext_OMSetDepthStencilState(RCTX, mark ? R.ao.cpu : NULL, 0);
+    ID3D11DeviceContext_OMSetDepthStencilState(RCTX, tested ? R.polygon_depth[mark] : mark ? R.ao.cpu : NULL, 0);
     ID3D11DeviceContext_Draw(RCTX, (p->count - 2u) * 3u, 0);
     if (water_mask_live(t)) {
-        ID3D11DeviceContext_OMSetRenderTargets(RCTX, 1, &t->water_mask_rtv, NULL);
-        ID3D11DeviceContext_OMSetDepthStencilState(RCTX, NULL, 0);
+        ID3D11DeviceContext_OMSetRenderTargets(RCTX, 1, &t->water_mask_rtv, tested ? t->dsv : NULL);
+        ID3D11DeviceContext_OMSetDepthStencilState(RCTX, tested ? R.polygon_depth[0] : NULL, 0);
         ID3D11DeviceContext_PSSetShader(RCTX, R.ps[D3D11_SHADER_PS_MASK_CLEAR], NULL, 0);
         ID3D11DeviceContext_OMSetBlendState(RCTX, R.ao.blend_opaque, factor, 0xFFFFFFFF);
         ID3D11DeviceContext_Draw(RCTX, (p->count - 2u) * 3u, 0);
         ID3D11DeviceContext_OMSetRenderTargets(RCTX, 1, &t->rtv, mark ? t->dsv : NULL);
     }
     ID3D11DeviceContext_PSSetShaderResources(RCTX, 21, 2, none);
-    if (p->kind == GPU_POLYGON_BUMP) ID3D11DeviceContext_PSSetShaderResources(RCTX, 23, 2, none);
+    if (p->kind != GPU_POLYGON_TEXTURE) ID3D11DeviceContext_PSSetShaderResources(RCTX, 23, 2, none);
     gpu_box_add(t, drawn);
     s_poly.drawn++;
     R.overlays++;
@@ -5011,6 +5060,7 @@ static int d3d11_be_texture_polygon(void* surface_iface, const gpu_texture_polyg
     float ox, oy;
     if (!t || t != s_poly.prepared || p->count < 3 || p->count > POLY_MAX_VERTICES) return 0;
     s_poly.prepared = NULL;
+    if (!poly_upload_shade(p)) return 0;
     drawn = poly_box(p, s, &ox, &oy);
     poly_draw(t, p, ox, oy, &drawn);
     return 1;
@@ -6496,7 +6546,7 @@ static void log_detail(void) {
     dd_methods_summary(R.frames_hw);
     host_log("perf-detail", "store-only polygon skips %llu, by Lock caller: bump colour-keyed linear %llu/%llu/%llu, "
              "perspective %llu/%llu/%llu | colour-keyed linear (sub_0056F400) %llu/%llu/%llu, perspective "
-             "(sub_00571A30) %llu/%llu/%llu | lit texture (sub_00567A90, sub_005B5010, sub_005B3E10) %llu/%llu/%llu | colour-keyed lit CLUT (sub_005C1FE0) %llu | Gouraud texture "
+             "(sub_00571A30) %llu/%llu/%llu | lit texture (sub_00567A90, sub_005B5010, sub_005B3E10) %llu/%llu/%llu | colour-keyed lit CLUT (sub_005C1FE0, sub_005705D0, sub_005C0DE0) %llu/%llu/%llu, perspective (sub_00572560, sub_005C3E00, sub_005C4930) %llu/%llu/%llu | Gouraud texture "
              "(sub_00569A20, sub_005B6E30, sub_005B7960) %llu/%llu/%llu | "
              "polygons %llu", R.detail.poly_reads_skipped,
              R.detail.skipped_by_caller[0], R.detail.skipped_by_caller[1], R.detail.skipped_by_caller[2],
@@ -6504,6 +6554,8 @@ static void log_detail(void) {
              R.detail.skipped_by_caller[6], R.detail.skipped_by_caller[7], R.detail.skipped_by_caller[8],
              R.detail.skipped_by_caller[9], R.detail.skipped_by_caller[10], R.detail.skipped_by_caller[11],
              R.detail.skipped_by_caller[12], R.detail.skipped_by_caller[13], R.detail.skipped_by_caller[14], R.detail.skipped_by_caller[15],
+             R.detail.skipped_by_caller[19], R.detail.skipped_by_caller[20], R.detail.skipped_by_caller[21],
+             R.detail.skipped_by_caller[22], R.detail.skipped_by_caller[23],
              R.detail.skipped_by_caller[16], R.detail.skipped_by_caller[17], R.detail.skipped_by_caller[18],
              p->cpu_polygons);
 }
@@ -7836,13 +7888,13 @@ int d3d11_seam_read_last(uint16_t* out, uint32_t w, uint32_t h, size_t pitch_pix
     return 1;
 }
 
-int d3d11_seam_overlay(const uint32_t* bgra, size_t pitch_pixels, const jpt_render_rect_t* box, uint32_t legacy_w,
-                       uint32_t legacy_h, int opaque) {
+static int seam_picture(const uint32_t* texels, size_t pitch_pixels, const jpt_render_rect_t* box, uint32_t legacy_w,
+                        uint32_t legacy_h, int mode) {
     d3dr_target_t* t = S.t;
     d3dt_rect_t r;
     D3D11_BOX upload;
     int64_t start = ticks();
-    if (!bgra || !seam_box(t, box, legacy_w, legacy_h, &r) || pitch_pixels < box->w) return 0;
+    if (!texels || !seam_box(t, box, legacy_w, legacy_h, &r) || pitch_pixels < box->w) return 0;
     if (R.batch_dev == &S.dev) flush_for(FLUSH_CPU_ACCESS);
     upload.left = (UINT)r.left;
     upload.top = (UINT)r.top;
@@ -7850,14 +7902,24 @@ int d3d11_seam_overlay(const uint32_t* bgra, size_t pitch_pixels, const jpt_rend
     upload.right = (UINT)r.right;
     upload.bottom = (UINT)r.bottom;
     upload.back = 1;
-    d3d11rt_update_subresource((ID3D11Resource*)t->picture, 0, &upload, bgra, (UINT)(pitch_pixels * 4u), 0,
+    d3d11rt_update_subresource((ID3D11Resource*)t->picture, 0, &upload, texels, (UINT)(pitch_pixels * 4u), 0,
                                D3D11RT_DATA_COMPOSITE);
-    draw_picture_box(t, &r, opaque);
+    draw_picture_box(t, &r, mode);
     R.overlays++;
-    if (opaque) R.perf.uploads++;
+    if (mode == PICTURE_OPAQUE) R.perf.uploads++;
     else R.perf.composites++;
     perf_add(PERF_OVERLAY, start);
     return 1;
+}
+
+int d3d11_seam_overlay(const uint32_t* bgra, size_t pitch_pixels, const jpt_render_rect_t* box, uint32_t legacy_w,
+                       uint32_t legacy_h, int opaque) {
+    return seam_picture(bgra, pitch_pixels, box, legacy_w, legacy_h, opaque ? PICTURE_OPAQUE : PICTURE_WRITTEN);
+}
+
+int d3d11_seam_overlay_depth(const uint32_t* packed, size_t pitch_pixels, const jpt_render_rect_t* box, uint32_t legacy_w,
+                             uint32_t legacy_h) {
+    return seam_picture(packed, pitch_pixels, box, legacy_w, legacy_h, PICTURE_DEPTH);
 }
 
 unsigned d3d11_seam_generation(void) { return S.epoch; }
@@ -7869,8 +7931,7 @@ gpu_polygon_status_t d3d11_seam_texture_polygon_prepare(const gpu_texture_polygo
     int upload;
     s_poly.prepared = NULL;
     if (!S.frame_open || !t || !target_usable(t)) return GPU_POLYGON_NO_TARGET;
-    if (p->count < 3 || p->count > POLY_MAX_VERTICES || p->origin_bytes || !poly_resources_ready() ||
-        (p->kind == GPU_POLYGON_BUMP && !poly_bump_resources_ready()))
+    if (p->count < 3 || p->count > POLY_MAX_VERTICES || p->origin_bytes || !poly_resources_ready() || !poly_kind_ready(p))
         return GPU_POLYGON_NO_RESOURCES;
     if ((texels = tgpu_texture_cache_find(&s_poly.textures, p->texels, p->texel_bytes, R.frames_hw, &upload)) < 0)
         return GPU_POLYGON_NO_RESOURCES;
@@ -7888,6 +7949,7 @@ int d3d11_seam_texture_polygon(const gpu_texture_polygon_t* p) {
         return 0;
     s_poly.prepared = NULL;
     if (R.nindices) flush_for(FLUSH_CPU_ACCESS);
+    if (!poly_upload_shade(p)) return 0;
     drawn = poly_box(p, &S.target, &ox, &oy);
     poly_draw(t, p, ox, oy, &drawn);
     return 1;

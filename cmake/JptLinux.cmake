@@ -237,11 +237,8 @@ set(JPT_GUEST_FEATURE_SOURCES src/host/geometry_guest.c src/host/continuous_3d.c
   src/host/perf_sections.c src/host/frame_metrics.c src/host/frame_pacing.c src/host/resource_workers.c src/host/override_registry.c src/host/menu_audio.c src/host/menu_audio_policy.c src/host/cheats.c src/host/cheats_policy.c src/host/console_cheats.c src/host/console_cheats_policy.c src/host/skip_intro.c
   src/host/debug_menu.c src/host/debug_menu_policy.c src/host/objectives.c src/host/custom_level_guide.c
   src/host/objective_policy.c src/host/overlay.c src/host/overlay_policy.c
-  src/host/overlay_text.c src/host/guest_ui_actions.c src/host/guest_kernels.c src/host/water_kernels.c src/host/occlusion_kernel.c src/host/polygon_submit.c src/host/vertex_shade.c src/host/span_kernels.c src/host/render_bounds.c src/host/polygon_partition.c src/host/early_transparent.c src/host/mesh_draw.c src/host/polygon_sort.c src/host/lift_regions.c src/host/geometry_kernels.c
+  src/host/overlay_text.c src/host/guest_ui_actions.c src/host/guest_kernels.c src/host/water_kernels.c src/host/occlusion_kernel.c src/host/polygon_submit.c src/host/vertex_shade.c src/host/span_kernels.c src/host/render_bounds.c src/host/polygon_partition.c src/host/early_transparent.c src/host/mesh_draw.c src/host/polygon_sort.c src/host/lift_regions.c src/host/geometry_kernels.c src/host/scene_walk.c
   src/linux/linux_host.c src/linux/linux_game_text.c src/host/game_text.c src/host/text_layout.c src/linux/linux_overrides.c src/host/engine_limits.c src/host/planar_gradient.c src/linux/linux_features.c src/linux/linux_panel.c src/host/l10n.c)
-# The stable terrain is on in development builds; Release keeps the original terrain until it is validated in runtime.
-set_property(SOURCE src/host/stable_terrain.c APPEND PROPERTY COMPILE_DEFINITIONS
-  "$<$<NOT:$<CONFIG:Release>>:JPT_STABLE_TERRAIN_DEFAULT=1>")
 
 # Dear ImGui and the host's panel code (src/host/debug_menu_panel.cpp, the one the Windows host draws with) over a CPU backend
 # (src/host/imgui_software.cpp). C++17 without exceptions or RTTI; the C++ runtime is linked statically, so the executable needs no
@@ -527,9 +524,13 @@ if(JPT_LINUX_LIFTED)
   # The host kernels against the lifted functions they replace, as on x86 (CMakeLists.txt water_tests), in a guest window.
   set(JPT_WATER_COPIES)
   set(_spans "sub_0048F760;sub_00633720;sub_0055DD20;sub_0053A4A0;sub_0063DC60;sub_0063DA50;sub_0063F360;sub_0063F5E0;sub_00640FE0")
-  foreach(copy IN ITEMS "lifted_|sub_0060E3F0;sub_00638670;sub_00630D90;sub_00559240;${_spans}|water_lifted.c"
+  # What the renderer's walk over the partitions calls for the kinds tests/scene_walk_cases.h builds.
+  set(_walk "sub_0044CB60;sub_0046A140;sub_00472C00;sub_00477A40;sub_00477A70;sub_0048AFE0;sub_0048B040;sub_0049F540")
+  string(APPEND _walk ";sub_004A3820;sub_004A38D0;sub_004A3A30;sub_004A3E20;sub_00485390;sub_004A7310;sub_004A7B10;sub_004CDF40")
+  string(APPEND _walk ";sub_004D24E0;sub_0051D7E0;sub_00614AB0;sub_00614C00;sub_00614D90;sub_006154C0;sub_00630D20;sub_00631610")
+  foreach(copy IN ITEMS "lifted_|sub_0060E3F0;sub_00638670;sub_00630D90;sub_00559240;sub_00519B20;${_spans}|water_lifted.c"
                         "lifted_alt_|sub_0060E3F0;sub_00638670;sub_00630D90;sub_00559240;${_spans}|water_lifted_alt.c"
-                        "|sub_00626BA0;sub_00626B92;sub_0052B250;sub_0052B340;sub_0052B3B0|water_callees.c")
+                        "|sub_00626BA0;sub_00626B92;sub_0052B250;sub_0052B340;sub_0052B3B0;${_walk}|water_callees.c")
     string(REPLACE "|" "#" copy "${copy}")
     string(REGEX MATCH "^([^#]*)#([^#]*)#([^#]*)$" _ "${copy}")
     set(prefix "${CMAKE_MATCH_1}")
@@ -576,7 +577,7 @@ if(JPT_LINUX_LIFTED)
   endforeach()
   jpt_linux_test(water_tests SOURCES tests/water_tests.c src/host/water_kernels.c src/host/occlusion_kernel.c
                  src/host/polygon_submit.c src/host/vertex_shade.c src/host/bump_spans.c src/host/span_kernels.c src/host/render_bounds.c src/host/polygon_partition.c src/host/polygon_sort.c
-                 src/host/lift_regions.c src/host/geometry_kernels.c tests/plain_memory_fixture.c ${JPT_WATER_COPIES} ${JPT_REGION_COPIES}
+                 src/host/lift_regions.c src/host/geometry_kernels.c src/host/scene_walk.c tests/plain_memory_fixture.c ${JPT_WATER_COPIES} ${JPT_REGION_COPIES}
                  LIBS jpt_profile_linux INCLUDES src/host tests ${PCRECOMP}/runtime/recomp32
                  DEFINES RECOMP_MEM_BASE=0x10000000u WATER_QUICK_DEFAULT=1 ${JPT_RECOMP_DEFINES} "WATER_ALT_OPT=\"O0\"" "WATER_GEN_OPT=\"gen\""
                          "WATER_GAME_EXE=\"${CMAKE_SOURCE_DIR}/game/trespass.exe\"" WATER_SPAN_KERNELS

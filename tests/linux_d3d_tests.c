@@ -1,6 +1,7 @@
 /* Direct3D 6 on Linux, called through its guest COM objects the way the game calls it and drawn into a recorder instead of a GPU:
  * the vtables against Microsoft's d3d.h (order and stack size of every method), HRESULTs and guest writes, the device's life, the
  * states and draws (fog, textures, water, sky), and the picture the CPU and the GPU share. */
+#include <math.h>
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
@@ -80,6 +81,9 @@ static struct {
     uint32_t count, index_count, wave_slot, wave_w;
     int prim, scissor[5];
     uint32_t clear_argb;
+    int clear_depth, refuse_depth;
+    float clear_z;
+    unsigned depth_overlays;
     float wave0, bounds[4], sky_params[5];
     jpt_render_rect_t overlay, dirty;
     uint32_t overlay_texel, desc_w, desc_levels, desc_key;
@@ -193,9 +197,9 @@ static int g_draw_tl(const jpt_render_state_t* s, int prim, const jpt_render_ver
     return 1;
 }
 static void g_clear(int color, uint32_t argb, int depth, float z) {
-    (void)color, (void)depth, (void)z;
+    (void)color;
     G.clears++;
-    G.clear_argb = argb;
+    G.clear_argb = argb, G.clear_depth = depth, G.clear_z = z;
 }
 static void g_select(uint32_t slot) { G.wave_slot = slot; }
 static void g_water(float s, float m, const float b[4], const float* waves, uint32_t w, uint32_t h) {
@@ -227,13 +231,30 @@ static int g_read_last(uint16_t* out, uint32_t w, uint32_t h, size_t pitch) {
         for (uint32_t x = 0; x < w; x++) out[y * pitch + x] = 0x1111;
     return 1;
 }
-static int g_overlay(const uint32_t* bgra, size_t pitch, const jpt_render_rect_t* box, uint32_t w, uint32_t h, int opaque) {
-    (void)pitch, (void)w, (void)h;
-    G.overlays++;
+static uint32_t s_overlay_texels[W * H];
+static void keep_overlay(const uint32_t* texels, size_t pitch, const jpt_render_rect_t* box) {
     G.overlay_seq = ++G.seq;
-    G.opaque_overlays += opaque != 0;
     G.overlay = *box;
+    for (uint32_t y = 0; y < box->h; y++) memcpy(s_overlay_texels + (size_t)y * box->w, texels + y * pitch, box->w * 4u);
+}
+static uint32_t overlay_at(int32_t x, int32_t y) {
+    const int32_t col = x - G.overlay.x, row = y - G.overlay.y;
+    if (col < 0 || row < 0 || col >= (int32_t)G.overlay.w || row >= (int32_t)G.overlay.h) return 0;
+    return s_overlay_texels[(uint32_t)row * G.overlay.w + (uint32_t)col];
+}
+static int g_overlay(const uint32_t* bgra, size_t pitch, const jpt_render_rect_t* box, uint32_t w, uint32_t h, int opaque) {
+    (void)w, (void)h;
+    G.overlays++;
+    keep_overlay(bgra, pitch, box);
+    G.opaque_overlays += opaque != 0;
     G.overlay_texel = bgra[0];
+    return 1;
+}
+static int g_overlay_depth(const uint32_t* packed, size_t pitch, const jpt_render_rect_t* box, uint32_t w, uint32_t h) {
+    (void)w, (void)h;
+    if (G.refuse_depth) return 0;
+    G.depth_overlays++;
+    keep_overlay(packed, pitch, box);
     return 1;
 }
 static unsigned g_generation(void) { return G.generation; }
@@ -251,15 +272,15 @@ static int g_poly_draw(const gpu_texture_polygon_t* p) {
 
 static const lx_gpu_ops_t k_ops = { "Recorder", g_available, g_begin, g_size, g_mips, g_create, g_update, g_alive, g_destroy, g_scissor, g_draw,
                                     g_clear, g_select, g_water, g_sky, g_ao, g_read, g_read_last, g_overlay, g_generation,
-                                    g_poly_prepare, g_poly_draw, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL };
+                                    g_poly_prepare, g_poly_draw, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL };
 static const lx_gpu_ops_t k_guest_ops = { "Guest vertices", g_available, g_begin, g_size, g_mips, g_create, g_update, g_alive, g_destroy,
                                           g_scissor, g_draw, g_clear, g_select, g_water, g_sky, g_ao, g_read, g_read_last, g_overlay,
                                           g_generation, g_poly_prepare, g_poly_draw, NULL, g_draw_guest, NULL, NULL, NULL, NULL, NULL,
-                                          NULL, NULL };
+                                          NULL, NULL, NULL };
 static const lx_gpu_ops_t k_tl_ops = { "Guest D3DTLVERTEX", g_available, g_begin, g_size, g_mips, g_create, g_update, g_alive, g_destroy,
                                        g_scissor, g_draw, g_clear, g_select, g_water, g_sky, g_ao, g_read, g_read_last, g_overlay,
                                        g_generation, g_poly_prepare, g_poly_draw, NULL, NULL, g_draw_tl, NULL, NULL, NULL, NULL, NULL,
-                                       NULL };
+                                       NULL, NULL };
 
 /* ---- helpers ---- */
 
@@ -424,6 +445,31 @@ static void make_window(void) {
     s_hwnd = U32(CreateWindowExA, 12, 0u, name, put_string(scratch(16), "d3d"), 0x90080000u, 0u, 0u, W, H, 0u, 0u, 0x00400000u, 0u);
 }
 
+static int g_mesh_unused(const jpt_render_state_t* st, const jpt_mesh_gpu_store_t* store, const jpt_mesh_gpu_draw_t* draw) {
+    (void)st, (void)store, (void)draw;
+    return 0;
+}
+
+static void g_fog_unused(const float* tables, const float* params, uint32_t count) { (void)tables, (void)params, (void)count; }
+
+static void test_draws_meshes(void) {
+    lx_gpu_ops_t ops = k_ops;
+    const int available = G.available;
+    ops.shade_fog = g_fog_unused;
+    lx_d3d_set_gpu(&ops);
+    CHECK(!lx_d3d_draws_meshes(), "a renderer with no mesh_draw leaves the meshes to the processor");
+    ops.mesh_draw = g_mesh_unused;
+    lx_d3d_set_gpu(&ops);
+    CHECK(lx_d3d_draws_meshes(), "one with mesh_draw and shade_fog draws them");
+    G.available = 0;
+    CHECK(!lx_d3d_draws_meshes(), "not while it is unavailable");
+    G.available = available;
+    ops.shade_fog = NULL;
+    lx_d3d_set_gpu(&ops);
+    CHECK(!lx_d3d_draws_meshes(), "nor without shade_fog");
+    lx_d3d_set_gpu(&k_ops);
+}
+
 static void test_software(void) {
     uint32_t out = scratch(16), caps = scratch(380);
     CHECK(DDC(DirectDrawCreate, 3, 0u, out, 0u) == OK, "DirectDrawCreate");
@@ -436,9 +482,10 @@ static void test_software(void) {
     CHECK(com(s_dd, DD_SETCOOP, 3, s_hwnd, 0x11u) == OK && com(s_dd, DD_SETMODE, 4, W, H, 16u) == OK, "640x480x16");
     CHECK(com(s_dd4, DD_CREATESURFACE, 4, desc4(0x1007u, ZBUFFER_CAPS, W, H, 0, 0x400u, 16, 0, 0xFFFF, 0, 0), out, 0u) == INVALIDCAPS, "and no z-buffer");
     G.available = G.open_ok = 1;
-    CHECK(!lx_d3d_hardware(), "still none: no operations are installed");
+    CHECK(!lx_d3d_hardware() && !lx_d3d_draws_meshes(), "still none: no operations are installed");
     lx_d3d_set_gpu(&k_ops);
     CHECK(lx_d3d_hardware(), "a GPU renderer offers Direct3D");
+    test_draws_meshes();
 }
 
 static void test_device(void) {
@@ -1342,7 +1389,7 @@ static void test_hybrid(void) {
 
     G.reads = G.overlays = 0;
     lx_d3d_stats(&before);
-    lx_d3d_cpu_polygon(s_back, poly, 0, 0);
+    lx_d3d_cpu_polygon(s_back, poly, 0, 0, NULL);
     va = lock(s_back, &pitch);
     for (uint32_t y = 55; y < 60; y++) *pixels(va + y * pitch + 2 * 105, 2) = 0x07E0;
     com(s_back, S_UNLOCK, 2, 0u);
@@ -1351,7 +1398,7 @@ static void test_hybrid(void) {
     lx_d3d_stats(&after);
     CHECK(G.reads == 0 && G.overlays == 1 && after.cpu_polygons == before.cpu_polygons + 1 && G.overlay.x >= 100 && G.overlay.x + (int32_t)G.overlay.w <= 121,
           "a polygon the game rasterises reaches the GPU without a readback (%u reads, %d..%d)", G.reads, G.overlay.x, G.overlay.x + (int)G.overlay.w);
-    lx_d3d_cpu_polygon(s_back, poly, 0, 1);
+    lx_d3d_cpu_polygon(s_back, poly, 0, 1, NULL);
     va = lock(s_back, &pitch);
     CHECK(G.reads == 1 && *pixels(va + 60 * pitch + 2 * 110, 2) == 0x4321, "one that reads what is under it gets its box");
     com(s_back, S_UNLOCK, 2, 0u);
@@ -1421,6 +1468,8 @@ static void test_gpu_polygon(void) {
     CHECK(va && pitch >= W * 2, "the back buffer's pitch (%u)", pitch);
 
     triangle(&p, 10.0f, 10.0f, 4u * pitch + 2u * 8u);
+    p.depth_test = 1;
+    p.depth[1] = 0.25f;
     G.poly_prepares = G.poly_draws = 0;
     lx_d3d_stats(&before);
     CHECK(lx_d3d_texture_polygon_prepare(s_back, &p) == GPU_POLYGON_READY && G.poly_prepares == 1, "an unlocked screen takes the polygon");
@@ -1428,11 +1477,12 @@ static void test_gpu_polygon(void) {
           "its vertices reach the renderer in the surface's pixels (%.1f, %.1f)", G.poly.x[0], G.poly.y[0]);
     CHECK(lx_d3d_texture_polygon(s_back, &p) == 1 && G.poly_draws == 1 && G.poly.plane[3][0] == 18.0f && G.poly.plane[3][1] == 14.0f,
           "and its planes' origin with them (%.1f, %.1f)", G.poly.plane[3][0], G.poly.plane[3][1]);
+    CHECK(G.poly.depth_test && G.poly.depth[1] == 0.25f, "its depth reaches the renderer as it is");
     lx_d3d_stats(&after);
     CHECK(after.gpu_polygons == before.gpu_polygons + 1, "counted as a GPU polygon");
     CHECK(lx_d3d_texture_polygon(s_back, &p) == 0 && G.poly_draws == 1, "one draw per preparation");
 
-    lx_d3d_cpu_polygon(s_back, cpu_box, 0, 0);
+    lx_d3d_cpu_polygon(s_back, cpu_box, 0, 0, NULL);
     va = lock(s_back, &pitch);
     for (uint32_t y = 205; y < 210; y++) *pixels(va + y * pitch + 2 * 305, 2) = 0x07E0;
     triangle(&p, 295.0f, 195.0f, 0);
@@ -1455,6 +1505,156 @@ static void test_gpu_polygon(void) {
     CHECK(lx_d3d_texture_polygon_prepare(s_z, &p) == GPU_POLYGON_NO_TARGET, "a surface that is no target refuses it");
     p.count = 2;
     CHECK(lx_d3d_texture_polygon_prepare(s_back, &p) == GPU_POLYGON_NO_RESOURCES, "so does a polygon of two vertices");
+    draw();
+}
+
+/* The depth a software polygon carries to the GPU: its 16-bit codes, the pixels its outline gives them to, and the texels
+ * that hold both. */
+static void test_polygon_shapes(void) {
+    enum { SW = 61, SH = 40 };
+    static uint16_t codes[SW * SH];
+    const d3dt_rect_t all = { 10, 5, 10 + SW, 5 + SH }, over = { 30, 20, 34, 24 };
+    const float x[4] = { 12.0f, 60.0f, 50.0f, 20.0f }, y[4] = { 8.0f, 14.0f, 40.0f, 36.0f };
+    float depth[4], many[TSYNC_SHAPE_VERTICES + 1u] = { 0 };
+    uint32_t texels[3] = { 0xFF00FF00u, 0u, 0xFFFF0000u };
+    const uint16_t texel_codes[3] = { 0xF000, 0xF000, TSYNC_DEPTH_PASS };
+    tsync_shape_t shapes[2];
+    unsigned unordered = 0, wrong_inside = 0, wrong_outside = 0, inside = 0, outside = 0, wrong_over = 0, wrong_near = 0;
+    CHECK(tsync_depth_code(0.25f) == 0xF000 && tsync_depth_code(0.75f) == 0xFC00, "the codes the shaders decode (%04X, %04X)",
+          tsync_depth_code(0.25f), tsync_depth_code(0.75f));
+    CHECK(tsync_depth_code(0.0f) == 1 && tsync_depth_code(-1.0f) == 1 && tsync_depth_code(1.0f) == 0xFFFE && tsync_depth_code(2.0f) == 0xFFFE &&
+              tsync_depth_decode(TSYNC_DEPTH_PASS) == 1.0f,
+          "depths outside the range stay in it, below the one that always passes");
+    for (uint32_t c = 1; c < 0xFFFEu; c++)
+        unordered += tsync_depth_code(tsync_depth_decode((uint16_t)c)) != c || !(tsync_depth_decode((uint16_t)c) < tsync_depth_decode((uint16_t)(c + 1u)));
+    CHECK(!unordered, "every code is its own depth and nearer than the one before (%u are not)", unordered);
+
+    for (int i = 0; i < 4; i++) depth[i] = 0.2f + 0.004f * x[i] + 0.002f * y[i];
+    CHECK(tsync_shape_make(&shapes[0], &all, x, y, depth, 4) && shapes[0].count == 4, "a polygon with depth");
+    tsync_shape_codes(codes, &all, shapes, 1);
+    for (int row = 0; row < SH; row++)
+        for (int col = 0; col < SW; col++) {
+            const double px = col + 10.5, py = row + 5.5, want = 0.2 + 0.004 * px + 0.002 * py;
+            const uint16_t code = codes[row * SW + col];
+            double edge = 1e9;
+            for (int i = 0; i < 4; i++) {
+                const double dx = (double)x[(i + 1) & 3] - x[i], dy = (double)y[(i + 1) & 3] - y[i];
+                const double d = (dx * (py - y[i]) - dy * (px - x[i])) / sqrt(dx * dx + dy * dy);
+                if (d < edge) edge = d;
+            }
+            if (edge > 0.75) {
+                const double got = tsync_depth_decode(code);
+                inside++;
+                wrong_inside += code == TSYNC_DEPTH_PASS || got < want - 1e-5 || got > want + 4e-4;
+            } else if (edge < -4.0) {
+                outside++;
+                wrong_outside += code != TSYNC_DEPTH_PASS;
+            }
+        }
+    CHECK(inside > 500 && outside > 100 && !wrong_inside && !wrong_outside,
+          "the plane's depth inside the outline, rounded to the nearer, and none outside (%u of %u, %u of %u wrong)", wrong_inside, inside,
+          wrong_outside, outside);
+    CHECK(!tsync_shape_make(&shapes[1], &over, NULL, NULL, NULL, 0) && !shapes[1].count, "a box without depth");
+    tsync_shape_codes(codes, &all, shapes, 2);
+    for (int row = 15; row < 19; row++)
+        for (int col = 20; col < 24; col++) wrong_over += codes[row * SW + col] != TSYNC_DEPTH_PASS;
+    CHECK(!wrong_over && codes[15 * SW + 25] != TSYNC_DEPTH_PASS, "what is written over it later decides those pixels");
+
+    for (int i = 0; i < 4; i++) depth[i] = 0.1f + 0.1f * (x[i] - 12.0f);
+    CHECK(tsync_shape_make(&shapes[0], &all, x, y, depth, 4) && shapes[0].count == 4, "a polygon that reaches the eye");
+    tsync_shape_codes(codes, &all, shapes, 1);
+    for (int col = 6; col < 40; col++) {
+        const double want = 0.1 + 0.1 * (col + 10.5 - 12.0), got = tsync_depth_decode(codes[10 * SW + col]);
+        wrong_near += want < 0.99 ? got < want - 1e-5 || got > want + 4e-4 : codes[10 * SW + col] != 0xFFFE;
+    }
+    CHECK(!wrong_near, "has the plane's depth until a pixel reaches the limit (%u pixels wrong)", wrong_near);
+
+    depth[2] = 0.0f;
+    CHECK(!tsync_shape_make(&shapes[0], &all, x, y, depth, 4) && !shapes[0].count && shapes[0].box.right == all.right,
+          "a vertex without a depth leaves the polygon without one");
+    CHECK(!tsync_shape_make(&shapes[0], &all, many, many, many, TSYNC_SHAPE_VERTICES + 1u) && !shapes[0].count, "so do too many vertices");
+
+    tsync_depth_pack(texels, texel_codes, 3);
+    CHECK(texels[0] == 0xF00007E0u && texels[1] == 0 && texels[2] == 0xFFFFF800u, "packed texels (%08X, %08X, %08X)", texels[0], texels[1], texels[2]);
+    tsync_depth_unpack(texels, 3);
+    CHECK(texels[0] == 0xFF00FF00u && texels[1] == 0 && texels[2] == 0xFFFF0000u, "and back (%08X, %08X, %08X)", texels[0], texels[1], texels[2]);
+}
+
+static void fill_pixels(uint32_t va, uint32_t pitch, uint32_t left, uint32_t top, uint32_t right, uint32_t bottom, uint16_t colour) {
+    for (uint32_t y = top; y < bottom; y++)
+        for (uint32_t x = left; x < right; x++) *pixels(va + y * pitch + 2u * x, 2) = colour;
+}
+
+/* A renderer that tests software polygons against the scene's depth takes their pixels with the depth of the polygon that
+ * wrote them; pixels of nothing with a depth go as before. */
+static void test_polygon_depth(void) {
+    const long box[4] = { 100, 50, 201, 151 }, label[4] = { 120, 60, 126, 66 };
+    const lx_polygon_shape_t shape = { 3, { 100.0f, 200.0f, 100.0f }, { 50.0f, 50.0f, 150.0f }, { 0.5f, 0.25f, 0.5f } };
+    lx_polygon_shape_t flat = shape;
+    lx_gpu_ops_t ops = k_ops;
+    uint32_t pitch = 0, va;
+    float got;
+    ops.overlay_depth = g_overlay_depth;
+    CHECK(!lx_d3d_polygon_depth(), "a renderer without the operation tests nothing");
+    lx_d3d_set_gpu(&ops);
+    CHECK(lx_d3d_polygon_depth(), "one with it does");
+    clear_all(0xFF0000FFu);
+    draw();
+
+    G.overlays = G.depth_overlays = 0;
+    lx_d3d_cpu_polygon(s_back, box, 0, 0, &shape);
+    va = lock(s_back, &pitch);
+    CHECK(va != 0, "the polygon's raster is locked");
+    if (!va) return;
+    fill_pixels(va, pitch, 110, 60, 130, 70, 0x07E0);
+    lx_d3d_cpu_polygon(s_back, label, 0, 0, NULL);
+    fill_pixels(va, pitch, 120, 60, 126, 66, 0xF800);
+    com(s_back, S_UNLOCK, 2, 0u);
+    lx_d3d_cpu_polygon_done();
+    draw();
+    got = tsync_depth_decode((uint16_t)(overlay_at(115, 65) >> 16));
+    CHECK(G.depth_overlays == 1 && G.overlays == 0, "the run's pixels go with their depth (%u with, %u without)", G.depth_overlays, G.overlays);
+    CHECK((overlay_at(115, 65) & 0xFFFFu) == 0x07E0 && got > 0.4612f && got < 0.4615f, "the pixel and its polygon's depth there (%08X, %f)",
+          overlay_at(115, 65), (double)got);
+    CHECK(overlay_at(122, 63) == 0xFFFFF800u, "a polygon without depth drawn over it always passes (%08X)", overlay_at(122, 63));
+    CHECK(overlay_at(109, 65) == 0, "nothing where nothing was written (%08X)", overlay_at(109, 65));
+
+    for (int pass = 0; pass < 4; pass++) {
+        static const char* const k_why[4] = { "the renderer refuses it", "the polygon has no depth", "a vertex has none", "there are too many polygons" };
+        const lx_polygon_shape_t* with = pass == 1 ? NULL : pass == 2 ? &flat : &shape;
+        flat.depth[1] = 0.0f;
+        G.refuse_depth = pass == 0;
+        G.overlays = G.depth_overlays = 0;
+        lx_d3d_cpu_polygon(s_back, box, 0, 0, with);
+        va = lock(s_back, &pitch);
+        fill_pixels(va, pitch, 110, 60, 130, 70, 0x07E0);
+        for (int i = 0; pass == 3 && i < 1100; i++) lx_d3d_cpu_polygon(s_back, box, 0, 0, with);
+        com(s_back, S_UNLOCK, 2, 0u);
+        lx_d3d_cpu_polygon_done();
+        draw();
+        CHECK(G.overlays == 1 && G.depth_overlays == 0 && overlay_at(115, 65) == d3dt_rgb565_to_bgra(0x07E0), "drawn over everything when %s (%08X)",
+              k_why[pass], overlay_at(115, 65));
+    }
+    G.refuse_depth = 0;
+    lx_d3d_set_gpu(&k_ops);
+}
+
+/* The game's WM_PAINT handler draws a scene and never shows it, and the game clears only after a Flip. */
+static void test_unpresented_paint(void) {
+    const uint32_t at = scratch(16), r[4] = { 0, 0, W, H };
+    unsigned long long draws;
+    unsigned clears;
+    CHECK(clear_all(0xFF102030u) == OK, "the frame's clear");
+    gp_copy_out(at, r, sizeof r);
+    CHECK(com(s_vp, VP_CLEAR2, 7, 1u, at, 2u, 0u, f2u(0.5f), 0u) == OK && G.clear_z == 0.5f, "a clear of the depth alone");
+    clears = G.clears;
+    draws = lx_d3d_paint_begin();
+    CHECK(!lx_d3d_paint_end(draws) && G.clears == clears, "a WM_PAINT that draws nothing changes nothing");
+    draws = lx_d3d_paint_begin();
+    draw();
+    G.clear_argb = 0;
+    CHECK(lx_d3d_paint_end(draws) && G.clears == clears + 1 && G.clear_argb == 0xFF102030u && G.clear_depth && G.clear_z == 0.0f,
+          "one that draws leaves the target as the frame's clear did (%08X, depth %f)", G.clear_argb, (double)G.clear_z);
     draw();
 }
 
@@ -1742,7 +1942,7 @@ static void test_terrain_restore(void) {
     whole_state = g_terrain_state;
     state(RS_ZWRITE, 0);
     blend(1);
-    lx_d3d_cpu_polygon(s_back, box, 0, 0);
+    lx_d3d_cpu_polygon(s_back, box, 0, 0, NULL);
     va = lock(s_back, &pitch);
     CHECK(va != 0, "the software polygon's raster is locked");
     if (!va) return;
@@ -1754,7 +1954,7 @@ static void test_terrain_restore(void) {
               !whole_state.alpha_blend && g_terrain_state.z_write == whole_state.z_write &&
               g_terrain_state.alpha_blend == whole_state.alpha_blend,
           "with the whole mesh's states, not the software polygon's");
-    lx_d3d_cpu_polygon(s_back, box, 0, 0); /* the next polygon of the run announces its box before it writes, as raster_lock does */
+    lx_d3d_cpu_polygon(s_back, box, 0, 0, NULL); /* the next polygon of the run announces its box before it writes, as raster_lock does */
     *pixels(va + 180 * pitch + 2 * 230, 2) = 0xF800;
     com(s_back, S_UNLOCK, 2, 0u);
     lx_d3d_cpu_polygon_done();
@@ -2043,7 +2243,7 @@ static uint64_t restore_frame(const real_scene_t* s, const terrain_fixture_t* f,
     real_draws(s, 40, 100000, 0);
     *drawn = lx_d3d_draw_terrain(s_dev, &f->mesh, &whole);
     real_draws(s, 20, 100000, 0);
-    lx_d3d_cpu_polygon(s_back, box, 0, 0);
+    lx_d3d_cpu_polygon(s_back, box, 0, 0, NULL);
     va = lock(s_back, &pitch);
     for (uint32_t y = 50; va && y < 190; y++)
         for (uint32_t x = 70; x < 250; x++) *pixels(va + y * pitch + 2 * x, 2) = 0x07E0;
@@ -2794,6 +2994,8 @@ static void test_parked_textures(void) {
 
 int main(void) {
     if (!harness_start()) return 2;
+    CHECK(lx_replay_requested(), "the replay thread is asked for without any variable");
+    lx_replay_enable(0); /* test_replay_thread and test_replay_real turn it on */
     s_at = g_scratch + 0x1000;
     s_out = scratch(16);
     make_window();
@@ -2820,6 +3022,9 @@ int main(void) {
     test_hybrid();
     test_text_dc();
     test_gpu_polygon();
+    test_polygon_shapes();
+    test_polygon_depth();
+    test_unpresented_paint();
     test_draw_cost();
     test_batched_equals_direct(&k_guest_ops);
     test_batched_equals_direct(&k_tl_ops);

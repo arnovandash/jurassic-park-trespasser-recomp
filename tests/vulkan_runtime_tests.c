@@ -449,7 +449,9 @@ static void test_color_key(rig_t* g) {
     begin_frame(g, 0xFF0000FFu);
     draw_quad(g, 0, 0, W, H, 0.5f, 0xFFFFFFFFu, 0xFF000000u);
     CHECK(end_frame(g), "colour-key off frame");
-    CHECK(near_rgb(px(g, 8, 32), 0, 0, 0, 4), "with the key disabled the keyed texel keeps its colour");
+    CHECK(near_rgb(px(g, 8, 32), 255, 0, 0, 4),
+          "with the key disabled a keyed texel is drawn in its neighbours' colour, as the transparent fill leaves it (got %u,%u,%u)",
+          px(g, 8, 32)[0], px(g, 8, 32)[1], px(g, 8, 32)[2]);
     g->dev.texture = NULL;
     tex_free(&t);
 }
@@ -1369,6 +1371,41 @@ static void test_gpu_texture_polygons(rig_t* g) {
             if (!near_rgb(px(g, x, y), want[0], want[1], want[2], 0)) bump_exact = 0;
         }
     CHECK(bump_exact, "every bump pixel is the CLUT row the table picks for its angle");
+
+    /* Gouraud: 8-bit texels through the CLUT row a trapezoid's plane gives each pixel (tgpu_shade_row) */
+    {
+        static uint16_t shade_clut[4 * 256];
+        int shade_exact = 1;
+        for (int i = 0; i < 4 * 256; i++)
+            shade_clut[i] = poly_rgb565((unsigned)((i >> 8) * 80), (unsigned)(i & 255), (unsigned)(255 - (i & 255)));
+        p.kind = GPU_POLYGON_GOURAUD;
+        p.texels = texels;
+        p.texel_bytes = sizeof texels;
+        p.clut = shade_clut;
+        p.clut_entries = 256;
+        p.bump_table = NULL;
+        p.light_theta = 0;
+        begin_frame(g, 0xFF000000u);
+        CHECK(ops()->texture_polygon_prepare(&g->target, &p) == GPU_POLYGON_READY, "a Gouraud polygon is accepted");
+        p.clut_entries = 4 * 256;
+        p.shades = 1;
+        memset(p.shade, 0, sizeof p.shade);
+        p.shade[0][0][1] = 47.0f;
+        p.shade[0][1][0] = p.shade[0][1][1] = 48.0f;
+        p.shade[0][2][0] = 0.5f;
+        p.shade[0][2][1] = 0.07f;
+        CHECK(ops()->texture_polygon(&g->target, &p) == 1, "and drawn");
+        CHECK(end_frame(g), "Gouraud frame presented");
+        for (int y = 8; y < 56; y++)
+            for (int x = 8; x < 56; x++) {
+                unsigned qx = (unsigned)(x - 8), qy = (unsigned)(y - 8);
+                unsigned row = tgpu_shade_row(&p.shade[0][0][0], 1, 3, (float)qx, (float)qy);
+                uint8_t want[3];
+                poly_expected(shade_clut[row * 256u + texels[((qy * 64u) + (qx & 63u)) & 0xFFFu]], want);
+                if (!near_rgb(px(g, x, y), want[0], want[1], want[2], 0)) shade_exact = 0;
+            }
+        CHECK(shade_exact, "every Gouraud pixel is its texel in the CLUT row of its trapezoid");
+    }
 }
 
 

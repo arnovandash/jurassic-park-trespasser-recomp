@@ -299,9 +299,10 @@ const char* readback_reason_name(readback_reason_t reason);
 /* The pixels a rasterised polygon can write: its screen vertices' bounds widened by margin, inside width x height;
  * 0 when nothing is left or a coordinate is not finite. */
 /* The 1.0.116 functions that lock the screen for the colour-keyed primitives (DrawPolygon features 0x1C, 0x11C, 0x0C,
- * 0x10C), the lit-texture primitive (0x06) and the walkers only they call. Their spans (SelfMod 0x00640D60, 0x0063F850,
- * 0x0063DA50, 0x0063C5F0, 0x0063F360) skip texel 0 and only store; 0x0063E900 stores a Gouraud-lit texel; 0x0063F5E0 stores a lit texel. Their index, or -1. */
-#define CPU_POLYGON_STORE_ONLY_CALLERS 19
+ * 0x10C and their lit ones, linear 0x005705D0 and perspective 0x00572560), the lit-texture primitive (0x06) and the walkers
+ * only they call. Their spans (SelfMod 0x00640D60, 0x0063F850, 0x0063DA50, 0x0063C5F0, 0x0063F360, 0x0063DE90) skip texel 0
+ * and only store; 0x0063E900 stores a Gouraud-lit texel; 0x0063F5E0 stores a lit texel. Their index, or -1. */
+#define CPU_POLYGON_STORE_ONLY_CALLERS 24
 int cpu_polygon_store_only_caller(uint32_t caller);
 /* The SelfMod span a CPU polygon's primitive or walker ends in (1.0.116), 0 when it is not one of the known ones. */
 uint32_t cpu_polygon_span(uint32_t caller);
@@ -428,7 +429,8 @@ int safemode_prompt_args(uint32_t func, uint32_t type, uint32_t title_id, uint32
 uint32_t icall_ring_caller(const uint32_t* targets, const uint32_t* from, uint32_t next, unsigned size,
                            const uint32_t* wrappers, unsigned wrapper_count);
 
-/* Engine limits lifted with Direct3D 11 (engine_limits.c). The ENGINE_ values below are World Detail Standard's. */
+/* Engine limits lifted with Direct3D 11 (engine_limits.c). The ENGINE_ values below are World Detail Standard's
+ * where the processor draws the game's meshes. */
 #define ENGINE_CULL_SCALE_ORIGINAL 1.25f /* render quality 4 */
 #define ENGINE_CULL_MAX_ORIGINAL 900.0f
 #define ENGINE_CULL_MIN 20.0f
@@ -448,8 +450,7 @@ float engine_far_clip_limit(float level_far_clip);
  * spans more than ENGINE_IMPOSTOR_SWITCH_PX on screen (the 256 px impostor, never magnified when it takes over),
  * within the min/max distances and never nearer than 1998's. An impostor goes back to 3D only once it spans
  * ENGINE_IMPOSTOR_RETURN_PX, so an object at the switch distance does not rebuild its impostor every few frames.
- * A mesh that is not hardware-able is drawn by the CPU into the Direct3D frame, so it and every group holding one keep
- * the 1998 distance. The minimum scales with the threshold (25 m at 256 px). */
+ * The minimum scales with the threshold (25 m at 256 px). */
 #define ENGINE_CACHE_DISTANCE_ORIGINAL 15.0f
 #define ENGINE_IMPOSTOR_SWITCH_PX 256.0f
 #define ENGINE_IMPOSTOR_RETURN_PX 288.0f
@@ -473,6 +474,9 @@ typedef struct {
     unsigned scene_heap_scale, terrain_heap_scale;
 } world_detail_t;
 const world_detail_t* world_detail_params(int level);
+/* The graphics card draws the game's meshes this session: Standard keeps objects 3D as far as High and never changes their
+ * model. Set before engine_world_detail_set. */
+void engine_world_detail_set_gpu_meshes(int on);
 /* The session's level (heap sizes) and the effective one (distances, impostors), which a capacity fallback lowers. */
 void engine_world_detail_set(int level);
 void engine_world_detail_lower(int level);
@@ -496,12 +500,11 @@ float engine_return_3d_distance(float radius, float pixels_per_metre, float cach
 #define VTABLE_TERRAIN_OBJECT GVA(0x0064CEA8)
 typedef enum { ENGINE_PART_SPATIAL, ENGINE_PART_STATIC, ENGINE_PART_ENTITY } engine_part_kind_t;
 engine_part_kind_t engine_partition_kind(uint32_t vtable);
-/* The fMinDistanceToCache to store for one bShouldCache call, which multiplies it by the CacheMul again. Only static
- * objects and spatial groups get the modern distance; entities and meshes the CPU draws keep 1998's. */
-float engine_cache_min_distance(int modern, int software, engine_part_kind_t kind, float radius, float pixels_per_metre,
-                                float cache_mul);
-float engine_cache_min_distance_held(int modern, int software, engine_part_kind_t kind, float radius,
-                                     float pixels_per_metre, float cache_mul, int impostor_now);
+/* The fMinDistanceToCache to store for one bShouldCache call, which multiplies it by the CacheMul again. Entities keep
+ * 1998's where World Detail leaves them so. */
+float engine_cache_min_distance(int modern, engine_part_kind_t kind, float radius, float pixels_per_metre, float cache_mul);
+float engine_cache_min_distance_held(int modern, engine_part_kind_t kind, float radius, float pixels_per_metre,
+                                     float cache_mul, int impostor_now);
 /* Stored instead when the object a partition belongs to stays 3D this frame: every part of it stays 3D too. */
 #define ENGINE_CACHE_DISTANCE_NEVER 1e30f
 float engine_projected_pixels(float radius, float distance_sqr, float pixels_per_metre);

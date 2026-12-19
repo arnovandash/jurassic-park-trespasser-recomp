@@ -49,6 +49,7 @@ const lx_gpu_ops_t* lx_d3d_gpu(void) { return s_gpu; }
 static int (*s_draw_skip)(uint32_t type, uint32_t fvf, uint32_t vertices_va, uint32_t count);
 void lx_d3d_set_draw_skip(int (*skip)(uint32_t type, uint32_t fvf, uint32_t vertices_va, uint32_t count)) { s_draw_skip = skip; }
 int lx_d3d_hardware(void) { return s_gpu && s_gpu->available(); }
+int lx_d3d_draws_meshes(void) { return lx_d3d_hardware() && s_gpu->mesh_draw && s_gpu->shade_fog; }
 const char* d3dr_name(void) { return s_gpu ? s_gpu->name : "Software"; }
 void lx_d3d_set_fog_sync(int (*sync)(uint32_t* color)) { s_fog_sync = sync; }
 
@@ -191,7 +192,7 @@ static void log_vertex_shading(void) {
     if (!vertex_shade_enabled()) return;
     vertex_shade_stats(&s);
     lx_log("d3d",
-           "experimental GPU shading: %llu polygons (%llu vertices) left to the vertex shader, %llu vertices computed on the "
+           "GPU shading: %llu polygons (%llu vertices) left to the vertex shader, %llu vertices computed on the "
            "processor after all, %llu scales out of range, %llu table-full, %u materials; fog in the shader from %u tables, "
            "%llu vertices left to the processor for fog",
            s.polygons, s.vertices, s.expanded_vertices, s.out_of_range, s.table_full, s.materials, s.fog_tables, s.fog_refused);
@@ -941,9 +942,13 @@ static uint64_t dv_GetTexture(const uint32_t* a, void* u) {
     RET(LX_D3D_OK);
 }
 
+uint32_t (*lx_d3d_texture_picture)(uint32_t picture);
+
 static uint64_t dv_SetTexture(const uint32_t* a, void* u) {
-    int slot = a[2] ? lx_ddraw_texture_from(a[2]) : -1, old;
+    const uint32_t picture = a[2] && lx_d3d_texture_picture ? lx_d3d_texture_picture(a[2]) : a[2];
+    int slot = a[2] ? lx_ddraw_texture_from(picture) : -1, old;
     DEVICE("SetTexture");
+    if (slot < 0 && picture != a[2]) slot = lx_ddraw_texture_from(a[2]);
     if (a[1] >= LX_D3D_STAGES || (a[2] && slot < 0)) RET(LX_DDERR_INVALIDPARAMS);
     old = dev->texture[a[1]];
     if (slot == old) return LX_D3D_OK;

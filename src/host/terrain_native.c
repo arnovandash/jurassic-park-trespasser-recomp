@@ -17,6 +17,8 @@
 #define TN_BIN_SIDE 256u
 #define TN_ROW 1024u
 #define TN_LIGHT_UNSET 0xFFu
+#define TN_MOVING_TILE 32u
+#define TN_MOVING_SIDE (TN_GRID_SIDE_MAX / TN_MOVING_TILE)
 #define TN_TILE_SLACK (1.0 / 1024.0)
 #define TN_TRIANGLE_TABLE_MOST 16384u /* the triangle map is one texture: its height is the largest side D3D11 allows */
 
@@ -51,6 +53,8 @@ struct terrain_native {
     uint32_t base_texels;
     unsigned long long light_updates;
     uint32_t uploaded;
+    uint32_t moving;
+    uint16_t moving_texels[TN_MOVING_SIDE * TN_MOVING_SIDE]; /* texels a moving shadow still darkens, by tile */
     jpt_terrain_materials_t view;
 };
 
@@ -459,6 +463,8 @@ int terrain_native_static(terrain_native_t* n, const jpt_wtd_mesh_t* mesh, const
         n->light[2u * i + 1u] = 0;
     }
     free(grid);
+    n->moving = 0;
+    memset(n->moving_texels, 0, sizeof n->moving_texels);
     n->generated = n->lit = 1;
     n->reserved = reserved;
     n->view.revision = ++n->revision;
@@ -466,6 +472,28 @@ int terrain_native_static(terrain_native_t* n, const jpt_wtd_mesh_t* mesh, const
     return 1;
 fail:
     free(grid);
+    return 0;
+}
+
+static uint16_t* moving_tile(terrain_native_t* n, uint32_t x, uint32_t y) {
+    return &n->moving_texels[y / TN_MOVING_TILE * TN_MOVING_SIDE + x / TN_MOVING_TILE];
+}
+
+int terrain_native_moving(const terrain_native_t* n, int x0, int y0, int size) {
+    int64_t c0, c1, r0, r1;
+    if (!n || !n->moving || size <= 0) return 0;
+    c0 = ((int64_t)x0 - n->qx0) * n->side / n->qsize;
+    r0 = ((int64_t)y0 - n->qy0) * n->side / n->qsize;
+    c1 = ((int64_t)x0 + size - n->qx0) * n->side / n->qsize;
+    r1 = ((int64_t)y0 + size - n->qy0) * n->side / n->qsize;
+    if (c1 < 0 || r1 < 0 || c0 >= n->side || r0 >= n->side) return 0;
+    if (c0 < 0) c0 = 0;
+    if (r0 < 0) r0 = 0;
+    if (c1 >= n->side) c1 = n->side - 1;
+    if (r1 >= n->side) r1 = n->side - 1;
+    for (uint32_t y = (uint32_t)r0 / TN_MOVING_TILE; y <= (uint32_t)r1 / TN_MOVING_TILE; ++y)
+        for (uint32_t x = (uint32_t)c0 / TN_MOVING_TILE; x <= (uint32_t)c1 / TN_MOVING_TILE; ++x)
+            if (n->moving_texels[y * TN_MOVING_SIDE + x]) return 1;
     return 0;
 }
 
@@ -520,6 +548,13 @@ void terrain_native_light(terrain_native_t* n, int x0, int y0, int size, const u
             }
             const uint8_t delta = base > light ? (uint8_t)((base - light) * 255u / 31u) : 0;
             if (n->light[2u * at + 1u] != delta) {
+                if (!delta) {
+                    --*moving_tile(n, (uint32_t)cx, (uint32_t)cy);
+                    --n->moving;
+                } else if (!n->light[2u * at + 1u]) {
+                    ++*moving_tile(n, (uint32_t)cx, (uint32_t)cy);
+                    ++n->moving;
+                }
                 n->light[2u * at + 1u] = delta;
                 changed = 1;
             }

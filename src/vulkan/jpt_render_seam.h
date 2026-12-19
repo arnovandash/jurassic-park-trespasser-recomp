@@ -177,7 +177,8 @@ static inline int jpt_terrain_page_valid(const jpt_terrain_page_t* p) {
 /* One range of the terrain mesh drawn as the guest's terrain batch would draw it (sub_005203F0, sub_0055D8B0):
  * camera = transform * (qx, qy, h, 1) with columns x, y, h, translation; then in legacy pixels
  * sx = x / y * projection[0] + projection[1] + offset[0], sy = z / y * projection[2] + projection[3] + offset[1],
- * rhw = projection[4] / y, sz = min(rhw, depth_cap) * depth_scale; fog alpha from the vertex_shade fog table fog_slot
+ * rhw = projection[4] / y and its depth rhw * depth_scale, limited to 1 a pixel (to depth_cap a vertex on a Vulkan
+ * device without depth clamp); fog alpha from the vertex_shade fog table fog_slot
  * at y. The first clip_count planes keep a point where edge[0] * x + edge[1] * z + edge[2] * y + edge[3] >= 0.
  * keep_depth: tested against the depth buffer without writing it, and shaded for ambient occlusion as the ground it
  * draws again. */

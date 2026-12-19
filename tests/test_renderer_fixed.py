@@ -49,10 +49,19 @@ class RendererFixed(unittest.TestCase):
         branch = branch[:branch.index("return 1;")]
         self.assertIn("d3dr_hardware() ? 1 : 0", branch)
 
-    def test_stable_terrain_switch_is_not_compiled_out(self):
-        text = (HOST / "stable_terrain.c").read_text(encoding="utf-8")
-        code = "\n".join(line for line in text.splitlines() if not line.lstrip().startswith("#"))
-        self.assertEqual(code.count("JPT_STABLE_TERRAIN_DEFAULT"), 1)
+    def test_players_get_the_paths_the_development_run_has(self):
+        """No renderer path depends on the build configuration or on a variable that tools/build.ps1 -Run sets."""
+        for build in (ROOT / "CMakeLists.txt", ROOT / "cmake" / "JptLinux.cmake"):
+            self.assertNotRegex(build.read_text(encoding="utf-8"), r"CONFIG:\w+>+:JPT_\w*(?:DEFAULT|TEST_RELEASE)", build.name)
+        run = (ROOT / "tools" / "build.ps1").read_text(encoding="utf-8-sig")
+        self.assertNotRegex(run, r"JPT_(?:GPU_SHADE|REPLAY_THREAD|STABLE_TERRAIN)")
+        for path, name in ((HOST / "stable_terrain.c", "JPT_STABLE_TERRAIN"),
+                           (ROOT / "src" / "linux" / "linux_boot.c", "JPT_GPU_SHADE"),
+                           (ROOT / "src" / "linux" / "linux_replay.c", "JPT_REPLAY_THREAD")):
+            text = path.read_text(encoding="utf-8")
+            use = text[text.index(f'getenv("{name}")'):][:160]
+            self.assertIn("v[0] == '0'", use, f"{name} turns its path off, and only that")
+            self.assertNotIn("v[0] == '1'", use, f"{name} must not be needed to turn its path on")
 
 
 if __name__ == "__main__":

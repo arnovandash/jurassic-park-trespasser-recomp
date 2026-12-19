@@ -70,7 +70,7 @@ void main() {
     float sxy = (x * in_proj.x + y * in_proj.y) * scale.x, syy = (z * in_proj.z + y * in_proj.w) * scale.y;
     float w = y / k;
     gl_Position = vec4(((sxy + 0.5 * y) * pc.target.z * 2.0 - y) / k, ((syy + 0.5 * y) * pc.target.w * 2.0 - y) / k,
-                       min(1.0, in_depth.y * max(w, in_depth.z / k)) * in_extra.x, w);
+                       (pc.draw_u.w != 0u ? 1.0 : min(1.0, in_depth.y * max(w, in_depth.z / k))) * in_extra.x, w);
     gl_ClipDistance[0] = y - in_depth.z;
     gl_ClipDistance[1] = in_depth.w - y;
     vec4 c = vec4(x, z, y, 1.0);

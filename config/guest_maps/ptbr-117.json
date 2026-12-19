@@ -43,7 +43,7 @@
    "to": "0040E810",
    "function": "0040E4D0",
    "via": "hash",
-   "where": "src/host/host_policy.h:337"
+   "where": "src/host/host_policy.h:338"
   },
   "0040FD80": {
    "class": "identical",
@@ -775,28 +775,28 @@
    "to": "0045D490",
    "function": "00477A40",
    "via": "hash",
-   "where": "src/host/engine_limits.c:35"
+   "where": "src/host/engine_limits.c:36"
   },
   "00477B30": {
    "class": "identical",
    "to": "0045D570",
    "function": "00477B30",
    "via": "hash",
-   "where": "src/host/engine_limits.c:37"
+   "where": "src/host/engine_limits.c:38"
   },
   "00477E00": {
    "class": "identical",
    "to": "0045D840",
    "function": "00477E00",
    "via": "hash",
-   "where": "src/host/engine_limits.c:33"
+   "where": "src/host/engine_limits.c:34"
   },
   "00478A30": {
    "class": "identical",
    "to": "0045E470",
    "function": "00478A30",
    "via": "hash",
-   "where": "src/host/engine_limits.c:38"
+   "where": "src/host/engine_limits.c:39"
   },
   "00478D10": {
    "class": "identical",
@@ -817,7 +817,14 @@
    "to": "0045F2F0",
    "function": "00479890",
    "via": "hash",
-   "where": "src/host/mesh_draw.h:59"
+   "where": "src/host/mesh_draw.h:65"
+  },
+  "00485390": {
+   "class": "identical",
+   "to": "00464A10",
+   "function": "00485390",
+   "via": "hash",
+   "where": "src/host/scene_walk.c:22"
   },
   "00487300": {
    "class": "identical",
@@ -852,7 +859,7 @@
    "to": "00470EA0",
    "function": "00492200",
    "via": "hash",
-   "where": "src/host/engine_limits.c:24"
+   "where": "src/host/engine_limits.c:25"
   },
   "00492730": {
    "class": "decided",
@@ -869,6 +876,13 @@
    "via": "hash",
    "where": "src/host/lift_hook_list.h:31"
   },
+  "0049CE90": {
+   "class": "identical",
+   "to": "0047BDA0",
+   "function": "0049CE90",
+   "via": "hash",
+   "where": "src/host/main.c:919"
+  },
   "0049E530": {
    "class": "identical",
    "to": "0047D760",
@@ -876,12 +890,19 @@
    "via": "hash",
    "where": "src/host/guest_override_list.h:53"
   },
+  "0049F3D0": {
+   "class": "identical",
+   "to": "0047E780",
+   "function": "0049F3D0",
+   "via": "hash",
+   "where": "src/host/guest_override_list.h:54"
+  },
   "0049FB30": {
    "class": "identical",
    "to": "0047EED0",
    "function": "0049FB30",
    "via": "hash",
-   "where": "src/host/guest_override_list.h:54"
+   "where": "src/host/guest_override_list.h:55"
   },
   "0049FD3E": {
    "class": "identical",
@@ -902,7 +923,14 @@
    "to": "00481900",
    "function": "004A24B0",
    "via": "hash",
-   "where": "src/host/engine_limits.c:34"
+   "where": "src/host/engine_limits.c:35"
+  },
+  "004A7310": {
+   "class": "identical",
+   "to": "0048B730",
+   "function": "004A7310",
+   "via": "hash",
+   "where": "src/host/scene_walk.c:23"
   },
   "004CCCE0": {
    "class": "identical",
@@ -923,7 +951,7 @@
    "to": "004B57E0",
    "function": "004CE2E0",
    "via": "hash",
-   "where": "src/host/mesh_draw.h:60"
+   "where": "src/host/mesh_draw.h:66"
   },
   "004DDEFD": {
    "class": "absent",
@@ -1014,14 +1042,14 @@
    "to": "004BE780",
    "function": "004EDFA0",
    "via": "call",
-   "where": "src/host/guest_override_list.h:55"
+   "where": "src/host/guest_override_list.h:56"
   },
   "004F0960": {
    "class": "absent",
    "category": "NO_EQUIVALENT",
    "evidence": "jump hand-off: byte-identical to the official 1.1 function, native",
    "was": "candidate",
-   "where": "src/host/guest_override_list.h:56"
+   "where": "src/host/guest_override_list.h:57"
   },
   "004F0C00": {
    "class": "decided",
@@ -1037,21 +1065,21 @@
    "evidence": "Pelvic_IDOF: same code with the pelvis block stride changed and fields moved (+0xE0 -> +0xE4, +0xEC -> +0xF0); the host override depends on the layout descriptor of this build",
    "was": "candidate",
    "to": "004DB0B0",
-   "where": "src/host/guest_override_list.h:57"
+   "where": "src/host/guest_override_list.h:58"
   },
   "004F8F00": {
    "class": "identical",
    "to": "004DE2C0",
    "function": "004F8F00",
    "via": "hash",
-   "where": "src/host/guest_override_list.h:58"
+   "where": "src/host/guest_override_list.h:59"
   },
   "00502970": {
    "class": "identical",
    "to": "004E9C60",
    "function": "00502970",
    "via": "hash",
-   "where": "src/host/guest_override_list.h:59"
+   "where": "src/host/guest_override_list.h:60"
   },
   "00503400": {
    "class": "identical",
@@ -1086,28 +1114,28 @@
    "to": "004ED580",
    "function": "00506270",
    "via": "hash",
-   "where": "src/host/engine_limits.c:28"
+   "where": "src/host/engine_limits.c:29"
   },
   "00506C00": {
    "class": "identical",
    "to": "004EDF10",
    "function": "00506C00",
    "via": "hash",
-   "where": "src/host/engine_limits.c:30"
+   "where": "src/host/engine_limits.c:31"
   },
   "00506EB0": {
    "class": "identical",
    "to": "004EE1C0",
    "function": "00506EB0",
    "via": "hash",
-   "where": "src/host/engine_limits.c:29"
+   "where": "src/host/engine_limits.c:30"
   },
   "005072D0": {
    "class": "identical",
    "to": "004EE5E0",
    "function": "005072D0",
    "via": "hash",
-   "where": "src/host/engine_limits.c:22"
+   "where": "src/host/engine_limits.c:23"
   },
   "0050C9C0": {
    "class": "identical",
@@ -1172,14 +1200,21 @@
    "to": "004FC3F0",
    "function": "00514FE0",
    "via": "hash",
-   "where": "src/host/engine_limits.c:32"
+   "where": "src/host/engine_limits.c:33"
   },
   "005194F0": {
    "class": "identical",
    "to": "005008D0",
    "function": "005194F0",
    "via": "hash",
-   "where": "src/host/geometry_guest.c:449"
+   "where": "src/host/geometry_guest.c:468"
+  },
+  "00519B20": {
+   "class": "identical",
+   "to": "00500FA0",
+   "function": "00519B20",
+   "via": "hash",
+   "where": "src/host/guest_override_list.h:72"
   },
   "00519B77": {
    "class": "identical",
@@ -1194,6 +1229,13 @@
    "function": "00519B20",
    "via": "hash",
    "where": "src/host/continuous_3d.c:149"
+  },
+  "0051A322": {
+   "class": "identical",
+   "to": "005017A2",
+   "function": "0051A322",
+   "via": "hash",
+   "where": "src/host/scene_walk.c:14"
   },
   "0051A343": {
    "class": "identical",
@@ -1228,14 +1270,22 @@
    "to": "00503540",
    "function": "0051BFE0",
    "via": "hash",
-   "where": "src/host/mesh_draw.h:58"
+   "where": "src/host/mesh_draw.h:64"
+  },
+  "0051CF90": {
+   "class": "decided",
+   "category": "PROVED_CHANGED_EQUIVALENT",
+   "evidence": "the terrain's CRenderShape::Render: same frame (7 arguments, ret 0x1C), the same test for hardware polygons ([0x006D503A], [0x006D4FB9], settings +0x3B and +0x39, shape flag 0x10000), the iterator at [ebp-0x90] and the polygon count taken back by 'dec [0x0073704C]'; the growth of the polygon arrays is inlined and registers are allocated differently",
+   "was": "candidate",
+   "to": "005045C0",
+   "where": "src/host/guest_override_list.h:73"
   },
   "0051FD90": {
    "class": "aligned",
    "to": "005073A0",
    "function": "0051FD90",
    "via": "call",
-   "where": "src/host/guest_override_list.h:71"
+   "where": "src/host/guest_override_list.h:74"
   },
   "005242C0": {
    "class": "identical",
@@ -1249,42 +1299,42 @@
    "to": "00512E60",
    "function": "0052B250",
    "via": "hash",
-   "where": "src/host/guest_override_list.h:73"
+   "where": "src/host/guest_override_list.h:76"
   },
   "0052B340": {
    "class": "identical",
    "to": "00512F50",
    "function": "0052B340",
    "via": "hash",
-   "where": "src/host/guest_override_list.h:74"
+   "where": "src/host/guest_override_list.h:77"
   },
   "0052B3B0": {
    "class": "identical",
    "to": "00512FC0",
    "function": "0052B3B0",
    "via": "hash",
-   "where": "src/host/guest_override_list.h:75"
+   "where": "src/host/guest_override_list.h:78"
   },
   "00538FD0": {
    "class": "identical",
    "to": "00520BF0",
    "function": "00538FD0",
    "via": "hash",
-   "where": "src/host/mesh_draw.h:56"
+   "where": "src/host/mesh_draw.h:62"
   },
   "00539190": {
    "class": "aligned",
    "to": "00520DB0",
    "function": "00539190",
    "via": "call",
-   "where": "src/host/mesh_draw.h:57"
+   "where": "src/host/mesh_draw.h:63"
   },
   "0053A4A0": {
    "class": "identical",
    "to": "005220B0",
    "function": "0053A4A0",
    "via": "hash",
-   "where": "src/host/guest_override_list.h:76"
+   "where": "src/host/guest_override_list.h:79"
   },
   "0053A76D": {
    "class": "identical",
@@ -1319,21 +1369,21 @@
    "to": "0052B740",
    "function": "00543830",
    "via": "hash",
-   "where": "src/host/engine_limits.c:36"
+   "where": "src/host/engine_limits.c:37"
   },
   "00547710": {
    "class": "identical",
    "to": "0052F6E0",
    "function": "00547710",
    "via": "hash",
-   "where": "src/host/engine_limits.c:31"
+   "where": "src/host/engine_limits.c:32"
   },
   "005477E0": {
    "class": "identical",
    "to": "0052F7B0",
    "function": "005477E0",
    "via": "hash",
-   "where": "src/host/engine_limits.c:23"
+   "where": "src/host/engine_limits.c:24"
   },
   "00548150": {
    "class": "identical",
@@ -1383,14 +1433,14 @@
    "evidence": "first 772 instructions identical; the catalogue ends the function earlier, its tail is a separate entry",
    "was": "candidate",
    "to": "00541210",
-   "where": "src/host/guest_override_list.h:80"
+   "where": "src/host/guest_override_list.h:83"
   },
   "0055A4E0": {
    "class": "identical",
    "to": "005424B0",
    "function": "0055A4E0",
    "via": "hash",
-   "where": "src/host/guest_override_list.h:81"
+   "where": "src/host/guest_override_list.h:84"
   },
   "0055B931": {
    "class": "identical",
@@ -1453,7 +1503,7 @@
    "to": "00545CF0",
    "function": "0055DD20",
    "via": "hash",
-   "where": "src/host/guest_override_list.h:82"
+   "where": "src/host/guest_override_list.h:85"
   },
   "0055F1D0": {
    "class": "identical",
@@ -1467,7 +1517,7 @@
    "to": "00547430",
    "function": "0055F460",
    "via": "hash",
-   "where": "src/host/guest_override_list.h:83"
+   "where": "src/host/guest_override_list.h:86"
   },
   "0055F540": {
    "class": "aligned",
@@ -1497,6 +1547,27 @@
    "via": "hash",
    "where": "src/host/cpu_polygons.c:39"
   },
+  "00569A20": {
+   "class": "identical",
+   "to": "005519D0",
+   "function": "00569A20",
+   "via": "hash",
+   "where": "src/host/gpu_polygons.c:33"
+  },
+  "005705D0": {
+   "class": "identical",
+   "to": "00558580",
+   "function": "005705D0",
+   "via": "hash",
+   "where": "src/host/host_policy.c:478"
+  },
+  "00572560": {
+   "class": "identical",
+   "to": "0055A510",
+   "function": "00572560",
+   "via": "hash",
+   "where": "src/host/host_policy.c:478"
+  },
   "0057B7B0": {
    "class": "identical",
    "to": "00563760",
@@ -1510,6 +1581,27 @@
    "function": "0057DB50",
    "via": "hash",
    "where": "src/host/cpu_polygons.c:37"
+  },
+  "005C0DE0": {
+   "class": "identical",
+   "to": "005A8D90",
+   "function": "005C0DE0",
+   "via": "hash",
+   "where": "src/host/host_policy.c:478"
+  },
+  "005C3E00": {
+   "class": "identical",
+   "to": "005ABDB0",
+   "function": "005C3E00",
+   "via": "hash",
+   "where": "src/host/host_policy.c:478"
+  },
+  "005C4930": {
+   "class": "identical",
+   "to": "005AC8E0",
+   "function": "005C4930",
+   "via": "hash",
+   "where": "src/host/host_policy.c:478"
   },
   "005F6100": {
    "class": "identical",
@@ -1565,7 +1657,7 @@
    "to": "005EECA0",
    "function": "00606630",
    "via": "hash",
-   "where": "src/host/guest_override_list.h:95"
+   "where": "src/host/guest_override_list.h:99"
   },
   "00607C10": {
    "class": "identical",
@@ -1600,14 +1692,14 @@
    "to": "005F6F70",
    "function": "0060E3F0",
    "via": "hash",
-   "where": "src/host/guest_override_list.h:97"
+   "where": "src/host/guest_override_list.h:101"
   },
   "0060FC10": {
    "class": "identical",
    "to": "005F8750",
    "function": "0060FC10",
    "via": "hash",
-   "where": "src/host/guest_override_list.h:98"
+   "where": "src/host/guest_override_list.h:102"
   },
   "00611D50": {
    "class": "identical",
@@ -1635,7 +1727,7 @@
    "to": "005FDAA0",
    "function": "00614F50",
    "via": "hash",
-   "where": "src/host/guest_override_list.h:99"
+   "where": "src/host/guest_override_list.h:103"
   },
   "00617F20": {
    "class": "identical",
@@ -1698,7 +1790,7 @@
    "to": "00634620",
    "function": "00630D90",
    "via": "hash",
-   "where": "src/host/guest_override_list.h:101"
+   "where": "src/host/guest_override_list.h:105"
   },
   "00633720": {
    "class": "identical",
@@ -1712,14 +1804,14 @@
    "to": "0063BEF0",
    "function": "00638670",
    "via": "hash",
-   "where": "src/host/guest_override_list.h:102"
+   "where": "src/host/guest_override_list.h:106"
   },
   "0063D020": {
    "class": "identical",
    "to": "00641020",
    "function": "0063D020",
    "via": "hash",
-   "where": "src/host/gpu_polygons.c:24"
+   "where": "src/host/gpu_polygons.c:28"
   },
   "0063DA50": {
    "class": "identical",
@@ -1734,6 +1826,20 @@
    "function": "0063DC60",
    "via": "hash",
    "where": "src/host/bump_spans.h:11"
+  },
+  "0063DE90": {
+   "class": "identical",
+   "to": "00641E90",
+   "function": "0063DE90",
+   "via": "hash",
+   "where": "src/host/host_policy.c:495"
+  },
+  "0063E900": {
+   "class": "identical",
+   "to": "00642900",
+   "function": "0063E900",
+   "via": "hash",
+   "where": "src/host/gpu_polygons.c:32"
   },
   "0063F360": {
    "class": "identical",
@@ -1754,7 +1860,7 @@
    "to": "006442F0",
    "function": "006402F0",
    "via": "hash",
-   "where": "src/host/gpu_polygons.c:25"
+   "where": "src/host/gpu_polygons.c:29"
   },
   "00640FE0": {
    "class": "identical",
@@ -1833,7 +1939,7 @@
    "class": "data",
    "to": "00649C34",
    "votes": 7332,
-   "where": "src/host/lift_regions.c:356"
+   "where": "src/host/gpu_polygons.c:19"
   },
   "00645C3C": {
    "class": "data",
@@ -2051,6 +2157,18 @@
    "votes": 644,
    "where": "src/host/lift_regions.c:429"
   },
+  "0064C540": {
+   "class": "data",
+   "to": "0064F7A8",
+   "votes": 35005,
+   "where": "src/host/scene_walk.c:24"
+  },
+  "0064C818": {
+   "class": "data",
+   "to": "0064FA84",
+   "votes": 35001,
+   "where": "src/host/scene_walk.c:25"
+  },
   "0064CAEC": {
    "class": "data",
    "to": "0064FDA8",
@@ -2099,11 +2217,17 @@
    "votes": 103,
    "where": "src/host/lift_regions.c:357"
   },
+  "0064E33C": {
+   "class": "data",
+   "to": "00651644",
+   "votes": 1,
+   "where": "src/host/mesh_draw.c:33"
+  },
   "0064E458": {
    "class": "data",
    "to": "00651760",
    "votes": 1,
-   "where": "src/host/engine_limits.c:19"
+   "where": "src/host/engine_limits.c:20"
   },
   "0064E6C4": {
    "class": "data",
@@ -2115,13 +2239,13 @@
    "class": "data",
    "to": "006519E8",
    "votes": 97,
-   "where": "src/host/gpu_polygons.c:33"
+   "where": "src/host/gpu_polygons.c:44"
   },
   "0064E708": {
    "class": "data",
    "to": "00651A18",
    "votes": 148,
-   "where": "src/host/lift_regions.c:387"
+   "where": "src/host/gpu_polygons.c:18"
   },
   "0064E70C": {
    "class": "data",
@@ -2157,7 +2281,7 @@
    "class": "data",
    "to": "00651A70",
    "votes": 35001,
-   "where": "src/host/mesh_draw.h:92"
+   "where": "src/host/mesh_draw.h:109"
   },
   "0064EB60": {
    "class": "data",
@@ -2193,7 +2317,7 @@
    "class": "data",
    "to": "00655C50",
    "votes": 3,
-   "where": "src/host/occlusion_kernel.c:11"
+   "where": "src/host/occlusion_kernel.c:16"
   },
   "0065F888": {
    "class": "data",
@@ -2255,17 +2379,29 @@
    "votes": 1,
    "where": "src/host/active_ai.c:26"
   },
+  "006634E8": {
+   "class": "data",
+   "to": "00666610",
+   "votes": 3,
+   "where": "src/host/scene_walk.c:15"
+  },
   "006634EC": {
    "class": "data",
    "to": "00666614",
    "votes": 3,
    "where": "src/host/continuous_3d.c:12"
   },
+  "006634F0": {
+   "class": "data",
+   "to": "00666618",
+   "votes": 3,
+   "where": "src/host/scene_walk.c:16"
+  },
   "0066424C": {
    "class": "data",
    "to": "00666FFC",
    "votes": 4,
-   "where": "src/host/engine_limits.c:25"
+   "where": "src/host/engine_limits.c:26"
   },
   "006648F4": {
    "class": "data",
@@ -2291,11 +2427,17 @@
    "votes": 3,
    "where": "src/host/patch117_physics.c:46"
   },
+  "00668EE8": {
+   "class": "data",
+   "to": "0066C178",
+   "votes": 3,
+   "where": "src/host/mesh_draw.c:31"
+  },
   "006699F0": {
    "class": "data",
    "to": "0066CC80",
    "votes": 2508,
-   "where": "src/host/gpu_polygons.c:39"
+   "where": "src/host/gpu_polygons.c:50"
   },
   "006699F8": {
    "class": "data",
@@ -2307,7 +2449,7 @@
    "class": "data",
    "to": "0066CC8C",
    "votes": 2776,
-   "where": "src/host/gpu_polygons.c:34"
+   "where": "src/host/gpu_polygons.c:45"
   },
   "00669B90": {
    "class": "data",
@@ -2337,7 +2479,13 @@
    "class": "data",
    "to": "00670B10",
    "votes": 11,
-   "where": "src/host/occlusion_kernel.c:10"
+   "where": "src/host/occlusion_kernel.c:15"
+  },
+  "0066CC9A": {
+   "class": "data",
+   "to": "00670B12",
+   "votes": 2,
+   "where": "src/host/scene_walk.c:20"
   },
   "0066DE4C": {
    "class": "data",
@@ -2707,7 +2855,7 @@
    "class": "data",
    "to": "006D4FB8",
    "votes": 43,
-   "where": "src/host/engine_limits.c:40"
+   "where": "src/host/engine_limits.c:41"
   },
   "006D0E99": {
    "class": "data",
@@ -2719,7 +2867,7 @@
    "class": "data",
    "to": "006D4FBC",
    "votes": 642,
-   "where": "src/host/mesh_draw.c:13"
+   "where": "src/host/mesh_draw.c:14"
   },
   "006D0F14": {
    "class": "data",
@@ -2727,17 +2875,23 @@
    "votes": 1,
    "where": "src/host/scene_options.c:18"
   },
+  "006D0F1A": {
+   "class": "data",
+   "to": "006D503A",
+   "votes": 4,
+   "where": "src/host/stable_terrain.c:27"
+  },
   "006D0F1C": {
    "class": "data",
    "to": "006D503C",
    "votes": 4,
-   "where": "src/host/engine_limits.c:21"
+   "where": "src/host/engine_limits.c:22"
   },
   "006D1460": {
    "class": "data",
    "to": "006D5580",
    "votes": 2,
-   "where": "src/host/mesh_draw.c:15"
+   "where": "src/host/mesh_draw.c:16"
   },
   "006D1461": {
    "class": "data",
@@ -2761,13 +2915,13 @@
    "class": "data",
    "to": "006D6160",
    "votes": 25,
-   "where": "src/host/engine_limits.c:43"
+   "where": "src/host/engine_limits.c:44"
   },
   "006D2100": {
    "class": "data",
    "to": "006D6220",
    "votes": 64,
-   "where": "src/host/mesh_draw.c:14"
+   "where": "src/host/mesh_draw.c:15"
   },
   "006D2101": {
    "class": "data",
@@ -2803,7 +2957,7 @@
    "class": "data",
    "to": "006D622C",
    "votes": 106,
-   "where": "src/host/stable_terrain.c:35"
+   "where": "src/host/stable_terrain.c:40"
   },
   "006D2224": {
    "class": "data",
@@ -2841,6 +2995,12 @@
    "votes": 6,
    "where": "src/host/render_bounds.c:5"
   },
+  "00732B14": {
+   "class": "data",
+   "to": "00736C34",
+   "votes": 2,
+   "where": "src/host/mesh_draw.c:32"
+  },
   "00732EFC": {
    "class": "data",
    "to": "0073701C",
@@ -2853,7 +3013,7 @@
    "evidence": "darppolyPolygons: its neighbours 0x732EFC, 0x732F34 and 0x732F4C all move by +0x4120 and 3 aligned references agree",
    "was": "unresolved",
    "to": "0073703C",
-   "where": "src/host/host_policy.c:599"
+   "where": "src/host/host_policy.c:601"
   },
   "00732F2C": {
    "class": "data",
@@ -2879,7 +3039,7 @@
    "class": "data",
    "to": "0073706C",
    "votes": 3,
-   "where": "src/host/host_policy.c:597"
+   "where": "src/host/host_policy.c:599"
   },
   "00737190": {
    "class": "data",
@@ -2891,49 +3051,49 @@
    "class": "data",
    "to": "0073B2C0",
    "votes": 12,
-   "where": "src/host/engine_limits.c:39"
+   "where": "src/host/engine_limits.c:40"
   },
   "007373D8": {
    "class": "data",
    "to": "0073B4F8",
    "votes": 2806,
-   "where": "src/host/gpu_polygons.c:42"
+   "where": "src/host/gpu_polygons.c:53"
   },
   "007373E4": {
    "class": "data",
    "to": "0073B504",
    "votes": 2872,
-   "where": "src/host/gpu_polygons.c:43"
+   "where": "src/host/gpu_polygons.c:54"
   },
   "007373EC": {
    "class": "data",
    "to": "0073B50C",
    "votes": 2554,
-   "where": "src/host/span_kernels.c:23"
+   "where": "src/host/gpu_polygons.c:35"
   },
   "00737408": {
    "class": "data",
    "to": "0073B528",
    "votes": 679,
-   "where": "src/host/gpu_polygons.c:31"
+   "where": "src/host/gpu_polygons.c:42"
   },
   "00737410": {
    "class": "data",
    "to": "0073B530",
    "votes": 271,
-   "where": "src/host/gpu_polygons.c:27"
+   "where": "src/host/gpu_polygons.c:38"
   },
   "00737428": {
    "class": "data",
    "to": "0073B548",
    "votes": 2872,
-   "where": "src/host/gpu_polygons.c:44"
+   "where": "src/host/gpu_polygons.c:55"
   },
   "00737430": {
    "class": "data",
    "to": "0073B550",
    "votes": 2806,
-   "where": "src/host/gpu_polygons.c:41"
+   "where": "src/host/gpu_polygons.c:52"
   },
   "00737438": {
    "class": "data",
@@ -2957,7 +3117,7 @@
    "class": "data",
    "to": "0073BFA8",
    "votes": 442,
-   "where": "src/host/gpu_polygons.c:28"
+   "where": "src/host/gpu_polygons.c:39"
   },
   "00737E90": {
    "class": "data",
@@ -2975,7 +3135,7 @@
    "class": "data",
    "to": "0073BFB8",
    "votes": 256,
-   "where": "src/host/gpu_polygons.c:26"
+   "where": "src/host/gpu_polygons.c:37"
   },
   "00737EA0": {
    "class": "data",
@@ -3005,13 +3165,13 @@
    "class": "data",
    "to": "0073BFD4",
    "votes": 2872,
-   "where": "src/host/gpu_polygons.c:45"
+   "where": "src/host/gpu_polygons.c:56"
   },
   "00737EBC": {
    "class": "data",
    "to": "0073BFDC",
    "votes": 715,
-   "where": "src/host/gpu_polygons.c:32"
+   "where": "src/host/gpu_polygons.c:43"
   },
   "00737EC0": {
    "class": "data",
@@ -3029,7 +3189,7 @@
    "class": "data",
    "to": "0073BFFC",
    "votes": 2806,
-   "where": "src/host/gpu_polygons.c:40"
+   "where": "src/host/gpu_polygons.c:51"
   },
   "00737EEC": {
    "class": "data",
@@ -3041,13 +3201,13 @@
    "class": "data",
    "to": "0073C020",
    "votes": 394,
-   "where": "src/host/gpu_polygons.c:29"
+   "where": "src/host/gpu_polygons.c:40"
   },
   "00737F04": {
    "class": "data",
    "to": "0073C024",
    "votes": 823,
-   "where": "src/host/span_kernels.c:24"
+   "where": "src/host/gpu_polygons.c:34"
   },
   "00737F34": {
    "class": "data",
@@ -3059,7 +3219,7 @@
    "class": "data",
    "to": "0073C084",
    "votes": 432,
-   "where": "src/host/gpu_polygons.c:30"
+   "where": "src/host/gpu_polygons.c:41"
   },
   "00737F68": {
    "class": "data",
@@ -3275,7 +3435,7 @@
    "class": "data",
    "to": "0073C3DC",
    "votes": 143,
-   "where": "src/host/mesh_draw.c:20"
+   "where": "src/host/mesh_draw.c:21"
   },
   "00738340": {
    "class": "data",
@@ -3353,19 +3513,25 @@
    "class": "data",
    "to": "007454D0",
    "votes": 21,
-   "where": "src/host/occlusion_kernel.c:13"
+   "where": "src/host/occlusion_kernel.c:18"
   },
   "007410FC": {
    "class": "data",
    "to": "007454D4",
    "votes": 8,
-   "where": "src/host/occlusion_kernel.c:14"
+   "where": "src/host/occlusion_kernel.c:19"
+  },
+  "00741108": {
+   "class": "data",
+   "to": "007454E0",
+   "votes": 1,
+   "where": "src/host/scene_walk.c:21"
   },
   "00741110": {
    "class": "data",
    "to": "007454E8",
    "votes": 18,
-   "where": "src/host/occlusion_kernel.c:12"
+   "where": "src/host/occlusion_kernel.c:17"
   }
  }
 }

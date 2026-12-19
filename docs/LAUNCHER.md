@@ -122,7 +122,7 @@ opening `https://github.com/sponsors/saulob` in the browser and nothing else), Q
 | Play | status card, Game version (with more than one installed), Game files (Import Disc Image, Import Existing Installation, Add the Disc's Folder for an incomplete one, Reinstall, progress and Cancel), Remove version, Show this launcher |
 | Custom Levels | Import ZIP / 7z / RAR, Import Folder, Link External Folder and their outcome (reason, Bug Report, Close), Installed levels (N) and their order (newest, oldest, name), listed off the UI thread behind `Loading custom levels...` (imports show their phase, percentage and Cancel in place of the import buttons), one row per level, the start level first: name, scene, where it comes from (Imported Archive, Imported Folder, External Folder and its path), status in its colour (Ready in green, Limited Compatibility in yellow, Invalid / Unsafe in red, Folder unavailable) and Compatibility details with each reason and its kind; Play when Ready, Play Anyway when Limited Compatibility or when a Ready level leads to such levels (Compatibility Warning: the reasons, Cancel by default, Play Anyway for that start alone; mouse, keyboard and controller), nothing that starts an Invalid / Unsafe level; Readme when it can be played; Bug Report, the compatibility report, when it is not Ready (this session's log, [CUSTOM_LEVELS](CUSTOM_LEVELS.md#compatibility-report-and-bug-report)), Readme (only with instructions; opens the original file in the system's application), Open Folder, Delete for an imported package; Rescan and Unlink for a linked one, Relocate Folder and Unlink when its folder is gone ([CUSTOM_LEVELS](CUSTOM_LEVELS.md#linked-folders)) |
 | Display | Display mode, Window size, Monitor, Aspect ratio, Presentation |
-| Graphics | Renderer, Graphics card, Render resolution, Field of view, Anti-aliasing, Ambient occlusion, Fog, Shadows, Water refraction, Enhanced sky, World detail, Texture filtering, VSync, Frame rate limit, Performance optimizations |
+| Graphics | Renderer, Graphics card, Render resolution, VSync, Frame rate limit, World detail, Field of view, Anti-aliasing, Ambient occlusion, Fog, Shadows, Water refraction, Enhanced sky, Texture filtering |
 | Gameplay | Language, Enable Minimap, Enable Compass, Enable Waypoints, Skip Intro, Video subtitles, Frame rate in title, Frame counter, Render resolution in title; Trespasser CE: Dual stow, Active AI |
 | Controls | Gamepad (the controller connected now and its status, Controller glyphs, Look sensitivity X/Y, Invert look Y, Stick and Trigger deadzone); Gamepad controls (what every button does with the current bindings, in the shown glyph style); Gamepad bindings (one per action, Gamepad defaults); Keyboard & Mouse (Mouse sensitivity, Invert mouse, then every action with the keys the game loads from its `KeyMap`, including the mouse combinations for the hand); Port hotkeys (Quick Save and Quick Load, which can be changed, then the fixed ones; [CONTROLS](CONTROLS.md)) |
 | Cheats | Movement Speed, Jump Height, Invulnerability, Infinite Ammo, Freeze Dinosaurs, Super Health, Noclip, Stealth Mode, Fly / Free Camera: what every session starts with ([Cheats](#cheats)) |
@@ -153,7 +153,8 @@ The card shows **Ready to play · English · Build 116** with the game's languag
 yet, why (see [GAME_VERSIONS](GAME_VERSIONS.md)). With more than one version installed, **Game version** chooses which
 one Play starts (setting `game_version`; empty: the first ready one the port runs). A selected version that is removed
 or broken is replaced by another ready one. The launcher's own language stays the one chosen in Gameplay. PLAY saves the pending settings once ("Settings saved. Starting game..."),
-closes the launcher and the game starts. On Windows a handoff window in the launcher's place and colours ("Starting game...",
+closes the launcher and the game starts. The launcher hides its window before it releases anything, and on Windows checks that the window is
+gone, removes it if SDL left it, and logs which. On Windows a handoff window in the launcher's place and colours ("Starting game...",
 "Loading <package>..." and the real start-up phases, with a spinner) shows until the game window is shown; a start that fails before it
 says so there until it is closed, and the log has `[launch] failed stage=... reason=...`. It is refused, with the reason, while the files are not ready or an install
 runs; a failed save keeps the launcher open. **Save** writes without starting; **Quit** (Alt+F4) closes without saving.
@@ -252,8 +253,8 @@ replaced in one step. Booleans are written `1`/`0` and read as `1`/`on`/`yes`/`t
 missing or invalid value is the default, in the launcher and the game alike. The command line overrides a setting
 for one run (`--renderer`, `--render-resolution`, `--aspect-ratio`, `--texture-filter`, `--msaa`, `--vsync`,
 `--display-mode`, `--monitor`, `--window-size`, `--presentation`, `--show-fps`, `--skip-intro`, `--fps-limit`,
-`--performance-optimizations`, `--world-detail`). For controlled comparisons `--threaded-rendering`, `--frame-queue`,
-`--low-latency`, `--shader-cache` and `--bindless-textures` override the Performance optimizations policy for one run;
+`--world-detail`). For controlled comparisons `--performance-optimizations`, `--threaded-rendering`, `--frame-queue`,
+`--low-latency`, `--shader-cache` and `--bindless-textures` override the performance optimizations for one run;
 they are never read from or written to the file.
 
 | Key | Values | Default |
@@ -281,7 +282,6 @@ they are never read from or written to the file.
 | `quick_save_key`, `quick_load_key` | `F6`, `F7`, `F8`, `F9`, `Insert`, `Delete`, `Home`, `End`, `PageUp`, `PageDown` | `F7`, `F8` |
 | `vsync` | 1, 0 | 1 |
 | `fps_limit` | `unlimited`, `30`, `60`, `90`, `120`, `144`, `165`, `240`, `monitor` | `unlimited` |
-| `performance_optimizations` | 1, 0 | 0 |
 | `show_fps` | 1, 0 | 1 |
 | `show_frame_counter` | 1, 0 | 0 |
 | `show_resolution_title` | 1, 0 | 0 |
@@ -307,7 +307,7 @@ version 3 and are never reset, so choosing Original, Off or Off again sticks.
 
 Version 3 files may hold the separate performance keys (`threaded_rendering`, `frame_queue`, `low_latency`,
 `async_resources`, `shader_cache`, `bindless_textures`) and `max_object_detail`. Once, at the next start, the
-performance keys are removed (Performance optimizations replaces them and starts Off), `max_object_detail = 1` becomes
+performance keys are removed (the game chooses them itself), `max_object_detail = 1` becomes
 `world_detail = maximum` unless the file already chose a World Detail, and on Windows `renderer = auto` becomes
 `d3d11`. A file holding none of them is left as it is. Whatever a file says, those performance keys are never read
 from it again, so an old value cannot turn a removed or automatic feature back on; the log says `the separate
@@ -447,7 +447,8 @@ nothing under it: the text's `GetDC` starts a capture instead of a GPU readback,
 time a hint is drawn. Text stays at the game's anchors (top-left, centre or right of the whole screen); a centred
 16:9 safe area for ultrawide is not part of this work.
 
-Composited CPU pixels (text, software polygons) are drawn over the GPU target point-sampled. Each upload covers the
+Composited CPU pixels (text, software polygons) are drawn over the GPU target point-sampled; on the 64-bit host those of a
+software polygon are drawn only where nothing in the scene is nearer. Each upload covers the
 changed box and one transparent texel around it: at a non-integer scale (Original, or a mode inside a larger box) the
 box's first target row can fall exactly on a texel edge, and the texel above the box used to keep an older picture,
 which showed as a horizontal line through the tops of the text.
@@ -578,8 +579,11 @@ is not part of this work.
   Object, terrain and water fog are unchanged, and so is this haze with Fog Off. (The retail hardware haze is at most half
   fog, 1 - 1.5 x distance / 50 km clamped to 0.5; the software sky uses the same band on 1 - |z|.)
 - **World detail** (key `world_detail`: `standard`, `high`, `maximum`; Standard by default): how far the world keeps
-  its real 3D models. Standard is the behaviour of the earlier releases. High draws every object 2.0x as far as its
-  level's culling (Standard 1.2x), keeps an object 3D until its bounding sphere spans 128 px instead of 256 px (a tree of
+  its real 3D models, so how much pop-in there is. Standard depends on who draws the game's meshes. With Vulkan the
+  processor prepares them and Standard is the behaviour of the earlier releases. With Direct3D 11 the graphics card draws
+  them, and Standard keeps objects 3D as far as High, with the same models, and draws them 1.5x as far as their level's
+  culling; the terrain and the heaps stay as before. High draws every object 2.0x as far as its
+  level's culling (Standard with Vulkan 1.2x), keeps an object 3D until its bounding sphere spans 128 px instead of 256 px (a tree of
   4 m radius about 78 m instead of 39 m at 1440 lines), lets entities at rest follow the same rule, keeps every mesh at
   its most detailed level (`bDetailReduce` at `[[0x006D2224]]+0x33` cleared, as Trespasser CE's
   `ForceMaxObjectDetail`: no object switches to a lower model, whose cards differ in shape and shade), refines the terrain (TrrPixelTol 3 and TrrPixelTolFar 9 at 480 lines instead of
@@ -589,21 +593,21 @@ is not part of this work.
   most detailed level as High does and refines the terrain to 2 and 6. The scene and terrain heaps are reserved larger with High and Maximum (scene 120000 and
   160000 polygons, 1998: 20000). When a scene reaches 85% of its polygon or vertex capacity, Maximum is lowered to High
   for the rest of that level and the log says why; nothing is left out silently. The level's far clip is never
-  extended. On Linux the mesh LOD part applies; the distances keep the 1998 engine limits the Linux host runs.
+  extended. Software keeps the 1998 distances at every level.
 - **VSync**: On keeps the game's own Flip request (waits for the refresh); Off never waits.
 - **Frame rate limit** (key `fps_limit`: `unlimited`, `30`, `60`, `90`, `120`, `144`, `165`, `240`, `monitor`;
   Unlimited by default): the start of each frame is held to a deadline on a high-resolution timer, after the frame is
   presented and before the game samples input. Match monitor follows the refresh rate of the monitor showing the game.
   With VSync on, a limit at or above the refresh rate adds nothing. The game measures its own frame time, so the limit
   changes how often frames start, never the game's speed.
-- **Performance optimizations** (key `performance_optimizations`, Off by default; greyed out with Software): one switch
-  for the renderer's faster paths, chosen by `src/common/jpt_perf_policy.c` for the renderer and hardware. On: a render
+- **Performance optimizations** are always on and have no row: `src/common/jpt_perf_policy.c` chooses the renderer's faster
+  paths for the renderer and hardware (none with Software). A `performance_optimizations` line that an earlier launcher
+  saved has no effect; `--performance-optimizations off` turns them off for one run, to look into a problem. They are a render
   thread (Direct3D 11 only when the driver records command lists itself; the runtime's emulation would be slower than
   drawing directly), a frame queue of one, the Direct3D 11 shader cache and the Vulkan pipeline cache
   (`user_data\cache`, checked against the card, driver, shader set and port version, rebuilt when foreign or damaged),
   parallel shader compilation and Vulkan pipeline prewarming on worker threads, and Vulkan bindless textures when the
-  device supports descriptor indexing (otherwise the conventional descriptors draw). Off draws the dependable way: no
-  render thread, no persistent caches, no workers. Low latency mode is not part of it (its wait before each frame lowers
+  device supports descriptor indexing (otherwise the conventional descriptors draw). Low latency mode is not part of it (its wait before each frame lowers
   the frame rate) and stays a command-line choice. The picture is the same either way, and visual quality never
   depends on it. The log's `[settings]` line names the requested and effective state of each part, and a part the
   hardware cannot use says why.

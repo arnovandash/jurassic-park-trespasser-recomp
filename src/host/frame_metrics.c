@@ -49,6 +49,7 @@ static struct {
     double last_interval;
     uint64_t counters[FM_COUNTERS];
     double timers[FM_TIMERS];
+    fm_family_cost_t families[FM_FAMILIES];
     unsigned long long rendered;
     double section_prev[PS_COUNT];
     fm_acc_t open[FM_SCOPES];
@@ -329,6 +330,11 @@ static void pace_frame(double now_ms, double interval, double cpu, double presen
         c->interval_ms += interval;
         for (int i = 0; i < FM_TIMERS; i++) c->timers[i] += F.timers[i];
         for (int i = 0; i < FM_COUNTERS; i++) c->counters[i] += F.counters[i];
+        for (unsigned i = 0; i < FM_FAMILIES; i++) {
+            c->families[i].polygons += F.families[i].polygons;
+            c->families[i].pixels += F.families[i].pixels;
+            c->families[i].ms += F.families[i].ms;
+        }
     }
     if (interval > FM_SLOW_FRAME_MS) {
         p->out.slow_frames++;
@@ -349,6 +355,7 @@ void fm_pacing(fm_pacing_t* out) { *out = F.pace.out; }
 
 static void clear_frame(void) {
     memset(F.counters, 0, sizeof F.counters);
+    memset(F.families, 0, sizeof F.families);
     memset(F.timers, 0, sizeof F.timers);
     F.rendered = 0;
     F.pending_present = 0.0;
@@ -722,6 +729,7 @@ static const struct {
 } k_budget_counters[] = {
     { FM_DRAW_CALLS, "draw calls" }, { FM_BATCHES, "batches" }, { FM_CPU_POLYGONS, "CPU polygons" }, { FM_GUEST_IMPORTS, "imports" },
     { FM_UPLOADS, "uploads" },       { FM_FILE_READS, "file reads" }, { FM_GAME_MESH_POLYGONS, "mesh polygons left to the game" },
+    { FM_IMPOSTORS_BUILT, "impostors built" },
 };
 
 #define BUDGET_TIMERS (sizeof k_held / sizeof k_held[0])
@@ -762,6 +770,50 @@ int fm_format_budget(const fm_pacing_t* p, char* out, size_t cap) {
         at = (size_t)w;
         w += snprintf(out + at, cap - at, "%s %s %.1f -> %.1f", i ? "," : " | per frame inside -> over:", k_budget_counters[i].name,
                       in->frames ? (double)in->counters[c] / (double)in->frames : 0.0, (double)over->counters[c] / (double)over->frames);
+    }
+    return 1;
+}
+
+void fm_cpu_polygon(uint32_t family, uint64_t pixels, double ms) {
+    fm_pacing_t* o = &F.pace.out;
+    unsigned i = 0;
+    while (i < o->family_count && i < FM_FAMILIES - 1u && o->family[i] != family) i++;
+    if (i == o->family_count && i < FM_FAMILIES - 1u) o->family[o->family_count++] = family;
+    else if (i == FM_FAMILIES - 1u) {
+        o->family[i] = 0;
+        o->family_count = FM_FAMILIES;
+    }
+    F.families[i].polygons++;
+    F.families[i].pixels += pixels;
+    F.families[i].ms += ms;
+}
+
+int fm_format_families(const fm_pacing_t* p, char* out, size_t cap) {
+    const fm_budget_class_t *in = &p->within_budget, *over = &p->over_budget;
+    const double fi = in->frames ? (double)in->frames : 1.0, fo = (double)over->frames;
+    unsigned order[FM_FAMILIES], n = p->family_count < FM_FAMILIES ? p->family_count : FM_FAMILIES;
+    int w;
+    if (!cap) return 0;
+    out[0] = 0;
+    if (!over->frames || !n) return 0;
+    for (unsigned i = 0; i < n; i++) order[i] = i;
+    for (unsigned i = 1; i < n; i++)
+        for (unsigned k = i; k > 0 && over->families[order[k]].ms > over->families[order[k - 1u]].ms; k--) {
+            const unsigned swap = order[k];
+            order[k] = order[k - 1u];
+            order[k - 1u] = swap;
+        }
+    w = snprintf(out, cap, "CPU polygons into the screen by the function that locked it, per gameplay frame inside -> over the budget:");
+    for (unsigned k = 0; k < n && k < 8u && w > 0 && (size_t)w < cap; k++) {
+        const unsigned i = order[k];
+        const size_t at = (size_t)w;
+        char name[24];
+        if (p->family[i]) snprintf(name, sizeof name, "sub_%08X", p->family[i]);
+        else snprintf(name, sizeof name, "others");
+        w += snprintf(out + at, cap - at, "%s %s %.1f -> %.1f polygons (%.0f -> %.0f px, %.3f -> %.3f ms)", k ? ";" : "", name,
+                      (double)in->families[i].polygons / fi, (double)over->families[i].polygons / fo,
+                      (double)in->families[i].pixels / fi, (double)over->families[i].pixels / fo, in->families[i].ms / fi,
+                      over->families[i].ms / fo);
     }
     return 1;
 }
@@ -812,6 +864,7 @@ void fm_log_summary(fm_log_fn log) {
     if (!fm_format_pacing(&p, line, sizeof line)) return;
     log(line);
     if (fm_format_budget(&p, line, sizeof line)) log(line);
+    if (fm_format_families(&p, line, sizeof line)) log(line);
     for (unsigned i = 0; i < p.kept; i++) {
         fm_format_slow_frame(&p.slow[i], i + 1u, line, sizeof line);
         log(line);

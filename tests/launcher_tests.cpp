@@ -2703,6 +2703,22 @@ static void TestFogAndShadowsRows() {
                  "without them. Ambient occlusion is a separate setting."));
 }
 
+static void TestGraphicsRowOrder() {
+    const std::string launcher = ReadSource("launcher/launcher.cpp");
+    size_t at = launcher.find("void PageGraphics(");
+    for (const char* row : {"ui.Combo(\"Render resolution\"", "ui.Toggle(\"VSync\"", "ui.Combo(\"Frame rate limit\"",
+                            "ui.Combo(\"World detail\"", "FieldOfViewRow(ui);"}) {
+        CHECK(at != std::string::npos);
+        at = launcher.find(row, at);
+    }
+    CHECK(at != std::string::npos);
+    const size_t help = launcher.find("kWorldDetailHelp[] =");
+    CHECK(help != std::string::npos && launcher.find("pop-in", help) < launcher.find(';', help));
+    CHECK(HasRow("How far objects are drawn, and how far they stay full 3D models. Past that distance the game swaps them for flat "
+                 "pictures or leaves them out: that is the pop-in you may see while moving. Standard is the balanced choice. High "
+                 "draws objects farther, with less pop-in. Maximum has the least pop-in and uses the processor the most."));
+}
+
 static std::vector<int> CheatValues(const fs::path& ini) {
     jpt_config_t c;
     jpt_config_load(ini.string().c_str(), &c);
@@ -2897,6 +2913,7 @@ int main() {
     TestNoLanguagePage();
     TestDirect3DEffectsPolicy();
     TestFogAndShadowsRows();
+    TestGraphicsRowOrder();
     TestLanguageNames();
     TestLauncherRenderer();
     TestFramePacing();

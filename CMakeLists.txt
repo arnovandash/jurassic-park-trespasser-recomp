@@ -24,9 +24,6 @@ foreach(pair repository:REPOSITORY asset_prefix:ASSET_PREFIX windows_suffix:WIND
 endforeach()
 file(CONFIGURE OUTPUT ${CMAKE_BINARY_DIR}/generated/jpt_release.h CONTENT "${JPT_RELEASE_DEFINES}" @ONLY)
 
-set_property(SOURCE tests/terrain_activation.c APPEND PROPERTY COMPILE_DEFINITIONS
-  "$<$<CONFIG:Release>:JPT_TEST_RELEASE>")
-
 if(UNIX AND NOT APPLE)
   include(cmake/JptLinux.cmake)
   return()
@@ -133,6 +130,7 @@ set(HOST_SOURCES
   src/host/guest_kernels.c
   src/host/water_kernels.c
   src/host/occlusion_kernel.c
+  src/host/scene_walk.c
   src/host/polygon_submit.c src/host/vertex_shade.c
   src/host/render_bounds.c
   src/host/polygon_partition.c
@@ -617,10 +615,6 @@ list(FILTER HOST_C_SOURCES EXCLUDE REGEX "[.]cpp$")
 set_source_files_properties(${HOST_C_SOURCES} PROPERTIES COMPILE_OPTIONS "/W3;${CONFIG_OPT}")
 set_source_files_properties(${HOST_CXX_SOURCES} PROPERTIES COMPILE_OPTIONS "/W3")
 set_source_files_properties(${HOST_SOURCES} PROPERTIES COMPILE_DEFINITIONS "_CRT_SECURE_NO_WARNINGS")
-# The stable terrain is on in development builds; Release keeps the original terrain until it is validated in runtime.
-# This must follow the HOST_SOURCES definitions above, which replace a source's COMPILE_DEFINITIONS property.
-set_property(SOURCE src/host/stable_terrain.c APPEND PROPERTY COMPILE_DEFINITIONS
-  "$<$<NOT:$<CONFIG:Release>>:JPT_STABLE_TERRAIN_DEFAULT=1>")
 # Windows Release (clang-cl): ThinLTO across the host and the project libraries it links, the LTO backend at the
 # compile's /O2, as in the other ports' Release programs. The lifted C (/Ob1) and the pcrecomp runtime (bridges that
 # change ebp) keep their own per-file code generation. No /Brepro: its hash time stamp reads as a false build date (2003).

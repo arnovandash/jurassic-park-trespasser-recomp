@@ -66,6 +66,10 @@ typedef struct {
     int (*terrain_draw)(const jpt_render_state_t* state, const jpt_terrain_draw_t* draw);
     /* Optional: a range of the static mesh store drawn for a run of instances (mesh_draw.c), with the state's texture. */
     int (*mesh_draw)(const jpt_render_state_t* state, const jpt_mesh_gpu_store_t* store, const jpt_mesh_gpu_draw_t* draw);
+    /* Optional: a box of software polygon pixels (tsync_depth_pack), each drawn only where the scene's depth is not nearer
+     * than its own; no depth is written. A renderer with it honours gpu_texture_polygon_t.depth_test too. */
+    int (*overlay_depth)(const uint32_t* packed, size_t pitch_pixels, const jpt_render_rect_t* box, uint32_t legacy_w,
+                         uint32_t legacy_h);
 } lx_gpu_ops_t;
 
 void lx_d3d_set_gpu(const lx_gpu_ops_t* ops);
@@ -117,10 +121,14 @@ int lx_d3d_draw_meshes(uint32_t device, const jpt_mesh_gpu_store_t* store, jpt_m
 void lx_d3d_early_cutout(int on);
 /* Optional: called after the guest made an IDirect3DDevice3 (also when the game restores Direct3D after Alt+Tab). */
 extern void (*lx_d3d_device_created)(void);
+/* Optional: the picture SetTexture binds in place of the guest's `picture` (mesh_draw_finest_picture). */
+extern uint32_t (*lx_d3d_texture_picture)(uint32_t picture);
 /* Whether the DirectDraw surface `surface` is the render target of the guest device `device` inside a scene. */
 int lx_d3d_scene_surface(uint32_t device, uint32_t surface);
 /* Direct3D is offered to the guest. */
 int lx_d3d_hardware(void);
+/* Whether the renderer draws the game's meshes from its own buffers. */
+int lx_d3d_draws_meshes(void);
 void lx_d3d_reset(void);
 
 typedef enum { LX_D3D_DIRECT3D3, LX_D3D_DEVICE3, LX_D3D_VIEWPORT3, LX_D3D_TEXTURE2, LX_D3D_INTERFACES } lx_d3d_interface_t;
@@ -168,6 +176,11 @@ void lx_d3d_texture_override(uint32_t iface, int id);
 /* Before the buffers of the chain are exchanged: 1 when the GPU's scene is the picture. The CPU copy is complete otherwise. */
 int lx_d3d_flip(const int* chain, unsigned count);
 void lx_d3d_flipped(int front, const int* chain, unsigned count);
+/* Around the game's WM_PAINT handler: it draws a whole scene and never presents it, and the game clears only after a
+ * Flip, so the next frame would be drawn over that scene and its depth. When anything was drawn since begin (the value
+ * it returned), end repeats the frame's clear; 1 when it did. */
+unsigned long long lx_d3d_paint_begin(void);
+int lx_d3d_paint_end(unsigned long long draws);
 
 /* The launcher's effects. */
 void lx_d3d_configure_effects(int water_refraction, int enhanced_sky, int ao_level);
@@ -194,7 +207,15 @@ void lx_d3d_set_blt_writes_only(int (*writes_only)(void));
 
 /* A polygon the game rasterises itself: box in its raster's pixels, the raster's offset in the surface in bytes, and whether it reads
  * what is under it. The Lock that follows is limited to the box. */
-void lx_d3d_cpu_polygon(uint32_t surface_iface, const long box[4], uint32_t origin_bytes, int reads);
+#define LX_POLYGON_VERTICES 16u
+typedef struct {
+    unsigned count;
+    float x[LX_POLYGON_VERTICES], y[LX_POLYGON_VERTICES], depth[LX_POLYGON_VERTICES]; /* the raster's pixels; gpu_polygons_vertex_depth */
+} lx_polygon_shape_t;
+/* shape: what tests its pixels against the scene's depth (lx_d3d_polygon_depth); NULL: they are drawn over everything. */
+void lx_d3d_cpu_polygon(uint32_t surface_iface, const long box[4], uint32_t origin_bytes, int reads, const lx_polygon_shape_t* shape);
+/* Whether the renderer tests software polygons against the scene's depth. */
+int lx_d3d_polygon_depth(void);
 void lx_d3d_cpu_polygon_done(void);
 /* A software polygon the GPU draws instead (gpu_polygons.c), as d3dr_texture_polygon_prepare and d3dr_texture_polygon:
  * prepare orders it against the CPU polygons of the surface before its spans would run. */

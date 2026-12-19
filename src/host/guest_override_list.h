@@ -51,6 +51,7 @@ GUEST_OVERRIDE(00478A30, REQUIRED) /* CPartition::bFlagCacheable (engine_limits.
 GUEST_OVERRIDE(0048F760, OPTIONAL) /* mesh points to camera space (geometry_kernels.c) */
 GUEST_OVERRIDE(00492200, REQUIRED) /* CTextureNode::SetTextureMemSize (engine_limits.c) */
 GUEST_OVERRIDE(0049E530, REQUIRED) /* CQuadRootTIN::Update (terrain_quality.c) */
+GUEST_OVERRIDE(0049F3D0, OPTIONAL) /* the triangles of the ground in view (stable_terrain.c) */
 GUEST_OVERRIDE(0049FB30, OPTIONAL) /* terrain triangle texture and its node (stable_terrain.c) */
 GUEST_OVERRIDE(004EDFA0, REQUIRED) /* physics box set-up, official Patch 1.1 fix (patch117_physics.c) */
 GUEST_OVERRIDE(004F0960, REQUIRED) /* jump hand-off, official Patch 1.1 fix (patch117_player.c) */
@@ -68,6 +69,8 @@ GUEST_OVERRIDE(0050E8C0, OPTIONAL) /* text layout, translated text (game_text.c)
 GUEST_OVERRIDE(0050EAF0, REQUIRED) /* text draw (game_text.c) */
 GUEST_OVERRIDE(00514FE0, REQUIRED) /* CAGPTextureMemManager::AllocateMemory (engine_limits.c) */
 GUEST_OVERRIDE(005194F0, OPTIONAL) /* CMesh::Render (geometry_guest.c) */
+GUEST_OVERRIDE(00519B20, OPTIONAL) /* the renderer's walk over the partitions (scene_walk.c) */
+GUEST_OVERRIDE(0051CF90, OPTIONAL) /* the render of the ground (stable_terrain.c) */
 GUEST_OVERRIDE(0051FD90, REQUIRED) /* CCamera::SetProperties (widescreen.c) */
 GUEST_OVERRIDE(005242C0, OPTIONAL) /* CSkyRender::DrawD3D, Enhanced sky (ce_graphics.c) */
 GUEST_OVERRIDE(0052B250, OPTIONAL) /* render polygon sort, quicksort loop (polygon_sort.c) */
@@ -85,6 +88,7 @@ GUEST_OVERRIDE(0055F540, REQUIRED) /* CScreenRenderDWI::DrawPolygon (cpu_polygon
 GUEST_OVERRIDE(00563890, REQUIRED) /* flat primitive (cpu_polygons.c) */
 GUEST_OVERRIDE(005668C0, REQUIRED) /* texture primitive, linear (cpu_polygons.c) */
 GUEST_OVERRIDE(00568EF0, REQUIRED) /* texture primitive, perspective (cpu_polygons.c) */
+GUEST_OVERRIDE(00569A20, REQUIRED) /* Gouraud primitive (linux_d3d_guest.c) */
 GUEST_OVERRIDE(0057B7B0, REQUIRED) /* bump primitive, linear (cpu_polygons.c) */
 GUEST_OVERRIDE(0057DB50, REQUIRED) /* bump primitive, perspective (cpu_polygons.c) */
 GUEST_OVERRIDE(005F80B0, OPTIONAL) /* CInput::tinReadDefaultControls (gamepad.c) */

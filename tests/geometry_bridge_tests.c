@@ -74,6 +74,7 @@ static int read_memory(void* ctx, uint32_t address, void* out, uint32_t size) {
 }
 
 static int s_terrain_memory;
+static uint32_t s_frame = 9, s_render_list, s_render_adds, s_persist;
 int guest_readable(uint32_t address, uint32_t size) {
     if (s_terrain_memory) return address >= 0x00600000u && address < 0x00900000u && size <= 0x00900000u - address;
     return address >= s_guest.base && size <= sizeof s_guest.bytes &&
@@ -86,7 +87,11 @@ int guest_read32(uint32_t address, uint32_t* value) {
         return 1;
     }
     if (address == GVA(0x006648F4)) {
-        *value = 9;
+        *value = s_frame;
+        return 1;
+    }
+    if (s_render_list && address == GVA(0x00732F2C)) {
+        *value = s_render_list;
         return 1;
     }
     return read_memory(&s_guest, address, value, sizeof *value);
@@ -97,16 +102,30 @@ static void original_mesh_render(void) {
     CHECK(g_esp == s_stack && g_ecx == s_mesh);
     CHECK(g_eax == 1 && g_ebx == 2 && g_edx == 3 && g_esi == 4 && g_edi == 5 && g_ebp == 6);
     CHECK(g_flag_k == 2 && g_flag_a == 13 && g_flag_b == 23 && g_flag_cf == 1);
+    if (s_render_list) s_render_list += s_render_adds;
     g_esp += 28;
     g_eax = 0xFACEu;
 }
 
 static recomp_func_t s_terrain_texture;
 static void st_texture_lifted(void);
+static void st_list_lifted(void);
+static void st_render_lifted(void);
+static recomp_func_t st_list_entry, st_render_entry;
 int guest_override_install(uint32_t address, recomp_func_t replacement, recomp_func_t* original) {
     if (jpt_active_profile() && address == GVA(0x0049FB30)) {
         s_terrain_texture = replacement;
         *original = st_texture_lifted;
+        return 1;
+    }
+    if (jpt_active_profile() && address == GVA(0x0049F3D0)) {
+        st_list_entry = replacement;
+        *original = st_list_lifted;
+        return 1;
+    }
+    if (jpt_active_profile() && address == GVA(0x0051CF90)) {
+        st_render_entry = replacement;
+        *original = st_render_lifted;
         return 1;
     }
     return override_registry_install(&s_registry, address, replacement, original);
@@ -249,7 +268,7 @@ int guest_call_virtual(uint32_t self, uint32_t slot, const uint32_t* args, int c
 }
 uint32_t guest_persist(uint32_t size) {
     (void)size;
-    return 0;
+    return s_persist;
 }
 void guest_regs_save(guest_regs_t* out) { memset(out, 0, sizeof *out); }
 void guest_regs_restore(const guest_regs_t* in) { (void)in; }
@@ -508,6 +527,43 @@ static void test_continuous(unsigned lift) {
     GVA(0x006D2224) = saved;
 }
 
+/* The game leaves a frame whose list holds no mesh polygon before the host's flush, so nothing may be queued until a
+ * mesh the game rendered in the scene has added one: an accepted mesh out of view adds none. */
+static void test_queue_opens(uint32_t caller) {
+    static const float ahead[12] = { 1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.5f, 0 };
+    const unsigned world = jpt_session_world_generation();
+    jpt_mesh_t mesh;
+    jpt_mesh_lighting_t light;
+    memset(&mesh, 0, sizeof mesh);
+    memset(&light, 0, sizeof light);
+    light.game_frame = 1;
+    s_persist = s_guest.base + 0x8C0u;
+    mesh_draw_install(1);
+    CHECK(mesh_draw_enabled());
+    s_render_list = 40;
+    s_render_adds = 0;
+    s_frame = 20;
+#define OFFER() mesh_draw_offer(&mesh, &light, 0, 0, ahead, NULL, world, s_frame)
+    CHECK(OFFER() == MESH_DRAW_FIRST && OFFER() == MESH_DRAW_FIRST);
+    invoke_mesh(caller, 0);
+    CHECK(OFFER() == MESH_DRAW_FIRST);
+    s_render_adds = 3;
+    invoke_mesh(caller + 4u, 0);
+    CHECK(OFFER() == MESH_DRAW_FIRST);
+    invoke_mesh(caller, 0);
+    CHECK(OFFER() == MESH_DRAW_CAMERA && OFFER() == MESH_DRAW_CAMERA);
+    s_frame++;
+    CHECK(OFFER() == MESH_DRAW_FIRST);
+    mesh_draw_game_drew(world, s_frame);
+    CHECK(OFFER() == MESH_DRAW_CAMERA);
+    CHECK(mesh_draw_offer(&mesh, &light, 0, 0, ahead, NULL, world + 1u, s_frame) == MESH_DRAW_FIRST);
+#undef OFFER
+    mesh_draw_install(0);
+    mesh_draw_reset_stats();
+    s_render_list = s_render_adds = s_persist = 0;
+    s_frame = 9;
+}
+
 static void test_guest_hook(const jpt_game_version_t* version, unsigned lift) {
     static const uint32_t mesh_types[] = { 0x0064C540u, 0x0064D7A8u, 0x0064F7A8u };
     static const uint32_t instance_types[] = { 0x0064B22Cu, 0x0064C490u, 0x0064E490u };
@@ -598,6 +654,7 @@ static void test_guest_hook(const jpt_game_version_t* version, unsigned lift) {
     CHECK(s_mesh_cost_lines == 0u);
     press(1, 1);
     CHECK(!jpt_geometry_status(status, sizeof status, "test"));
+    test_queue_opens(callers[lift]);
     test_continuous(lift);
     test_render_ranges();
 }
@@ -1305,6 +1362,28 @@ static void test_mesh_lighting(void) {
     l = jpt_mesh_lighting_get(&table, 2, 0x1234, &mesh);
     CHECK(l && !l->lit_polygons && table.used == 1 && table.world == 2);
     {
+        /* A movable instance's light is kept for a centimetre or a tenth of a degree, then lit again for the new pose. */
+        float pose[8] = { 10.0f, 20.0f, 1.0f, 1.0f, 0.0f, 0.0f, 0.0f, 1.0f };
+        const float bad[8] = { 10.0f, 20.0f, 1.0f, NAN, 0.0f, 0.0f, 0.0f, 1.0f };
+        CHECK(!l->posed && !jpt_mesh_lighting_moved(l, pose) && !jpt_mesh_lighting_moved(l, NULL));
+        jpt_mesh_lighting_set_pose(l, bad);
+        CHECK(!l->posed);
+        jpt_mesh_lighting_set_pose(l, pose);
+        CHECK(l->posed && !jpt_mesh_lighting_moved(l, pose));
+        pose[0] += 0.009f;
+        pose[4] += 0.0009f;
+        CHECK(!jpt_mesh_lighting_moved(l, pose));
+        pose[1] += 0.02f;
+        CHECK(jpt_mesh_lighting_moved(l, pose));
+        pose[1] -= 0.02f;
+        pose[5] += 0.002f;
+        CHECK(jpt_mesh_lighting_moved(l, pose));
+        pose[5] -= 0.002f;
+        pose[7] = NAN;
+        CHECK(jpt_mesh_lighting_moved(l, pose));
+        l->posed = 0;
+    }
+    {
         /* A shaded polygon takes its light from the same vertices of a lit shaded polygon of its surface; a flat one waits. */
         const uint32_t surface = mesh.polygons[1].surface;
         mesh.polygons[1].surface = mesh.polygons[0].surface;
@@ -1353,6 +1432,15 @@ static void test_mesh_host_path(void) {
     memset(&table, 0, sizeof table);
     l = jpt_mesh_lighting_get(&table, 1, 0x1234, &mesh);
     CHECK(l && jpt_mesh_eye(ahead, eye) && eye[1] == -0.5f);
+    {
+        /* Growing the table moves the records but not their arrays, so a queue can follow them by key. */
+        const float* light = l->light;
+        const uint32_t moves = table.moves;
+        CHECK(jpt_mesh_lighting_find(&table, 0x1234, mesh.mesh) == l && !jpt_mesh_lighting_find(&table, 0x9999, mesh.mesh));
+        for (uint32_t k = 1; k <= 600; ++k) CHECK(jpt_mesh_lighting_get(&table, 1, 0x10000u + 4u * k, &mesh) != NULL);
+        l = jpt_mesh_lighting_find(&table, 0x1234, mesh.mesh);
+        CHECK(table.moves != moves && l && l->light == light && table.capacity >= 2048u);
+    }
     mesh.polygons[0].plane[1] = -1.0f;
     mesh.polygons[1].plane[1] = 1.0f;
     CHECK(jpt_mesh_visible(&mesh, l, eye, NULL, NULL, visible, &unlit) == 0 && unlit == 1);
@@ -1424,6 +1512,8 @@ static void test_mesh_host_path(void) {
             CHECK(jpt_mesh_rects_relation(far_away, 3, &box, 0, &behind_count) == JPT_MESH_SOFTWARE_BEHIND && behind_count == 2);
             CHECK(jpt_mesh_rects_relation(&in_front, 1, &box, 0, &behind_count) == JPT_MESH_SOFTWARE_CLEAR && !behind_count);
             CHECK(jpt_mesh_rects_relation(mixed, 2, &box, 0, NULL) == JPT_MESH_SOFTWARE_CROSSING);
+            /* None noted, as when the renderer tests them against the scene's depth: no mesh is refused or held back. */
+            CHECK(jpt_mesh_rects_relation(mixed, 0, &box, 5, &behind_count) == JPT_MESH_SOFTWARE_CLEAR && !behind_count);
             CHECK(jpt_mesh_rects_relation(&aside, 1, &box, 0, NULL) == JPT_MESH_SOFTWARE_CLEAR &&
                   jpt_mesh_rects_relation(&aside, 1, &box, 5, NULL) == JPT_MESH_SOFTWARE_CROSSING);
             {
@@ -1436,10 +1526,122 @@ static void test_mesh_host_path(void) {
                       !pending[0] && !pending[1]);
                 CHECK(jpt_mesh_late_count_off(&far_away[1], waiting, 2, pending, ready) == 0);
             }
+            {
+                /* A large instance's depth range meets every software polygon near it: its own polygons decide. A is
+                 * near, B far; s1 lies behind A, s2 in front of B, s3 crosses A, s4 meets neither, s5 is in front of B
+                 * and nearer than s1. */
+                const jpt_mesh_rect_t whole = { 0, 0, 100, 100, 1.0f, 10.0f };
+                const jpt_mesh_rect_t polys[2] = { { 0, 0, 40, 40, 1.0f, 2.0f }, { 60, 60, 100, 100, 8.0f, 10.0f } };
+                const jpt_mesh_rect_t s1 = { 10, 10, 20, 20, 3.0f, 4.0f }, s2 = { 70, 70, 80, 80, 5.0f, 6.0f };
+                const jpt_mesh_rect_t s3 = { 10, 10, 20, 20, 1.5f, 3.0f }, s4 = { 45, 45, 55, 55, 3.0f, 4.0f };
+                const jpt_mesh_rect_t s5 = { 70, 70, 80, 80, 2.0f, 2.5f };
+                const jpt_mesh_rect_t behind_front[2] = { s1, s2 }, behind_nearer[3] = { s1, s5, s4 };
+                jpt_mesh_rect_t wait;
+                uint32_t pending[1] = { 0 }, ready[1];
+                CHECK(jpt_mesh_rects_relation(&s1, 1, &whole, 0, NULL) == JPT_MESH_SOFTWARE_CROSSING);
+                CHECK(jpt_mesh_polygons_relation(&s1, 1, &whole, polys, 2, 0, &wait) == JPT_MESH_SOFTWARE_BEHIND &&
+                      wait.far_depth == 3.0f && wait.near_depth == 1.0f && wait.x1 == 100);
+                CHECK(jpt_mesh_polygons_relation(&s1, 1, &whole, NULL, 0, 0, &wait) == JPT_MESH_SOFTWARE_CROSSING &&
+                      wait.far_depth == 10.0f);
+                CHECK(jpt_mesh_polygons_relation(&s2, 1, &whole, polys, 2, 0, NULL) == JPT_MESH_SOFTWARE_CLEAR);
+                CHECK(jpt_mesh_polygons_relation(behind_front, 2, &whole, polys, 2, 0, NULL) == JPT_MESH_SOFTWARE_CROSSING);
+                CHECK(jpt_mesh_polygons_relation(&s3, 1, &whole, polys, 2, 0, NULL) == JPT_MESH_SOFTWARE_CROSSING);
+                CHECK(jpt_mesh_polygons_relation(&s4, 1, &whole, polys, 2, 0, NULL) == JPT_MESH_SOFTWARE_CLEAR);
+                CHECK(jpt_mesh_polygons_relation(&s4, 1, &whole, polys, 2, 6, NULL) == JPT_MESH_SOFTWARE_CROSSING);
+                CHECK(jpt_mesh_polygons_relation(behind_nearer, 3, &whole, polys, 2, 0, &wait) == JPT_MESH_SOFTWARE_BEHIND &&
+                      wait.far_depth == 3.0f);
+                /* Counted off against the wait rectangle: s1 and s4 (harmless, it meets no polygon), never s5 in front. */
+                for (unsigned j = 0; j < 3; ++j) pending[0] += (uint32_t)jpt_mesh_rect_behind(&behind_nearer[j], &wait, 0);
+                CHECK(pending[0] == 2 && jpt_mesh_late_count_off(&s5, &wait, 1, pending, ready) == 0 && pending[0] == 2 &&
+                      jpt_mesh_late_count_off(&s1, &wait, 1, pending, ready) == 0 &&
+                      jpt_mesh_late_count_off(&s4, &wait, 1, pending, ready) == 1 && ready[0] == 0);
+            }
+        }
+    }
+    {
+        /* SetMipLevel's choice: a 10 px square showing a quarter of a 256 px texture wants its smallest level; nearer,
+         * finer ones; a corner past the near plane, the finest. */
+        float points[4][3] = { { 0 } };
+        jpt_mesh_vertex_t vertices[4] = { { { 0 }, { 0.0f, 0.0f }, 0 }, { { 0 }, { 0.5f, 0.0f }, 1 },
+                                          { { 0 }, { 0.5f, 0.5f }, 2 }, { { 0 }, { 0.0f, 0.5f }, 3 } };
+        jpt_mesh_polygon_t polygon = { { 0 }, 0.0f, 0, 4, 0, 0, 0 };
+        uint16_t corners[4] = { 0, 1, 2, 3 };
+        jpt_mesh_t square = { 0 };
+        jpt_mesh_screen_t at[4] = { { 0, 0, 1, 1, 0, 0 }, { 10, 0, 1, 1, 0, 0 }, { 10, 10, 1, 1, 0, 0 }, { 0, 10, 1, 1, 0, 0 } };
+        const float texels[4] = { 65536.0f, 16384.0f, 4096.0f, 1024.0f };
+        jpt_mesh_mip_rule_t rule = { 1.44f, 20.0f, 0 };
+        float area, uv;
+        square.points = points;
+        square.vertices = vertices;
+        square.polygons = &polygon;
+        square.corners = corners;
+        square.point_count = square.vertex_count = square.corner_count = 4;
+        square.polygon_count = 1;
+        jpt_mesh_polygon_areas(&square, 0, at, 0.5f, &area, &uv);
+        CHECK(area == 100.0f && uv == 0.25f);
+        CHECK(jpt_mesh_mip_level(&rule, texels, 4, area, uv) == 3 && jpt_mesh_mip_level(&rule, texels, 4, 10000.0f, uv) == 1);
+        CHECK(jpt_mesh_mip_level(&rule, texels, 4, 100000.0f, uv) == 0 && jpt_mesh_mip_level(&rule, texels, 1, 100000.0f, uv) == 0);
+        CHECK(jpt_mesh_mip_level(&rule, texels, 4, 20.0f, 0.0f) == 3 && jpt_mesh_mip_level(&rule, texels, 4, NAN, uv) == 3);
+        rule.use = 2;
+        CHECK(jpt_mesh_mip_level(&rule, texels, 4, 100000.0f, uv) == 1);
+        rule.use = 1;
+        CHECK(jpt_mesh_mip_level(&rule, texels, 4, 100000.0f, uv) == 3);
+        rule.use = 0;
+        at[2].depth = 0.1f;
+        jpt_mesh_polygon_areas(&square, 0, at, 0.5f, &area, &uv);
+        CHECK(isinf(area) && jpt_mesh_mip_level(&rule, texels, 4, area, uv) == 0);
+        CHECK(l->mip_asked == JPT_MESH_MIP_NONE && !strcmp(mesh_draw_outcome_name(MESH_DRAW_FINER), "texture level loaded by the game"));
+        {
+            /* One draw by the game may not bring the level (read from disk behind the frame): it is asked for again,
+             * ever less often, at once for a finer one, and from the start once nothing is missing. */
+            unsigned asks = 0;
+            uint32_t last = 0, gap = 0;
+            CHECK(!jpt_mesh_mip_ask(l, JPT_MESH_MIP_NONE, 100) && jpt_mesh_mip_ask(l, 2, 100) && !jpt_mesh_mip_ask(l, 2, 107) &&
+                  jpt_mesh_mip_ask(l, 2, 108) && !jpt_mesh_mip_ask(l, 2, 123) && jpt_mesh_mip_ask(l, 1, 110) &&
+                  !jpt_mesh_mip_ask(l, 2, 117) && jpt_mesh_mip_ask(l, 2, 118));
+            CHECK(!jpt_mesh_mip_ask(l, JPT_MESH_MIP_NONE, 119) && l->mip_asked == JPT_MESH_MIP_NONE && jpt_mesh_mip_ask(l, 2, 120));
+            for (uint32_t f = 121; f < 2120; ++f) {
+                if (!jpt_mesh_mip_ask(l, 2, f)) continue;
+                asks++;
+                gap = f - last;
+                last = f;
+            }
+            CHECK(asks == 18 && gap == JPT_MESH_MIP_WAIT_MOST);
+            CHECK(!jpt_mesh_mip_ask(l, JPT_MESH_MIP_NONE, 0) && jpt_mesh_mip_ask(l, 1, 0xFFFFFFFCu) && !jpt_mesh_mip_ask(l, 1, 3) &&
+                  jpt_mesh_mip_ask(l, 1, 4));
+            CHECK(!jpt_mesh_mip_ask(l, JPT_MESH_MIP_NONE, 5));
+        }
+        {
+            /* The host binds the finest level it holds (want 0); a wanted level falls back smaller first. */
+            const uint8_t held_levels[4] = { 0, 1, 0, 1 }, none[4] = { 0 };
+            static jpt_mesh_pictures_t pictures;
+            int held = -1;
+            jpt_mesh_pictures_note(&pictures, 0x1000, 0x5000, 2);
+            jpt_mesh_pictures_note(&pictures, 0, 0x5000, 1);
+            CHECK(jpt_mesh_pictures_find(&pictures, 0x1000) && jpt_mesh_pictures_find(&pictures, 0x1000)->texture == 0x5000 &&
+                  jpt_mesh_pictures_find(&pictures, 0x1000)->level == 2 && !jpt_mesh_pictures_find(&pictures, 0x2000) &&
+                  !jpt_mesh_pictures_find(&pictures, 0));
+            jpt_mesh_pictures_note(&pictures, 0x1000, 0x6000, 3);
+            CHECK(jpt_mesh_pictures_find(&pictures, 0x1000)->texture == 0x6000 && mesh_draw_finest_picture(0x7000) == 0x7000);
+            jpt_mesh_pictures_forget(&pictures, 0x2000);
+            CHECK(jpt_mesh_pictures_find(&pictures, 0x1000) != NULL);
+            jpt_mesh_pictures_forget(&pictures, 0x1000);
+            CHECK(!jpt_mesh_pictures_find(&pictures, 0x1000));
+            jpt_mesh_pictures_note(&pictures, 0x1000, 0x5000, 2);
+            jpt_mesh_pictures_clear(&pictures);
+            CHECK(!jpt_mesh_pictures_find(&pictures, 0x1000));
+            CHECK(jpt_mesh_mip_capped(0, 4, 0, 512, 256) == 1 && jpt_mesh_mip_capped(0, 4, 1, 512, 256) == 0 &&
+                  jpt_mesh_mip_capped(0, 4, 0, 256, 256) == 0 && jpt_mesh_mip_capped(3, 4, 0, 512, 256) == 3);
+            CHECK(jpt_mesh_mip_bound(held_levels, 4, 1, &held) == 1 && held == 1);
+            CHECK(jpt_mesh_mip_bound(held_levels, 4, 0, &held) == 1 && held == 0);
+            CHECK(jpt_mesh_mip_bound(held_levels, 4, 2, &held) == 3 && held == 0);
+            CHECK(jpt_mesh_mip_bound(held_levels, 3, 2, &held) == 1 && held == 0);
+            CHECK(jpt_mesh_mip_bound(held_levels, 4, JPT_MESH_MIP_NONE, &held) == 3 && held == 1);
+            CHECK(jpt_mesh_mip_bound(none, 4, 1, &held) == JPT_MESH_MIP_NONE && !held);
         }
     }
     mesh_draw_reset_stats();
-    CHECK(!mesh_draw_enabled() && mesh_draw_offer(&mesh, l, 0, 0, ahead, 1, 7) == MESH_DRAW_OFF);
+    CHECK(!mesh_draw_enabled() && mesh_draw_offer(&mesh, l, 0, 0, ahead, NULL, 1, 7) == MESH_DRAW_OFF);
     mesh_draw_stats(&stats);
     CHECK(stats.offers == 1 && stats.outcomes[MESH_DRAW_OFF] == 1 && !strcmp(mesh_draw_outcome_name(MESH_DRAW_UNLIT), "not lit yet"));
     CHECK(!strcmp(mesh_draw_outcome_name(MESH_DRAW_OVERLAP), "over a software polygon") && !l->game_until);
@@ -1459,7 +1661,7 @@ static void test_mesh_host_path(void) {
     CHECK(mesh_draw_before_restore(99, 100) && !mesh_draw_before_restore(100, 100) && !mesh_draw_before_restore(101, 100));
     CHECK(mesh_draw_before_restore(0xFFFFFFF0u, 5) && !mesh_draw_before_restore(5, 0xFFFFFFF0u));
     mesh_draw_device_restored();
-    CHECK(mesh_draw_offer(&mesh, l, 0, 0, ahead, 1, 8) == MESH_DRAW_OFF);
+    CHECK(mesh_draw_offer(&mesh, l, 0, 0, ahead, NULL, 1, 8) == MESH_DRAW_OFF);
     jpt_mesh_lightings_clear(&table);
     jpt_mesh_free(&mesh);
 }

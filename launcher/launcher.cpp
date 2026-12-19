@@ -121,10 +121,6 @@ constexpr char kAmbientOcclusionHelp[] =
     "Higher levels look smoother and cost more. Vulkan only.";
 #endif
 constexpr char kVSyncHelp[] = "On prevents tearing. Off allows it, for the lowest latency and G-Sync/FreeSync.";
-constexpr char kPerformanceOptimizationsHelp[] =
-    "On lets the game use faster ways of drawing where this computer supports them: a separate thread that sends the "
-    "frames to the graphics card, shaders kept compiled between sessions and, with Vulkan, all textures in one table. "
-    "The picture is the same. Off draws the dependable way. Try On and keep it if the game runs more smoothly.";
 constexpr char kFrameRateLimitHelp[] =
     "The most frames per second the game draws. Match monitor follows the refresh rate of the monitor showing the game. "
     "With VSync on, a limit at or above the refresh rate changes nothing. The game's speed does not depend on it.";
@@ -146,9 +142,9 @@ constexpr char kSkipIntroHelp[] =
 constexpr char kVideoSubtitlesHelp[] =
     "Shows subtitles in the game's language over the intro, the New Game video and the ending, where people speak.";
 constexpr char kWorldDetailHelp[] =
-    "How far the world keeps its real 3D models. Standard is the usual view. High keeps trees, rocks and buildings as "
-    "3D models about twice as far, draws distant objects farther and the terrain finer. Maximum keeps every object at "
-    "its most detailed model and 3D as far as the engine allows. Higher levels use more of the processor.";
+    "How far objects are drawn, and how far they stay full 3D models. Past that distance the game swaps them for flat "
+    "pictures or leaves them out: that is the pop-in you may see while moving. Standard is the balanced choice. High "
+    "draws objects farther, with less pop-in. Maximum has the least pop-in and uses the processor the most.";
 constexpr char kWorldStandard[] = "World detail\x1F" "Standard";
 constexpr char kWorldHigh[] = "World detail\x1F" "High";
 constexpr char kWorldMaximum[] = "World detail\x1F" "Maximum";
@@ -1180,6 +1176,19 @@ private:
             resolutions.push_back({jpt_render_presets[preset].key, ResolutionLabel(preset, box)});
         }
         ui.Combo("Render resolution", kRenderResolutionHelp, JPT_KEY_RENDER_RESOLUTION, "native", resolutions);
+        ui.Toggle("VSync", kVSyncHelp, JPT_KEY_VSYNC, true, "Off", "On");
+        ui.Combo("Frame rate limit", kFrameRateLimitHelp, JPT_KEY_FPS_LIMIT, "unlimited",
+                 {{"unlimited", "Unlimited"},
+                  {"30", "30"},
+                  {"60", "60"},
+                  {"90", "90"},
+                  {"120", "120"},
+                  {"144", "144"},
+                  {"165", "165"},
+                  {"240", "240"},
+                  {"monitor", "Match monitor"}});
+        ui.Combo("World detail", kWorldDetailHelp, JPT_KEY_WORLD_DETAIL, "standard",
+                 {{"standard", kWorldStandard}, {"high", kWorldHigh}, {"maximum", kWorldMaximum}});
         FieldOfViewRow(ui);
         AntiAliasingRow(ui);
         ui.Combo("Ambient occlusion", kAmbientOcclusionHelp, JPT_KEY_AMBIENT_OCCLUSION, "medium",
@@ -1194,8 +1203,6 @@ private:
             ui.Toggle("Enhanced sky", available ? kEnhancedSkyHelp : kDirect3DOnlyHelp, JPT_KEY_ENHANCED_SKY, true, "Off", "On");
             ImGui::EndDisabled();
         }
-        ui.Combo("World detail", kWorldDetailHelp, JPT_KEY_WORLD_DETAIL, "standard",
-                 {{"standard", kWorldStandard}, {"high", kWorldHigh}, {"maximum", kWorldMaximum}});
         {
             const bool available = Direct3DEffectsAvailable(settings_.Get(JPT_KEY_RENDERER));
             ImGui::BeginDisabled(!available);
@@ -1207,24 +1214,6 @@ private:
                       {"anisotropic4", "Anisotropic 4x"},
                       {"anisotropic8", "Anisotropic 8x"},
                       {"anisotropic16", "Anisotropic 16x"}});
-            ImGui::EndDisabled();
-        }
-        ui.Toggle("VSync", kVSyncHelp, JPT_KEY_VSYNC, true, "Off", "On");
-        ui.Combo("Frame rate limit", kFrameRateLimitHelp, JPT_KEY_FPS_LIMIT, "unlimited",
-                 {{"unlimited", "Unlimited"},
-                  {"30", "30"},
-                  {"60", "60"},
-                  {"90", "90"},
-                  {"120", "120"},
-                  {"144", "144"},
-                  {"165", "165"},
-                  {"240", "240"},
-                  {"monitor", "Match monitor"}});
-        {
-            const bool hardware = Direct3DEffectsAvailable(settings_.Get(JPT_KEY_RENDERER));
-            ImGui::BeginDisabled(!hardware);
-            ui.Toggle("Performance optimizations", hardware ? kPerformanceOptimizationsHelp : kDirect3DOnlyHelp,
-                      JPT_KEY_PERFORMANCE_OPTIMIZATIONS, false, "Off", "On");
             ImGui::EndDisabled();
         }
         ui.EndRows();

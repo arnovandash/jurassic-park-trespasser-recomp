@@ -1,5 +1,6 @@
 #include "mesh_draw.h"
 
+#include <math.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -27,6 +28,10 @@
 #define FOG_SCALE GVA(0x0064E710)
 #define K_255 GVA(0x0064DBCC)
 #define Z_LIMIT GVA(0x0064E708)
+#define MIP_THRESHOLD GVA(0x00668EE8) /* CTexture::fMipmapThreshold */
+#define MIP_USE GVA(0x00732B14)       /* CTexture::emuMipUse */
+#define MIP_SMALLEST_AREA GVA(0x0064E33C)
+#define MIP_MAX_DIM GVA(0x006D0F1C) /* d3dDriver.iRecommendedMaxDim */
 
 enum { STATE_ALPHA = 0, STATE_FOG = 1, STATE_TRANSPARENT = 2, STATE_SHADED = 3, STATE_SPECULAR = 4,
        STATE_WRAP_U = 8, STATE_WRAP_V = 9, STATE_FILTERING = 0xA, STATE_TEXTURE = 0xC };
@@ -35,7 +40,8 @@ enum { TSS_ADDRESS = 0xC, TSS_ADDRESSU = 0xD, TSS_ADDRESSV = 0xE, TSS_MAGFILTER 
 enum { GET_RENDER_STATE = 0x54, SET_RENDER_STATE = 0x58, DRAW_PRIMITIVE = 0x70, SET_TEXTURE = 0x98, SET_STAGE_STATE = 0xA0 };
 enum { RS_ALPHAREF = 0x18, RS_ALPHAFUNC = 0x19, CMP_GREATER = 5, CMP_GREATEREQUAL = 7, CMP_ALWAYS = 8, CUTOUT_REF = 0x80 };
 enum { TEXTURE_MIPS = 0x08, TEXTURE_MIP_COUNT = 0x20, TEXTURE_CLUT = 0x2C, CLUT_MATERIAL = 0x08, MATERIAL_TABLE = 0x54 };
-enum { RASTER_WIDTH = 0x08, RASTER_HEIGHT = 0x0C, RASTER_LINKED = 0x48, RASTER_D3D_TEXTURE = 0x5C };
+enum { RASTER_WIDTH = 0x08, RASTER_HEIGHT = 0x0C, RASTER_FWIDTH = 0x1C, RASTER_FHEIGHT = 0x20, RASTER_LINKED = 0x48,
+       RASTER_D3D_TEXTURE = 0x5C };
 
 #define MIPS_MOST 6u
 #define BATCH_VERTICES 3072u
@@ -43,10 +49,6 @@ enum { RASTER_WIDTH = 0x08, RASTER_HEIGHT = 0x0C, RASTER_LINKED = 0x48, RASTER_D
 #define TRIANGLE_LIST 4u
 #define TL_FVF 0x1C4u
 #define DRAW_FLAGS 0x1Cu
-/* An instance drawn from a coarser texture level goes back to the game after this many frames, or once the camera is
- * this much closer, so the game loads the finer levels. */
-#define REFRESH_FRAMES 240u
-#define REFRESH_NEARER 0.7f
 /* A software polygon behind an instance paints over it, so the game sorts it for this many frames; last frame's
  * software polygons, grown by the margin for motion, predict this frame's. */
 #define OVERLAP_FRAMES 30u
@@ -61,14 +63,17 @@ enum { POLYGON_SIZE = 0x7C, POLYGON_ACCEPT = 0x71, POLYGON_PRERASTERIZED = 0x73,
        POLYGON_SCREEN = 0x4C, POLYGON_MIN_Z = 0x5C, POLYGON_MAX_Z = 0x60 };
 
 typedef struct {
-    uint32_t texture, iface, material, raster, linked, mip;
+    uint32_t texture, iface, material, raster, linked, mip, count, want;
+    uint32_t rasters[MIPS_MOST], linkeds[MIPS_MOST], ifaces[MIPS_MOST], dims[MIPS_MOST];
+    float texels[MIPS_MOST]; /* each level's width x height */
+    uint8_t resident[MIPS_MOST]; /* a Direct3D picture of the level's own size */
     uint8_t resolved, valid;
 } surface_t;
 
 typedef struct {
     const jpt_mesh_t* mesh;
     jpt_mesh_lighting_t* lighting;
-    jpt_mesh_rect_t rect;
+    jpt_mesh_rect_t rect, wait; /* wait: what jpt_mesh_late_count_off judges it by while it waits */
     jpt_mesh_camera_t camera;
     const float* light;
     const uint32_t* features;
@@ -76,6 +81,7 @@ typedef struct {
     float m[12], eye[3];
     uint32_t polys, poly_count, screens, surfaces;
     uint32_t store; /* its mesh's store entry + 1 when the GPU draws it, else 0 */
+    uint32_t instance; /* the lighting record's key, with mesh->mesh */
 } instance_t;
 
 typedef struct {
@@ -114,6 +120,11 @@ static struct {
     uint32_t cap, ready_cap, rect_cap;
 } L;
 static int s_late_on;
+static int (*s_depth_tested)(void);
+static struct {
+    jpt_mesh_rect_t* rects;
+    uint32_t cap;
+} PR; /* the visible polygons' rectangles of the instance being judged */
 
 /* Every mesh the host has drawn this world, in the mesh's own space: one vertex per corner and, per group of polygons
  * sharing a texture, address mode and transparency, a triangle list; instances add only their transforms and colours. */
@@ -164,6 +175,8 @@ static int s_restore_pending, s_restored;
 static uint32_t s_restored_at;
 static uint32_t s_buffer;
 static mesh_draw_stats_t s_stats;
+static jpt_mesh_pictures_t s_pictures;
+static void (*s_cutout)(int on);
 
 static int reserve(void** data, uint32_t* cap, uint32_t need, size_t size) {
     void* grown;
@@ -191,6 +204,15 @@ static void drop_queue(void) {
     reset_queue(Q.frame, Q.world);
 }
 
+static void begin_frame(uint32_t frame, unsigned world) {
+    if (frame == Q.frame && world == Q.world) return;
+    if (Q.instance_count) {
+        s_stats.queues_unflushed++;
+        drop_queue();
+    }
+    reset_queue(frame, world);
+}
+
 static uint32_t rd32(uint32_t va) { return *(const uint32_t*)ADDR(va); }
 static uint8_t rd8(uint32_t va) { return *(const uint8_t*)ADDR(va); }
 static double rdf(uint32_t va) { return *(const float*)ADDR(va); }
@@ -201,35 +223,72 @@ static uint32_t bits_of(float f) {
     return u;
 }
 
-/* The texture's finest level with a Direct3D picture, and the colour table its lighting goes through. */
+/* The Direct3D picture of a texture's level, 0 when the card holds none of the level's own size. */
+static uint32_t level_picture(uint32_t texture, uint32_t m, uint32_t* raster_out, uint32_t* linked_out) {
+    uint32_t raster = 0, linked = 0, iface = 0, w0, h0, w1, h1;
+    if (!guest_read32(texture + TEXTURE_MIPS + 4u * m, &raster) || !raster || raster == NULL_RASTER ||
+        !guest_read32(raster + RASTER_LINKED, &linked) || !linked || linked == NULL_RASTER ||
+        !guest_read32(linked + RASTER_D3D_TEXTURE, &iface) || !iface)
+        return 0;
+    /* A picture padded to powers of two maps the polygon's UVs elsewhere. */
+    if (!guest_read32(raster + RASTER_WIDTH, &w0) || !guest_read32(raster + RASTER_HEIGHT, &h0) ||
+        !guest_read32(linked + RASTER_WIDTH, &w1) || !guest_read32(linked + RASTER_HEIGHT, &h1) || w0 != w1 || h0 != h1)
+        return 0;
+    if (raster_out) *raster_out = raster;
+    if (linked_out) *linked_out = linked;
+    return iface;
+}
+
+/* The texture's levels, which of them have a Direct3D picture, and the colour table its lighting goes through. */
 static int resolve_surface(uint32_t texture, surface_t* s) {
     uint32_t count, clut, material, table;
+    int any = 0;
     s->resolved = 1;
     s->valid = 0;
     s->texture = texture;
+    s->want = JPT_MESH_MIP_NONE;
     if (!guest_read32(texture + TEXTURE_MIP_COUNT, &count) || !count || count > MIPS_MOST) return 0;
-    for (uint32_t m = 0; m < (count > 1u ? count : 1u); ++m) {
-        uint32_t raster, linked, iface, w0, h0, w1, h1;
-        if (!guest_read32(texture + TEXTURE_MIPS + 4u * m, &raster) || !raster || raster == NULL_RASTER ||
-            !guest_read32(raster + RASTER_LINKED, &linked) || !linked || linked == NULL_RASTER ||
-            !guest_read32(linked + RASTER_D3D_TEXTURE, &iface) || !iface)
-            continue;
-        /* A picture padded to powers of two maps the polygon's UVs elsewhere. */
-        if (!guest_read32(raster + RASTER_WIDTH, &w0) || !guest_read32(raster + RASTER_HEIGHT, &h0) ||
-            !guest_read32(linked + RASTER_WIDTH, &w1) || !guest_read32(linked + RASTER_HEIGHT, &h1) || w0 != w1 || h0 != h1)
-            return 0;
-        s->iface = iface;
-        s->raster = raster;
-        s->linked = linked;
-        s->mip = m;
-        break;
+    s->count = count;
+    for (uint32_t m = 0; m < count; ++m) {
+        uint32_t raster = 0, w0 = 0, h0 = 0, fw, fh;
+        float x, y;
+        s->texels[m] = INFINITY;
+        s->rasters[m] = s->linkeds[m] = s->ifaces[m] = s->dims[m] = 0;
+        s->resident[m] = 0;
+        if (!guest_read32(texture + TEXTURE_MIPS + 4u * m, &raster) || !raster) continue;
+        if (guest_read32(raster + RASTER_FWIDTH, &fw) && guest_read32(raster + RASTER_FHEIGHT, &fh)) {
+            memcpy(&x, &fw, 4);
+            memcpy(&y, &fh, 4);
+            s->texels[m] = x * y;
+        }
+        if (guest_read32(raster + RASTER_WIDTH, &w0) && guest_read32(raster + RASTER_HEIGHT, &h0))
+            s->dims[m] = (int32_t)w0 >= (int32_t)h0 ? w0 : h0;
+        if (!(s->ifaces[m] = level_picture(texture, m, &s->rasters[m], &s->linkeds[m]))) continue;
+        s->resident[m] = 1;
+        if (m) jpt_mesh_pictures_note(&s_pictures, s->ifaces[m], texture, m);
+        any = 1;
     }
-    if (!s->iface || !guest_read32(texture + TEXTURE_CLUT, &clut) || !guest_read32(clut + CLUT_MATERIAL, &material) ||
-        !material || !guest_read32(material + MATERIAL_TABLE, &table) || !table)
+    if (!any || !guest_read32(texture + TEXTURE_CLUT, &clut) || !guest_read32(clut + CLUT_MATERIAL, &material) || !material ||
+        !guest_read32(material + MATERIAL_TABLE, &table) || !table)
         return 0;
     s->material = material;
     s->valid = 1;
     return 1;
+}
+
+/* Binds the finest level the card holds, the GPU's own mipmaps filtering it; 1 when it is as fine as the game's choice. */
+static int bind_surface(surface_t* s) {
+    int held;
+    const uint32_t m = jpt_mesh_mip_bound(s->resident, s->count, 0u, &held);
+    if (m == JPT_MESH_MIP_NONE) {
+        s->valid = 0;
+        return 1;
+    }
+    s->mip = m;
+    s->iface = s->ifaces[m];
+    s->raster = s->rasters[m];
+    s->linked = s->linkeds[m];
+    return s->want == JPT_MESH_MIP_NONE || m <= s->want;
 }
 
 /* The picture the queue bound is still the texture's: an upload since may have evicted it. */
@@ -258,14 +317,52 @@ static int read_camera(uint32_t context, jpt_mesh_camera_t* c) {
     return perspective == 1 && c->near_clip > 0.0f && c->near_clip < c->far_clip && c->inv_z > 0.0f;
 }
 
+/* The level CRenderPolygon::SetMipLevel draws each visible polygon from, folded per surface into its finest. */
+static void want_levels(const jpt_mesh_t* mesh, const uint32_t* polys, uint32_t n, surface_t* surfaces,
+                        const jpt_mesh_screen_t* screens, float near_clip) {
+    jpt_mesh_mip_rule_t rule;
+    const uint32_t max_dim = rd32(MIP_MAX_DIM);
+    rule.threshold = (float)rdf(MIP_THRESHOLD);
+    rule.smallest_area = (float)rdf(MIP_SMALLEST_AREA);
+    rule.use = rd32(MIP_USE);
+    for (uint32_t i = 0; i < n; ++i) {
+        surface_t* e = &surfaces[mesh->polygons[polys[i]].surface];
+        float screen, uv;
+        uint32_t level = 0;
+        if (e->want == 0u) continue;
+        if (e->count > 1u) {
+            jpt_mesh_polygon_areas(mesh, polys[i], screens, near_clip, &screen, &uv);
+            level = jpt_mesh_mip_level(&rule, e->texels, e->count, screen, uv);
+            level = jpt_mesh_mip_capped(level, e->count, e->resident[level], e->dims[level], max_dim);
+        }
+        if (level < e->want) e->want = level;
+    }
+}
+
 static int software_recent(uint32_t frame, unsigned world) { return SW.world == world && frame - SW.frame <= 2u; }
 
+/* The software polygons against the instance, refined to its visible polygons where its whole rectangle meets a crossing. */
+static jpt_mesh_software_t software_relation(const jpt_mesh_t* mesh, const jpt_mesh_rect_t* rect, const uint32_t* polys, uint32_t n,
+                                             const jpt_mesh_screen_t* screens, float near_clip, int32_t margin,
+                                             jpt_mesh_rect_t* wait, int* kept) {
+    const jpt_mesh_software_t whole = jpt_mesh_rects_relation(SW.rects, SW.count, rect, margin, NULL);
+    if (whole != JPT_MESH_SOFTWARE_CROSSING || !reserve((void**)&PR.rects, &PR.cap, n ? n : 1u, sizeof *PR.rects)) {
+        if (wait) *wait = *rect;
+        return whole;
+    }
+    for (uint32_t i = 0; i < n; ++i) jpt_mesh_polygon_rect(mesh, polys[i], screens, near_clip, &PR.rects[i]);
+    const jpt_mesh_software_t refined = jpt_mesh_polygons_relation(SW.rects, SW.count, rect, PR.rects, n, margin, wait);
+    if (kept && refined != JPT_MESH_SOFTWARE_CROSSING) *kept = 1;
+    return refined;
+}
+
 static mesh_draw_outcome_t queue_instance(const jpt_mesh_t* mesh, jpt_mesh_lighting_t* lighting, uint32_t context,
-                                          uint32_t shape, const float m[12], uint32_t frame) {
+                                          uint32_t shape, const float m[12], const float* pose, uint32_t frame) {
     jpt_mesh_camera_t camera;
     jpt_mesh_rect_t rect;
     float eye[3];
-    uint32_t unlit, n;
+    uint32_t unlit, n, missing;
+    int moved;
     instance_t* in;
     if (!jpt_mesh_eye(m, eye) || !read_camera(context, &camera)) return MESH_DRAW_CAMERA;
     if (!reserve((void**)&Q.polys, &Q.poly_cap, Q.poly_count + mesh->polygon_count, sizeof *Q.polys) ||
@@ -275,38 +372,50 @@ static mesh_draw_outcome_t queue_instance(const jpt_mesh_t* mesh, jpt_mesh_light
         return MESH_DRAW_MEMORY;
     if (!jpt_mesh_project(mesh, m, &camera, Q.screens + Q.screen_count)) return MESH_DRAW_DEPTH;
     jpt_mesh_screen_rect(Q.screens + Q.screen_count, mesh->point_count, camera.near_clip, &rect);
-    if (software_recent(frame, Q.world)) {
-        const jpt_mesh_software_t r = jpt_mesh_rects_relation(SW.rects, SW.count, &rect, OVERLAP_MARGIN, NULL);
-        if (r == JPT_MESH_SOFTWARE_CROSSING || (r == JPT_MESH_SOFTWARE_BEHIND && !s_late_on)) {
-            lighting->game_until = frame + OVERLAP_FRAMES;
-            return MESH_DRAW_OVERLAP;
-        }
-    }
-    if (mesh->always_face && jpt_mesh_lighting_varies(lighting, mesh)) {
+    moved = jpt_mesh_lighting_moved(lighting, pose);
+    if ((mesh->always_face || moved) && jpt_mesh_lighting_varies(lighting, mesh)) {
         if (!s_lighter || !s_lighter(context, shape, mesh, lighting, 1)) return MESH_DRAW_TURNING;
-        s_stats.host_relit++;
+        if (mesh->always_face) s_stats.host_relit++;
+        else s_stats.host_moved++;
     }
+    if (moved || (pose && !lighting->posed)) jpt_mesh_lighting_set_pose(lighting, pose);
     n = jpt_mesh_visible(mesh, lighting, eye, Q.screens + Q.screen_count, &camera, Q.polys + Q.poly_count, &unlit);
     if (unlit && s_lighter && s_lighter(context, shape, mesh, lighting, 0)) {
         s_stats.host_lit++;
         n = jpt_mesh_visible(mesh, lighting, eye, Q.screens + Q.screen_count, &camera, Q.polys + Q.poly_count, &unlit);
     }
     if (unlit) return MESH_DRAW_UNLIT;
+    if (software_recent(frame, Q.world)) {
+        int kept = 0;
+        const jpt_mesh_software_t r = software_relation(mesh, &rect, Q.polys + Q.poly_count, n, Q.screens + Q.screen_count,
+                                                        camera.near_clip, OVERLAP_MARGIN, NULL, &kept);
+        s_stats.overlap_kept += (unsigned long long)kept;
+        if (r == JPT_MESH_SOFTWARE_CROSSING || (r == JPT_MESH_SOFTWARE_BEHIND && !s_late_on)) {
+            lighting->game_until = frame + OVERLAP_FRAMES;
+            return MESH_DRAW_OVERLAP;
+        }
+    }
     memset(Q.surfaces + Q.surface_count, 0, (size_t)mesh->surface_count * sizeof *Q.surfaces);
-    lighting->coarse = 0;
     for (uint32_t i = 0; i < n; ++i) {
         const uint32_t s = mesh->polygons[Q.polys[Q.poly_count + i]].surface;
         surface_t* e = &Q.surfaces[Q.surface_count + s];
-        if (!e->resolved) {
-            resolve_surface(mesh->surfaces[s].texture, e);
-            if (e->mip) lighting->coarse = 1;
-        }
+        if (!e->resolved) resolve_surface(mesh->surfaces[s].texture, e);
         if (!e->valid) return MESH_DRAW_TEXTURE;
     }
+    want_levels(mesh, Q.polys + Q.poly_count, n, Q.surfaces + Q.surface_count, Q.screens + Q.screen_count, camera.near_clip);
+    missing = JPT_MESH_MIP_NONE;
+    for (uint32_t s = 0; s < mesh->surface_count; ++s) {
+        surface_t* e = &Q.surfaces[Q.surface_count + s];
+        if (!e->resolved) continue;
+        if (!bind_surface(e) && e->want < missing) missing = e->want;
+        if (!e->valid) return MESH_DRAW_TEXTURE;
+    }
+    if (jpt_mesh_mip_ask(lighting, missing, frame)) return MESH_DRAW_FINER;
     in = &Q.instances[Q.instance_count++];
     in->mesh = mesh;
     in->lighting = lighting;
-    in->rect = rect;
+    in->instance = lighting->instance;
+    in->rect = in->wait = rect;
     in->camera = camera;
     in->light = lighting->light;
     in->features = lighting->features;
@@ -327,46 +436,81 @@ static mesh_draw_outcome_t queue_instance(const jpt_mesh_t* mesh, jpt_mesh_light
 int mesh_draw_before_restore(uint32_t game_frame, uint32_t restored_at) { return (int32_t)(game_frame - restored_at) < 0; }
 
 mesh_draw_outcome_t mesh_draw_offer(const jpt_mesh_t* mesh, jpt_mesh_lighting_t* lighting, uint32_t context, uint32_t shape,
-                                    const float m[12], unsigned world, uint32_t frame) {
+                                    const float m[12], const float* pose, unsigned world, uint32_t frame) {
     const int64_t begin = perf_section_begin();
     mesh_draw_outcome_t out;
     s_stats.offers++;
     if (L.count) drop_late();
-    if (frame != Q.frame || world != Q.world) {
-        if (Q.instance_count) drop_queue();
-        reset_queue(frame, world);
-    }
+    begin_frame(frame, world);
     if (s_restore_pending) {
         s_restored_at = frame;
         s_restore_pending = 0;
         s_restored = 1;
     }
     if (!s_on || !mesh || !lighting || jpt_texhw_active()) out = MESH_DRAW_OFF;
-    else if (!lighting->game_frame || (s_restored && mesh_draw_before_restore(lighting->game_frame, s_restored_at)) ||
-             (lighting->coarse && (frame - lighting->game_frame > REFRESH_FRAMES || m[10] < lighting->game_depth * REFRESH_NEARER)))
+    else if (!lighting->game_frame || (s_restored && mesh_draw_before_restore(lighting->game_frame, s_restored_at)))
         out = MESH_DRAW_REFRESH;
     else if ((int32_t)(lighting->game_until - frame) >= 0) out = MESH_DRAW_OVERLAP;
     else if (!Q.first_done) out = MESH_DRAW_FIRST;
-    else out = queue_instance(mesh, lighting, context, shape, m, frame);
-    if (out != MESH_DRAW_QUEUED) Q.first_done = 1;
+    else out = queue_instance(mesh, lighting, context, shape, m, pose, frame);
     s_stats.outcomes[out]++;
     if (mesh) s_stats.outcome_polygons[out] += mesh->polygon_count;
     s_stats.offer_ms += perf_section_ms(begin, perf_section_begin());
     return out;
 }
 
+void mesh_draw_game_drew(unsigned world, uint32_t frame) {
+    if (!s_on) return;
+    if (L.count) drop_late();
+    begin_frame(frame, world);
+    Q.first_done = 1;
+}
+
 void mesh_draw_invalidate(void) {
     if (Q.instance_count) drop_queue();
 }
 
+void mesh_draw_lightings_moved(const jpt_mesh_lightings_t* table) {
+    if (!Q.instance_count) return;
+    for (uint32_t i = 0; i < Q.instance_count; ++i) {
+        instance_t* in = &Q.instances[i];
+        jpt_mesh_lighting_t* l = jpt_mesh_lighting_find(table, in->instance, in->mesh->mesh);
+        if (!l || l->light != in->light || l->features != in->features || l->address != in->address) {
+            drop_queue();
+            return;
+        }
+        in->lighting = l;
+    }
+    s_stats.queues_followed++;
+}
+
 void mesh_draw_meshes_freed(void) {
     mesh_draw_invalidate();
+    jpt_mesh_pictures_clear(&s_pictures);
     store_reset();
 }
 
 void mesh_draw_device_restored(void) {
     mesh_draw_invalidate();
+    jpt_mesh_pictures_clear(&s_pictures);
     s_restore_pending = 1;
+}
+
+uint32_t mesh_draw_finest_picture(uint32_t picture) {
+    const jpt_mesh_picture_t* p = jpt_mesh_pictures_find(&s_pictures, picture);
+    if (!p) return picture;
+    if (level_picture(p->texture, p->level, NULL, NULL) != picture) {
+        jpt_mesh_pictures_forget(&s_pictures, picture);
+        return picture;
+    }
+    for (uint32_t k = 0; k < p->level; ++k) {
+        const uint32_t finer = level_picture(p->texture, k, NULL, NULL);
+        if (finer) {
+            s_stats.pictures_finer++;
+            return finer;
+        }
+    }
+    return picture;
 }
 
 void mesh_draw_set_lighter(mesh_draw_light_t light) { s_lighter = light; }
@@ -690,7 +834,7 @@ static void note_software(uint32_t list, uint32_t frame, unsigned world) {
     SW.count = 0;
     SW.frame = frame;
     SW.world = world;
-    if (!guest_read32(list, &n) || !guest_read32(list + 4u, &base) || !n || n > LIST_MOST ||
+    if ((s_depth_tested && s_depth_tested()) || !guest_read32(list, &n) || !guest_read32(list + 4u, &base) || !n || n > LIST_MOST ||
         !guest_readable(base, n * POLYGON_SIZE) || !reserve((void**)&SW.rects, &SW.cap, n, sizeof *SW.rects) ||
         !reserve((void**)&SW.index, &SW.index_cap, n, sizeof *SW.index))
         return;
@@ -712,16 +856,25 @@ static void note_software(uint32_t list, uint32_t frame, unsigned world) {
 
 /* This frame's software polygons came after the offers. An instance one crosses is still drawn now, and the game takes
  * it back from the next frame; one they lie wholly behind moves to the end of the queue, to wait for them (L). */
+static jpt_mesh_software_t instance_relation(instance_t* in, jpt_mesh_rect_t* wait) {
+    return software_relation(in->mesh, &in->rect, Q.polys + in->polys, in->poly_count, Q.screens + in->screens,
+                             in->camera.near_clip, 0, wait, NULL);
+}
+
 static void sort_overlaps(uint32_t frame) {
-    uint32_t early = 0, behind;
+    uint32_t early = 0;
     for (uint32_t i = 0; i < Q.instance_count; ++i) {
         instance_t* in = &Q.instances[i];
-        const jpt_mesh_software_t r = jpt_mesh_rects_relation(SW.rects, SW.count, &in->rect, 0, NULL);
+        jpt_mesh_rect_t wait;
+        const jpt_mesh_software_t r = instance_relation(in, &wait);
         if (r == JPT_MESH_SOFTWARE_CROSSING || (r == JPT_MESH_SOFTWARE_BEHIND && !s_late_on)) {
             in->lighting->game_until = frame + OVERLAP_FRAMES;
             s_stats.late_overlaps++;
         }
-        if (r == JPT_MESH_SOFTWARE_BEHIND && s_late_on) continue;
+        if (r == JPT_MESH_SOFTWARE_BEHIND && s_late_on) {
+            in->wait = wait;
+            continue;
+        }
         if (i != early) {
             const instance_t keep = Q.instances[early];
             Q.instances[early] = *in;
@@ -740,8 +893,9 @@ static void sort_overlaps(uint32_t frame) {
     }
     L.count = Q.instance_count - early;
     for (uint32_t k = 0; k < L.count; ++k) {
-        L.rects[k] = Q.instances[early + k].rect;
-        jpt_mesh_rects_relation(SW.rects, SW.count, &L.rects[k], 0, &behind);
+        uint32_t behind = 0;
+        L.rects[k] = Q.instances[early + k].wait;
+        for (uint32_t j = 0; j < SW.count; ++j) behind += (uint32_t)jpt_mesh_rect_behind(&SW.rects[j], &L.rects[k], 0);
         L.pending[k] = behind;
     }
     L.waiting = L.count;
@@ -1111,7 +1265,6 @@ static void draw_instances(uint32_t dev, uint32_t from, uint32_t to) {
 static void finish_queue(void) {
     s_stats.frames++;
     reset_queue(Q.frame, Q.world);
-    Q.first_done = 1;
 }
 
 /* Late instance k, its software polygons drawn: the game's textures may have moved since the flush. */
@@ -1126,17 +1279,25 @@ static void draw_late(uint32_t dev, uint32_t k) {
     s_stats.late_drawn++;
 }
 
+/* Late instances draw out of the depth sort's order as the early ones do, so they cut out as the early ones do. */
+static void late_cutout(int on) {
+    mesh_draw_early_phase(on);
+    if (s_cutout) s_cutout(on);
+}
+
 /* The depth sort's list is drawn: what still waits (a polygon the sort split never comes by under its own address) is
  * drawn now, after everything it lies in front of. */
 static void finish_late(void) {
     const int64_t begin = perf_section_begin();
     const uint32_t dev = L.waiting ? scene_device() : 0;
+    if (dev) late_cutout(1);
     for (uint32_t k = 0; k < L.count && L.waiting && dev; ++k) {
         if (!L.pending[k]) continue;
         L.pending[k] = 0;
         draw_late(dev, k);
         s_stats.late_at_end++;
     }
+    if (dev) late_cutout(0);
     s_stats.undrawn += L.waiting;
     finish_queue();
     s_stats.draw_ms += perf_section_ms(begin, perf_section_begin());
@@ -1171,8 +1332,7 @@ void mesh_draw_flush(uint32_t list, uint32_t frame, unsigned world) {
         G.world_seen = world;
     }
     if (L.first) draw_instances(dev, 0, L.first);
-    if (L.count) Q.first_done = 1;
-    else finish_queue();
+    if (!L.count) finish_queue();
     s_stats.draw_ms += perf_section_ms(begin, perf_section_begin());
 }
 
@@ -1193,7 +1353,9 @@ void mesh_draw_polygon_drawn(uint32_t polygon) {
     }
     {
         const int64_t begin = perf_section_begin();
+        late_cutout(1);
         for (uint32_t i = 0; i < ready; ++i) draw_late(dev, L.ready[i]);
+        late_cutout(0);
         s_stats.draw_ms += perf_section_ms(begin, perf_section_begin());
     }
     if (!L.waiting) finish_queue();
@@ -1204,6 +1366,10 @@ void mesh_draw_list_drawn(void) {
 }
 
 void mesh_draw_set_late(int on) { s_late_on = on; }
+
+void mesh_draw_set_depth_tested(int (*tested)(void)) { s_depth_tested = tested; }
+
+void mesh_draw_set_cutout(void (*cutout)(int on)) { s_cutout = cutout; }
 
 void mesh_draw_cutout_state(uint32_t func, uint32_t ref, uint32_t* out_func, uint32_t* out_ref) {
     *out_func = func;
@@ -1254,7 +1420,7 @@ void mesh_draw_install(int on) {
     s_restore_pending = s_restored = 0;
     if (on && !s_buffer) s_buffer = guest_persist(BATCH_VERTICES * TL_BYTES);
     s_on = on && s_buffer;
-    if (on) host_log("renderer", "static meshes drawn by the host once the game has lit them: %s", s_on ? "on" : "off (no memory)");
+    if (on) host_log("renderer", "static and movable meshes drawn by the host once the game has lit them: %s", s_on ? "on" : "off (no memory)");
 }
 
 int mesh_draw_enabled(void) { return s_on; }
@@ -1263,7 +1429,7 @@ const char* mesh_draw_outcome_name(mesh_draw_outcome_t outcome) {
     static const char* const names[MESH_DRAW_OUTCOMES] = {
         "drawn by the host", "host drawing off", "first of the frame", "refreshed by the game", "not lit yet",
         "no camera", "texture not on the card", "behind the camera", "out of memory", "over a software polygon",
-        "facing the camera, not lit again",
+        "turning or moving, not lit again", "texture level loaded by the game",
     };
     return (unsigned)outcome < MESH_DRAW_OUTCOMES ? names[outcome] : "?";
 }

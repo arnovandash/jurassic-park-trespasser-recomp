@@ -21,12 +21,13 @@ void tgpu_next_row(tgpu_scan_t* s, tgpu_rows_t* r, const tgpu_steps_t* d) {
     if (rem < 0) {
         rem += 0x10000;
         carry = 1;
-    } else if ((int32_t)rem > 0x10000) {
+    } else if ((int32_t)rem > 0x10000 || (d->carry_at_limit && rem == 0x10000)) {
         rem -= 0x10000;
         carry = 1;
     }
     if (carry)
         for (int i = 0; i < 3; i++) a[i] += d->carry[i];
+    s->shade = (int32_t)((uint32_t)s->shade + (uint32_t)d->shade_inc + (carry ? (uint32_t)d->shade_carry : 0u));
     s->uz = (float)a[0];
     s->vz = (float)a[1];
     s->wz = (float)a[2];
@@ -50,6 +51,77 @@ void tgpu_plane(tgpu_plane_t* p, float x0, float y0, const float a0[3], float x1
 }
 
 static float clampf(float x, float lo, float hi) { return x < lo ? lo : x > hi ? hi : x; }
+
+void tgpu_trapezoid_row(tgpu_trapezoid_t* t, int32_t y, int32_t x0, int32_t x1, int32_t shade) {
+    const int k = t->rows ? 1 : 0;
+    for (int i = k; i < 2; i++) {
+        t->y[i] = (float)y;
+        t->left[i] = (float)x0;
+        t->right[i] = (float)x1;
+        t->shade[i] = (float)((double)shade / 65536.0);
+    }
+    t->rows++;
+}
+
+void tgpu_trapezoid_shade(const tgpu_trapezoid_t* t, float origin_x, float origin_y, float out[3][4]) {
+    const double gx = t->shade_x;
+    const double gy = t->y[1] != t->y[0]
+                          ? ((double)t->shade[1] - t->shade[0] - gx * ((double)t->left[1] - t->left[0])) / ((double)t->y[1] - t->y[0])
+                          : 0.0;
+    out[0][0] = t->y[0] - origin_y;
+    out[0][1] = t->y[1] - origin_y;
+    out[0][2] = t->left[0] - origin_x;
+    out[0][3] = t->left[1] - origin_x;
+    out[1][0] = t->right[0] - origin_x;
+    out[1][1] = t->right[1] - origin_x;
+    out[1][2] = out[1][3] = 0.0f;
+    out[2][0] = (float)(t->shade[0] + gx * ((double)origin_x - t->left[0]) + gy * ((double)origin_y - t->y[0]));
+    out[2][1] = (float)gx;
+    out[2][2] = (float)gy;
+    out[2][3] = 0.0f;
+}
+
+int32_t tgpu_trapezoid_last_row(const tgpu_trapezoid_t* t) {
+    double most = 0.0;
+    for (int i = 0; i < 2; i++) {
+        const double a = t->shade[i], b = a + (double)t->shade_x * ((double)t->right[i] - 1.0 - t->left[i]);
+        if (a > most) most = a;
+        if (b > most) most = b;
+    }
+    return most >= 255.0 ? 255 : (int32_t)floor(most);
+}
+
+uint32_t tgpu_shade_row(const float* shade, uint32_t count, uint32_t last_row, float qx, float qy) {
+    uint32_t pick = 0;
+    float best = 3.0e38f, i;
+    const float* c;
+    for (uint32_t k = 0; k < count; k++) {
+        const float* a = shade + k * 12u;
+        const float* b = a + 4;
+        const float t = a[1] > a[0] ? clampf((qy - a[0]) / (a[1] - a[0]), 0.0f, 1.0f) : 0.0f;
+        const float l = a[2] + (a[3] - a[2]) * t, r = b[0] + (b[1] - b[0]) * t;
+        float d = 0.0f;
+        if (a[0] - qy > d) d = a[0] - qy;
+        if (qy - a[1] > d) d = qy - a[1];
+        if (l - qx > d) d = l - qx;
+        if (qx - (r - 1.0f) > d) d = qx - (r - 1.0f);
+        if (d < best) {
+            best = d;
+            pick = k;
+        }
+    }
+    if (!count) return 0;
+    c = shade + pick * 12u + 8u;
+    i = floorf(c[0] + c[1] * qx + c[2] * qy);
+    return i <= 0.0f ? 0u : i >= (float)last_row ? last_row : (uint32_t)i;
+}
+
+uint32_t tgpu_shade_clut_entries(int32_t last_row, int group_readable) {
+    uint32_t rows = last_row < 0 ? 1u : (uint32_t)last_row + 1u;
+    if (rows > 256u) rows = 256u;
+    if (group_readable) rows = (rows + 15u) & ~15u;
+    return rows * TGPU_CLUT_ENTRIES;
+}
 
 uint32_t tgpu_texel_index(const tgpu_texture_t* t, float u, float v) {
     int32_t iu, iv;

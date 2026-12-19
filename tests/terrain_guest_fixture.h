@@ -148,30 +148,41 @@ static uint32_t st_declare_texture(const st_region_t* r, int fallback) {
 
 static void st_declare(const st_region_t* r) { st_declare_texture(r, 0); }
 
-/* sub_0055D8B0: the vertex region of each polygon, then its one DrawPrimitive through the skip filter. */
+/* The TL fan the vertex region writes for a polygon. */
+static void st_submitted(uint32_t polygon, jpt_render_vertex_t* out) {
+    const uint32_t n = MEM32(polygon);
+    for (unsigned k = 0; k < n; ++k) {
+        const uint32_t v = MEM32(MEM32(polygon + 4u) + 4u * k);
+        const float rhw = st_getf(v + 20);
+        const jpt_render_vertex_t tl = { st_getf(v + 12) + .5f, st_getf(v + 16) + .25f,
+            fminf(.99f, rhw), rhw, 0xFFFFFFFFu, (100u + k) << 24, st_getf(v + 28), st_getf(v + 32) };
+        out[k] = tl;
+    }
+}
+
+/* sub_0055D8B0: the vertex region of each polygon, then its one DrawPrimitive through the skip filter. The loop's
+ * cursor and count live in its frame, where the region may move them past polygons the mesh already covers. */
 static st_result_t st_batch(const uint32_t* polygons, uint32_t total) {
     st_result_t result = { 0, 0 };
     const uint32_t array = st_alloc(4u * total);
     for (uint32_t i = 0; i < total; ++i) MEM32(array + 4u * i) = polygons[i];
     MEM32(st_frame - 8u) = array;
-    for (uint32_t i = 0; i < total; ++i) {
+    for (uint32_t i = 0, next; i < total; i = next) {
         MEM32(st_frame - 4u) = array + 4u * i;
         MEM32(st_frame - 0x10u) = total - i;
         g_ebp = st_frame;
         g_edi = polygons[i];
         lift_region_terrain_vertices_hook();
+        next = (MEM32(st_frame - 4u) - array) / 4u + 1u;
+        CHECK(next > i && next <= total && MEM32(st_frame - 0x10u) == total - next + 1u && g_edi == polygons[i]);
+        if (next <= i || next > total) return result;
+        result.skipped += next - i - 1u;
         MEM32(st_frame - 8u) = (37u * i + 1u) % VERTEX_SHADE_FOG_ENTRIES;
         jpt_render_vertex_t submitted[4];
         const uint32_t n = MEM32(polygons[i]);
         if (s_terrain_memory) {
             if (n > 4) abort();
-            for (unsigned k = 0; k < n; ++k) {
-                const uint32_t v = MEM32(MEM32(g_edi + 4u) + 4u * k);
-                const float rhw = st_getf(v + 20);
-                const jpt_render_vertex_t tl = { st_getf(v + 12) + .5f, st_getf(v + 16) + .25f,
-                    fminf(.99f, rhw), rhw, 0xFFFFFFFFu, (100u + k) << 24, st_getf(v + 28), st_getf(v + 32) };
-                submitted[k] = tl;
-            }
+            st_submitted(g_edi, submitted);
             memcpy((void*)ADDR(GVA(0x00738340)), submitted, n * sizeof *submitted);
         }
         if (stable_terrain_skip_draw(ST_TL_FAN, ST_TL_FVF, GVA(0x00738340), MEM32(polygons[i]))) ++result.skipped;
