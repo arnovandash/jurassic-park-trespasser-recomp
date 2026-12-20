@@ -432,7 +432,7 @@ Write-Output "RESULT code=$code same=$($before -eq (Get-State)) passed=$($output
     $audioProbe = [IO.File]::ReadAllText((Join-Path $root 'tools\linux_audio_probe.sh'))
     Check ($testLinux.Contains('jobs=(--jobs 1)') -and $testLinux.Contains('test_jobs=(--jobs 0)') -and $testLinux.Contains('--build-dir "$build_dir" "${jobs[@]}"') -and $testLinux.Contains('ffmpeg-bootstrap.sh" --cc "$cc" "${jobs[@]}"')) 'test-linux.sh: one compiler for the Linux build and the FFmpeg bootstrap, one suite at a time, unless told otherwise'
     Check ($buildLinux.Contains('openssl-bootstrap.sh" --cc "$cc" --jobs "$jobs"') -and $buildLinux.Contains('cmake --build "$build_dir" --parallel "$jobs"')) 'build-linux.sh hands its job count to the OpenSSL bootstrap and to cmake --build --parallel'
-    Check ($linuxGate.Contains('default=0') -and $linuxGate.Contains('if args.jobs > 0 else None') -and $audioProbe.Contains('ninja -j "$jobs"') -and $text.Contains('$repo[0], "$($script:Policy.BuildJobs)"')) 'linux_gate.py runs one process at a time by default and the audio probe builds with the gate''s job count'
+    Check ($linuxGate.Contains('default=0') -and $linuxGate.Contains('if args.jobs > 0 else None') -and $audioProbe.Contains('ninja -j "$jobs"') -and $text.Contains('$repo[0], "$($script:Policy.BuildJobs)"')) 'linux_gate.py runs one suite at a time by default and the audio probe builds with the gate''s job count'
     Check ($testLinux.Contains('grep -qa test-linux.sh "/proc/$pid/cmdline"') -and $testLinux -notmatch '(?m)^[^#]*\b(pkill|killall)\b') 'test-linux.sh --stop kills only the tree of the recorded run, never by name'
 
     $other = Join-Path $work 'elsewhere'

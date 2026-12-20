@@ -91,6 +91,7 @@
     "linux_call_spine_tests",
     "linux_profile_tests",
     "linux_memory_tests",
+    "linux_telemetry_tests",
     "linux_guest_ptr_tests",
     "linux_boot_tests",
     "linux_video_tests",

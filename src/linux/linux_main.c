@@ -128,6 +128,21 @@ static void watchdog_fired(void* user) {
     _exit(EXIT_WATCHDOG);
 }
 
+static int status_exit_code(lx_boot_status_t status, const lx_boot_result_t* r) {
+    switch (status) {
+    case LX_BOOT_EXITED: return lx_boot_process_exit_code(r);
+    case LX_BOOT_MISSING_IMPORT: return 20;
+    case LX_BOOT_REACHED_USER32: return 21;
+    case LX_BOOT_FATAL_ABI: return 30;
+    case LX_BOOT_BAD_DISPATCH: return 31;
+    case LX_BOOT_NOT_LIFTED: return 32;
+    case LX_BOOT_FRAME_PRESENTED: return 0;
+    case LX_BOOT_IDLE: return 22;
+    case LX_BOOT_DATA_UNAVAILABLE: return 40;
+    default: return EXIT_SETUP;
+    }
+}
+
 static int boot_guest(const options_t* o, const lx_paths_t* paths, int window) {
     lx_boot_options_t options;
     lx_boot_result_t r;
@@ -163,18 +178,11 @@ static int boot_guest(const options_t* o, const lx_paths_t* paths, int window) {
            lx_boot_status_name(status), r.detail, r.guest_eip, r.caller, r.imports_implemented, r.imports_total,
            r.imports_reached);
     lx_log_close();
-    switch (status) {
-    case LX_BOOT_EXITED: return lx_boot_process_exit_code(&r);
-    case LX_BOOT_MISSING_IMPORT: return 20;
-    case LX_BOOT_REACHED_USER32: return 21;
-    case LX_BOOT_FATAL_ABI: return 30;
-    case LX_BOOT_BAD_DISPATCH: return 31;
-    case LX_BOOT_NOT_LIFTED: return 32;
-    case LX_BOOT_FRAME_PRESENTED: return 0;
-    case LX_BOOT_IDLE: return 22;
-    case LX_BOOT_DATA_UNAVAILABLE: return 40;
-    default: return EXIT_SETUP;
-    }
+#ifdef _WIN32
+    /* A Vulkan session that had saved and closed everything could still fault while Windows unloaded its libraries. */
+    if (lx_vk_uses_vulkan()) lx_crash_end_process(status_exit_code(status, &r));
+#endif
+    return status_exit_code(status, &r);
 }
 #endif
 

@@ -2,6 +2,7 @@
 
 #include <fcntl.h>
 #include <signal.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #ifdef _WIN32
@@ -336,6 +337,11 @@ static LONG WINAPI on_exception(EXCEPTION_POINTERS* e) {
                 c ? (uintptr_t)c->Rsp : 0);
     jpt_crash_dump_write(e, GetCurrentThreadId());
     return EXCEPTION_CONTINUE_SEARCH;
+}
+
+void lx_crash_end_process(int code) {
+    fflush(NULL);
+    TerminateProcess(GetCurrentProcess(), (UINT)code);
 }
 
 const char* host_log_path(void) { return lx_log_path(); }

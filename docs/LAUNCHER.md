@@ -579,11 +579,11 @@ is not part of this work.
   Object, terrain and water fog are unchanged, and so is this haze with Fog Off. (The retail hardware haze is at most half
   fog, 1 - 1.5 x distance / 50 km clamped to 0.5; the software sky uses the same band on 1 - |z|.)
 - **World detail** (key `world_detail`: `standard`, `high`, `maximum`; Standard by default): how far the world keeps
-  its real 3D models, so how much pop-in there is. Standard depends on who draws the game's meshes. With Vulkan the
-  processor prepares them and Standard is the behaviour of the earlier releases. With Direct3D 11 the graphics card draws
-  them, and Standard keeps objects 3D as far as High, with the same models, and draws them 1.5x as far as their level's
+  its real 3D models, so how much pop-in there is. Standard depends on who draws the game's meshes. With Direct3D 11 and
+  Vulkan the graphics card draws them; on a Vulkan card without clip distances the processor prepares them and Standard
+  is the behaviour of the earlier releases. Where the card draws them, Standard keeps objects 3D as far as High, with the same models, and draws them 1.5x as far as their level's
   culling; the terrain and the heaps stay as before. High draws every object 2.0x as far as its
-  level's culling (Standard with Vulkan 1.2x), keeps an object 3D until its bounding sphere spans 128 px instead of 256 px (a tree of
+  level's culling (Standard where the processor prepares the meshes 1.2x), keeps an object 3D until its bounding sphere spans 128 px instead of 256 px (a tree of
   4 m radius about 78 m instead of 39 m at 1440 lines), lets entities at rest follow the same rule, keeps every mesh at
   its most detailed level (`bDetailReduce` at `[[0x006D2224]]+0x33` cleared, as Trespasser CE's
   `ForceMaxObjectDetail`: no object switches to a lower model, whose cards differ in shape and shade), refines the terrain (TrrPixelTol 3 and TrrPixelTolFar 9 at 480 lines instead of

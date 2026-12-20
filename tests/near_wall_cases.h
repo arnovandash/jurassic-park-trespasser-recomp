@@ -72,4 +72,42 @@ static inline jpt_terrain_draw_t nw_terrain_draw(void) {
     return d;
 }
 
+/* The wall as one instance of the mesh store; the draws point into the struct itself. */
+typedef struct {
+    jpt_mesh_gpu_vertex_t corners[4];
+    jpt_mesh_gpu_instance_t instance;
+    uint32_t colours[8];
+    jpt_mesh_gpu_store_t store;
+    jpt_mesh_gpu_draw_t draw;
+} nw_mesh_t;
+
+static inline void nw_mesh(nw_mesh_t* m) {
+    jpt_mesh_gpu_draw_t* d = &m->draw;
+    memset(m, 0, sizeof *m);
+    for (unsigned i = 0; i < 4; ++i) {
+        memcpy(&m->corners[i].x, nw_points + 3u * i, 3 * sizeof(float));
+        m->corners[i].corner = i;
+        m->corners[i].plane[3] = 1;
+        m->colours[2 * i] = NW_WALL;
+    }
+    for (unsigned i = 0; i < 3; ++i) m->instance.row[i][i] = 1;
+    m->store.serial = NW_SERIAL;
+    m->store.vertices = m->corners;
+    m->store.vertex_count = 4;
+    m->store.indices = nw_indices;
+    m->store.index_count = 6;
+    d->frame = NW_SERIAL;
+    d->instances = &m->instance;
+    d->instance_total = d->instance_count = 1;
+    d->colours = m->colours;
+    d->colour_total = 4;
+    memcpy(d->projection, nw_projection, sizeof d->projection);
+    d->depth_cap = NW_LIMIT;
+    d->depth_scale = d->scale_x = d->scale_y = 1;
+    d->near_y = NW_NEAR;
+    d->far_y = 1000;
+    d->fog_slot = JPT_TERRAIN_NO_FOG;
+    d->index_count = 6;
+}
+
 #endif

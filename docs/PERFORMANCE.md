@@ -55,12 +55,18 @@ Where it appears:
 - **Normal log, at exit**: two `[perf]` lines for the session and two for gameplay. Gameplay frames are frames in a
   level, after 120 frames there; a frame interval of 1 s or more (loading, Alt+Tab, pause) is a stall: it is left out
   and the 120-frame warm-up starts again.
+- **Normal log, short summary**: `[performance]` lines to judge a run on another computer. `system:` names the renderer,
+  graphics card, video memory the driver lets the game use, processor, RAM, picture size and the settings that cost most,
+  at the first frame and at exit. `result:` gives the gameplay's average FPS, 1% low, slowest frame, share of frames
+  under 60 FPS and with memory low, and what held the frame rate: the processor (the game thread busy for 90% of the
+  frame, or waiting for a render thread that is), the graphics card, or VSync or the FPS limit. It is written every five minutes
+  and at exit. The lines stay in the log file; the game sends nothing.
 - **`--perf-log`**: the same two lines for every 5 s window, next to the existing D3D11 `perf-detail` breakdowns.
 - **F6**: off, FPS, performance overlay, off. The launcher's "Frame counter" setting still starts in FPS mode; the
   performance mode is for the session only. The overlay shows the last completed second.
 
-GPU timestamps and the Vulkan renderer's CPU timers run only while the F6 performance overlay is shown or `--perf-log`
-is given (on Windows Vulkan, also with `JPT_VULKAN_STATS=1`). They switch on and off at the next frame. Results are
+GPU timestamps and the Vulkan renderer's CPU timers always run in the 64-bit host; the 32-bit host runs them only while the
+F6 performance overlay is shown or `--perf-log` is given (with Vulkan, also with `JPT_VULKAN_STATS=1`). Results are
 read only once the GPU has produced them: from a ring of 4 query sets with `D3D11_ASYNC_GETDATA_DONOTFLUSH` on D3D11,
 and after the frame fence the Vulkan renderer already waits on. A frame whose query set is still in flight goes
 untimed; nothing waits for a timestamp. When no result exists, the log and the overlay show N/A. The Software renderer
@@ -718,8 +724,8 @@ Values from the engine's own measures (1440 lines, about 1251 px per metre at 1 
 | scene heaps (polygons) | 80000 | 120000 | 160000 |
 | terrain heaps | 4x | 6x | 8x |
 
-The Standard column holds where the processor prepares the game's meshes (Vulkan). With Direct3D 11 the graphics card
-draws them, and an object kept 3D there no longer costs its impostor. Standard then takes High's 3D distances, model
+The Standard column holds where the processor prepares the game's meshes (a Vulkan card without clip distances). With
+Direct3D 11 and Vulkan the graphics card draws them, and an object kept 3D there no longer costs its impostor. Standard then takes High's 3D distances, model
 level, rule for entities at rest and hysteresis, with objects drawn 1.5x as far; terrain and heaps keep the column's
 values. Logs 728 (High) and 731 (Standard, before this change) followed different routes, so their difference is not an
 isolated measurement: renders into the image cache and other passes 12.2 and 125.7 a frame in InGen Town, texture

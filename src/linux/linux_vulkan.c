@@ -173,7 +173,13 @@ void lx_vk_configure(const jpt_config_t* cfg, const char* cache_dir) {
         lx_d3d_set_gpu(lx_d3d11_gpu());
     } else
 #endif
-    lx_d3d_set_gpu(g_vk.active ? &k_gpu_ops : NULL);
+    {
+        /* Without clip distances the meshes stay with the processor, and World Detail must know. */
+        static lx_gpu_ops_t ops;
+        ops = k_gpu_ops;
+        if (probe.selected_index >= 0 && !probe.gpus[probe.selected_index].has_clip_distance) ops.mesh_draw = NULL;
+        lx_d3d_set_gpu(g_vk.active ? &ops : NULL);
+    }
     if (g_vk.active && g_vk.perf.workers && !rw_pool()) {
         if (rw_start(0))
             lx_log("renderer", "shader compilation and pipeline prewarming: %u worker threads (%u logical processors)",
@@ -199,6 +205,19 @@ int lx_vk_active(void) { return g_vk.active; }
 int lx_vk_uses_vulkan(void) { return g_vk.active && !g_vk.d3d11; }
 
 const jpt_renderer_decision_t* lx_vk_decision(void) { return &g_vk.decision; }
+
+void lx_vk_card_name(char* out, size_t cap) {
+    if (!cap) return;
+    snprintf(out, cap, "%s", g_vk.active ? "an unknown card" : "the processor");
+    if (!g_vk.active) return;
+#ifdef JPT_LX_D3D11
+    if (g_vk.d3d11) {
+        lx_d3d11_card_name(out, cap);
+        return;
+    }
+#endif
+    if (g_vk.renderer) snprintf(out, cap, "%s", jpt_vk_renderer_context(g_vk.renderer)->gpu.name);
+}
 
 static jpt_size_t render_box(uint32_t width, uint32_t height) {
     return lx_display_box(&g_vk.cfg, (int)width, (int)height);
@@ -948,6 +967,10 @@ static int gpu_terrain_draw(const jpt_render_state_t* state, const jpt_terrain_d
     return jpt_vk_renderer_terrain_draw(g_vk.renderer, state, draw) == JPT_VK_DRAW_SUBMITTED;
 }
 
+static int gpu_mesh_draw(const jpt_render_state_t* state, const jpt_mesh_gpu_store_t* store, const jpt_mesh_gpu_draw_t* draw) {
+    return g_vk.renderer && jpt_vk_renderer_mesh_draw(g_vk.renderer, state, store, draw) == JPT_VK_DRAW_SUBMITTED;
+}
+
 _Static_assert(LX_GPU_WAVE_SLOTS == JPT_VK_WAVE_SLOTS, "one wave field per renderer slot");
 _Static_assert(GPU_POLYGON_SHADES == JPT_VK_POLY_SHADES && GPU_POLYGON_GOURAUD == JPT_VK_POLY_KIND_GOURAUD &&
                    GPU_POLYGON_BUMP == JPT_VK_POLY_KIND_BUMP && GPU_POLYGON_TEXTURE == JPT_VK_POLY_KIND_TEXTURE,
@@ -961,7 +984,7 @@ static const lx_gpu_ops_t k_gpu_ops = {
     NULL,              gpu_draw_tl,
     gpu_shade_ready,   gpu_shade_materials,
     gpu_shade_fog,     gpu_terrain_mesh,  gpu_terrain_draw,
-    NULL,              gpu_overlay_depth,
+    gpu_mesh_draw,     gpu_overlay_depth,
 };
 
 

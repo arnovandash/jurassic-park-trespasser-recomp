@@ -72,6 +72,30 @@ typedef struct {
 } vk_terrain_instance_t;
 #define VK_TERRAIN_ATTRIBUTES (8u + JPT_TERRAIN_CLIP_PLANES + 1u)
 
+/* mesh.vert's constants, one set for every instance of a draw. */
+typedef struct {
+    float projection[4];
+    float depth[4];
+    uint32_t misc[4];
+    float scale[4];
+} vk_mesh_constants_t;
+
+/* jpt_vk_pipeline_key_t reserved[1] */
+enum { VK_VERTICES_TL, VK_VERTICES_SHADED, VK_VERTICES_TERRAIN, VK_VERTICES_MESH };
+
+typedef struct {
+    VkBuffer buffer;
+    jpt_vk_allocation_t alloc;
+    VkDeviceSize capacity, used;
+} vk_mesh_buffer_t;
+
+typedef struct {
+    VkBuffer buffer;
+    jpt_vk_allocation_t alloc;
+    uint64_t frame;
+} vk_retired_buffer_t;
+#define VK_MESH_RETIRED 16u
+
 typedef struct {
     float pass_rect[4];
     float pass_uv[4];
@@ -267,11 +291,23 @@ struct jpt_vk_renderer_s {
     VkBuffer shade_buf; /* material colours of tl_shaded.vert: entries are only ever appended */
     jpt_vk_allocation_t shade_alloc;
     uint32_t shade_count, shade_fog_count;
+    /* What shade_buf holds: its mapped memory is uncached, far too slow to compare against at every draw. */
+    uint8_t shade_copy[SHADE_BYTES + SHADE_FOG_BYTES];
     /* The level's terrain mesh (stable_terrain.c); the one it replaced is kept until the next replacement, past the
      * frames that may still draw it. */
     VkBuffer terrain_vb, terrain_ib, terrain_old_vb, terrain_old_ib;
     jpt_vk_allocation_t terrain_vb_alloc, terrain_ib_alloc, terrain_old_vb_alloc, terrain_old_ib_alloc;
     uint32_t terrain_serial, terrain_index_count;
+    /* The level's meshes (mesh_draw.c) and where this frame's vertex ring holds the batch's instances and colours. */
+    struct {
+        vk_mesh_buffer_t vb, ib;
+        uint32_t serial, vertex_count, index_count;
+        vk_retired_buffer_t retired[VK_MESH_RETIRED];
+        uint32_t retired_count;
+        int uploaded;
+        uint32_t batch;
+        VkDeviceSize instances, colours;
+    } mesh;
     uint64_t terrain_pages[JPT_TERRAIN_PAGE_SLOTS];
     uint32_t terrain_retired[JPT_VK_FRAMES_IN_FLIGHT];
     uint32_t terrain_world[JPT_TERRAIN_PAGE_SLOTS], terrain_regions[JPT_TERRAIN_PAGE_SLOTS], terrain_revisions[JPT_TERRAIN_PAGE_SLOTS];
@@ -1096,7 +1132,7 @@ static void world_ds_invalidate(jpt_vk_renderer_t* r) {
 
 static int create_layouts_and_descriptors(jpt_vk_renderer_t* r) {
     const jpt_vk_loader_t* vk = &r->ctx.vk;
-    VkDescriptorSetLayoutBinding wb[6], material_bindings[8];
+    VkDescriptorSetLayoutBinding wb[7], material_bindings[8];
     VkDescriptorSetLayoutCreateInfo wci;
     VkPushConstantRange pcr;
     VkPipelineLayoutCreateInfo plci;
@@ -1127,6 +1163,8 @@ static int create_layouts_and_descriptors(jpt_vk_renderer_t* r) {
     wb[5].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
     wb[5].descriptorCount = 1;
     wb[5].stageFlags = VK_SHADER_STAGE_VERTEX_BIT;
+    wb[6] = wb[5];
+    wb[6].binding = 6;
     memset(&wci, 0, sizeof wci);
     wci.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO;
     wci.bindingCount = (uint32_t)(sizeof wb / sizeof *wb);
@@ -1901,11 +1939,27 @@ static VkResult build_world_pipeline(const jpt_vk_renderer_t* r, const jpt_vk_pi
                             : (key->shader_kind == JPT_VK_SHADER_LIT)   ? JPT_VK_SH_LIT_FRAG
                                                                         : JPT_VK_SH_FIXED_FRAG;
     VkPipelineShaderStageCreateInfo stages[2];
-    const int lit = key->shader_kind == JPT_VK_SHADER_LIT, shaded = !lit && key->reserved[1] == 1;
-    const int terrain = !lit && key->reserved[1] == 2;
-    VkVertexInputBindingDescription vbind[2] = {
-        { 0, terrain ? 3u * (uint32_t)sizeof(float) : lit ? sizeof(vk_lit_vertex_t) : sizeof(vk_gpu_vertex_t), VK_VERTEX_INPUT_RATE_VERTEX },
-        { 1, (uint32_t)sizeof(vk_terrain_instance_t), VK_VERTEX_INPUT_RATE_INSTANCE },
+    const int lit = key->shader_kind == JPT_VK_SHADER_LIT, shaded = !lit && key->reserved[1] == VK_VERTICES_SHADED;
+    const int terrain = !lit && key->reserved[1] == VK_VERTICES_TERRAIN, mesh = !lit && key->reserved[1] == VK_VERTICES_MESH;
+    VkVertexInputBindingDescription vbind[3] = {
+        { 0, mesh ? (uint32_t)sizeof(jpt_mesh_gpu_vertex_t) : terrain ? 3u * (uint32_t)sizeof(float) : lit ? sizeof(vk_lit_vertex_t) : sizeof(vk_gpu_vertex_t), VK_VERTEX_INPUT_RATE_VERTEX },
+        { 1, mesh ? (uint32_t)sizeof(jpt_mesh_gpu_instance_t) : (uint32_t)sizeof(vk_terrain_instance_t), VK_VERTEX_INPUT_RATE_INSTANCE },
+        { 2, 0, VK_VERTEX_INPUT_RATE_INSTANCE },
+    };
+    static const VkVertexInputAttributeDescription mesh_attributes[] = {
+        { 0, 0, VK_FORMAT_R32G32B32_SFLOAT, (uint32_t)offsetof(jpt_mesh_gpu_vertex_t, x) },
+        { 1, 0, VK_FORMAT_R32G32_SFLOAT, (uint32_t)offsetof(jpt_mesh_gpu_vertex_t, u) },
+        { 2, 0, VK_FORMAT_R32_UINT, (uint32_t)offsetof(jpt_mesh_gpu_vertex_t, corner) },
+        { 3, 0, VK_FORMAT_R32G32B32A32_SFLOAT, (uint32_t)offsetof(jpt_mesh_gpu_vertex_t, plane) },
+        { 4, 1, VK_FORMAT_R32G32B32A32_SFLOAT, 0 },
+        { 5, 1, VK_FORMAT_R32G32B32A32_SFLOAT, 16 },
+        { 6, 1, VK_FORMAT_R32G32B32A32_SFLOAT, 32 },
+        { 7, 1, VK_FORMAT_R32G32B32_SFLOAT, (uint32_t)offsetof(jpt_mesh_gpu_instance_t, eye) },
+        { 8, 1, VK_FORMAT_R32_UINT, (uint32_t)offsetof(jpt_mesh_gpu_instance_t, colour_base) },
+        { 9, 2, VK_FORMAT_R32G32B32A32_SFLOAT, (uint32_t)offsetof(vk_mesh_constants_t, projection) },
+        { 10, 2, VK_FORMAT_R32G32B32A32_SFLOAT, (uint32_t)offsetof(vk_mesh_constants_t, depth) },
+        { 11, 2, VK_FORMAT_R32G32B32A32_UINT, (uint32_t)offsetof(vk_mesh_constants_t, misc) },
+        { 12, 2, VK_FORMAT_R32G32B32A32_SFLOAT, (uint32_t)offsetof(vk_mesh_constants_t, scale) },
     };
     VkVertexInputAttributeDescription vattr[VK_TERRAIN_ATTRIBUTES];
     VkPipelineVertexInputStateCreateInfo vi;
@@ -1923,7 +1977,7 @@ static VkResult build_world_pipeline(const jpt_vk_renderer_t* r, const jpt_vk_pi
     memset(stages, 0, sizeof stages);
     stages[0].sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
     stages[0].stage = VK_SHADER_STAGE_VERTEX_BIT;
-    stages[0].module = r->shaders[lit ? JPT_VK_SH_LIT_VERT : terrain ? JPT_VK_SH_TERRAIN_VERT : shaded ? JPT_VK_SH_TL_SHADED_VERT : JPT_VK_SH_TL_VERT];
+    stages[0].module = r->shaders[lit ? JPT_VK_SH_LIT_VERT : mesh ? JPT_VK_SH_MESH_VERT : terrain ? JPT_VK_SH_TERRAIN_VERT : shaded ? JPT_VK_SH_TL_SHADED_VERT : JPT_VK_SH_TL_VERT];
     stages[0].pName = "main";
     stages[1].sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
     stages[1].stage = VK_SHADER_STAGE_FRAGMENT_BIT;
@@ -1971,10 +2025,14 @@ static VkResult build_world_pipeline(const jpt_vk_renderer_t* r, const jpt_vk_pi
 
     memset(&vi, 0, sizeof vi);
     vi.sType = VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO;
-    vi.vertexBindingDescriptionCount = terrain ? 2 : 1;
+    vi.vertexBindingDescriptionCount = mesh ? 3 : terrain ? 2 : 1;
     vi.pVertexBindingDescriptions = vbind;
     vi.vertexAttributeDescriptionCount = terrain ? VK_TERRAIN_ATTRIBUTES : lit ? 9 : shaded ? 6 : 5;
     vi.pVertexAttributeDescriptions = vattr;
+    if (mesh) {
+        vi.vertexAttributeDescriptionCount = (uint32_t)(sizeof mesh_attributes / sizeof *mesh_attributes);
+        vi.pVertexAttributeDescriptions = mesh_attributes;
+    }
 
     memset(&ia, 0, sizeof ia);
     ia.sType = VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO;
@@ -2253,6 +2311,8 @@ static int prewarm_usable(const jpt_vk_renderer_t* r, const jpt_vk_pipeline_key_
     }
     if (k->reserved[0] && !r->bindless) return 0;
     if (k->reserved[1] == 2 && (k->shader_kind != JPT_VK_SHADER_FIXED || r->shaders[JPT_VK_SH_TERRAIN_VERT] == VK_NULL_HANDLE))
+        return 0;
+    if (k->reserved[1] == VK_VERTICES_MESH && (k->shader_kind != JPT_VK_SHADER_FIXED || r->shaders[JPT_VK_SH_MESH_VERT] == VK_NULL_HANDLE))
         return 0;
     return k->shader_kind <= JPT_VK_SHADER_LIT;
 }
@@ -2535,7 +2595,7 @@ static void drain_retired_images(jpt_vk_renderer_t* r, int force_all) {
 static int create_world_desc_pool(jpt_vk_renderer_t* r, vk_frame_rings_t* ring) {
     const jpt_vk_loader_t* vk = &r->ctx.vk;
     VkDescriptorPoolSize sizes[5] = {
-        { VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, JPT_VK_WORLD_POOL_SETS },
+        { VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 2u * JPT_VK_WORLD_POOL_SETS },
         { VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, 16u * JPT_VK_WORLD_POOL_SETS },
         { VK_DESCRIPTOR_TYPE_SAMPLER, JPT_VK_WORLD_SAMPLERS * JPT_VK_WORLD_POOL_SETS },
         { VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 6u * JPT_VK_WORLD_POOL_SETS },
@@ -2579,8 +2639,8 @@ static VkDescriptorSet acquire_world_descriptor_set(jpt_vk_renderer_t* r, const 
     VkDescriptorImageInfo imgs[16];
     VkDescriptorImageInfo water_ii;
     VkDescriptorImageInfo dummy_ii;
-    VkWriteDescriptorSet writes[5];
-    VkDescriptorBufferInfo shade_bi, fog_bi;
+    VkWriteDescriptorSet writes[6];
+    VkDescriptorBufferInfo shade_bi, fog_bi, ring_bi;
     uint32_t write_count = 3;
     double t0;
 
@@ -2675,6 +2735,16 @@ static VkDescriptorSet acquire_world_descriptor_set(jpt_vk_renderer_t* r, const 
         writes[4].pBufferInfo = &fog_bi;
         write_count = 5;
     }
+    ring_bi.buffer = ring->vb_buf;
+    ring_bi.offset = 0;
+    ring_bi.range = VK_WHOLE_SIZE;
+    writes[write_count].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+    writes[write_count].dstSet = ds;
+    writes[write_count].dstBinding = 6;
+    writes[write_count].descriptorCount = 1;
+    writes[write_count].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+    writes[write_count].pBufferInfo = &ring_bi;
+    write_count++;
     r->ctx.vk.vkUpdateDescriptorSets(r->ctx.device, write_count, writes, 0, NULL);
     r->last_world_ds = ds;
     memcpy(r->last_world_views, views, sizeof r->last_world_views);
@@ -2796,7 +2866,7 @@ static int create_frame_rings(jpt_vk_renderer_t* r) {
                                  VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT, 0, 1,
                                  &r->rings[i].staging_buf, &r->rings[i].staging_alloc) != VK_SUCCESS)
             return 0;
-        if (jpt_vk_create_buffer(&r->ctx.alloc, JPT_VK_VB_SIZE, VK_BUFFER_USAGE_VERTEX_BUFFER_BIT,
+        if (jpt_vk_create_buffer(&r->ctx.alloc, JPT_VK_VB_SIZE, VK_BUFFER_USAGE_VERTEX_BUFFER_BIT | VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,
                                  VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT, 0, 1,
                                  &r->rings[i].vb_buf, &r->rings[i].vb_alloc) != VK_SUCCESS)
             return 0;
@@ -2895,42 +2965,30 @@ static void write_timestamp(jpt_vk_renderer_t* r, uint32_t query) {
 
 int jpt_vk_renderer_shade_ready(const jpt_vk_renderer_t* r) { return r && r->shade_buf != VK_NULL_HANDLE; }
 
+static void shade_store(jpt_vk_renderer_t* r, size_t at, const void* data, size_t bytes) {
+    if (!memcmp(r->shade_copy + at, data, bytes)) return;
+    memcpy(r->shade_copy + at, data, bytes);
+    memcpy((uint8_t*)r->shade_alloc.mapped + at, data, bytes);
+    r->stats.shade_writes++;
+}
+
 void jpt_vk_renderer_shade_materials(jpt_vk_renderer_t* r, const uint32_t (*materials)[4], uint32_t count) {
     const uint32_t most = SHADE_BYTES / 16u;
-    uint8_t* base;
-    int changed = 0;
     if (!jpt_vk_renderer_shade_ready(r) || !materials || !count) return;
     if (count > most) count = most;
-    base = (uint8_t*)r->shade_alloc.mapped;
     /* The host can reuse a slot for another level's table, so the contents decide, not the count. */
-    for (uint32_t i = 0; i < count; ++i) {
-        if (i >= r->shade_count || memcmp(base + (size_t)i * 16u, materials[i], 16u)) {
-            memcpy(base + (size_t)i * 16u, materials[i], 16u);
-            changed = 1;
-        }
-    }
-    if (r->shade_count != count) changed = 1;
-    if (changed) r->shade_count = count;
+    for (uint32_t i = 0; i < count; ++i) shade_store(r, (size_t)i * 16u, materials[i], 16u);
+    r->shade_count = count;
 }
 
 void jpt_vk_renderer_shade_fog(jpt_vk_renderer_t* r, const float* tables, const float* params, uint32_t count) {
-    uint8_t* fog;
-    int changed = 0;
     if (!jpt_vk_renderer_shade_ready(r) || !tables || !params || !count) return;
     if (count > SHADE_FOG_TABLES) count = SHADE_FOG_TABLES;
-    fog = (uint8_t*)r->shade_alloc.mapped + SHADE_BYTES;
     for (uint32_t slot = 0; slot < count; ++slot) {
-        uint8_t* table = fog + SHADE_FOG_TABLES * 16u + (size_t)slot * 4096u;
-        uint8_t* param = fog + (size_t)slot * 16u;
-        if (slot >= r->shade_fog_count || memcmp(param, params + (size_t)slot * 4u, 16u) ||
-            memcmp(table, tables + (size_t)slot * 1024u, 4096u)) {
-            memcpy(param, params + (size_t)slot * 4u, 16u);
-            memcpy(table, tables + (size_t)slot * 1024u, 4096u);
-            changed = 1;
-        }
+        shade_store(r, SHADE_BYTES + (size_t)slot * 16u, params + (size_t)slot * 4u, 16u);
+        shade_store(r, SHADE_BYTES + SHADE_FOG_TABLES * 16u + (size_t)slot * 4096u, tables + (size_t)slot * 1024u, 4096u);
     }
-    if (r->shade_fog_count != count) changed = 1;
-    if (changed) r->shade_fog_count = count;
+    r->shade_fog_count = count;
 }
 
 jpt_vk_renderer_t* jpt_vk_renderer_create(const jpt_vk_renderer_desc_t* desc, char* err, size_t err_cap) {
@@ -3099,6 +3157,96 @@ static void destroy_terrain_buffers(jpt_vk_renderer_t* r, int old) {
     if (!old) r->terrain_serial = r->terrain_index_count = 0;
 }
 
+/* Buffers the frames in flight may still read, freed once they have finished. */
+static void drain_mesh_buffers(jpt_vk_renderer_t* r, int all) {
+    uint32_t kept = 0;
+    for (uint32_t i = 0; i < r->mesh.retired_count; i++) {
+        vk_retired_buffer_t* b = &r->mesh.retired[i];
+        if (all || r->frame_seq > b->frame + JPT_VK_FRAMES_IN_FLIGHT + 1u) jpt_vk_destroy_buffer(&r->ctx.alloc, &b->buffer, &b->alloc);
+        else r->mesh.retired[kept++] = *b;
+    }
+    r->mesh.retired_count = kept;
+}
+
+static int retire_mesh_buffer(jpt_vk_renderer_t* r, vk_mesh_buffer_t* b) {
+    if (b->buffer != VK_NULL_HANDLE) {
+        vk_retired_buffer_t* old;
+        if (r->mesh.retired_count == VK_MESH_RETIRED) return 0;
+        old = &r->mesh.retired[r->mesh.retired_count++];
+        old->buffer = b->buffer;
+        old->alloc = b->alloc;
+        old->frame = r->frame_seq;
+    }
+    memset(b, 0, sizeof *b);
+    return 1;
+}
+
+/* The first bytes of data in the buffer, of which it holds b->used already. */
+static int append_mesh_buffer(jpt_vk_renderer_t* r, vk_mesh_buffer_t* b, VkBufferUsageFlags usage, const void* data, VkDeviceSize bytes) {
+    const VkMemoryPropertyFlags host = VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT;
+    if (bytes > b->capacity) {
+        vk_mesh_buffer_t grown;
+        memset(&grown, 0, sizeof grown);
+        for (grown.capacity = 1024u * 1024u; grown.capacity < bytes;) grown.capacity <<= 1;
+        if (r->mesh.retired_count == VK_MESH_RETIRED) return 0;
+        if ((jpt_vk_create_buffer(&r->ctx.alloc, grown.capacity, usage, host, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, 1, &grown.buffer,
+                                  &grown.alloc) != VK_SUCCESS &&
+             jpt_vk_create_buffer(&r->ctx.alloc, grown.capacity, usage, host, 0, 1, &grown.buffer, &grown.alloc) != VK_SUCCESS))
+            return 0;
+        if (!grown.alloc.mapped) {
+            jpt_vk_destroy_buffer(&r->ctx.alloc, &grown.buffer, &grown.alloc);
+            return 0;
+        }
+        (void)retire_mesh_buffer(r, b);
+        *b = grown;
+    }
+    if (bytes > b->used) memcpy((uint8_t*)b->alloc.mapped + b->used, (const uint8_t*)data + b->used, (size_t)(bytes - b->used));
+    b->used = bytes;
+    return 1;
+}
+
+static int upload_mesh_store(jpt_vk_renderer_t* r, const jpt_mesh_gpu_store_t* s) {
+    if (!s->vertices || !s->indices || !s->vertex_count || !s->index_count || s->vertex_count > 0x200000u || s->index_count > 0x1000000u)
+        return 0;
+    if (r->mesh.serial != s->serial || s->vertex_count < r->mesh.vertex_count || s->index_count < r->mesh.index_count) {
+        if (r->mesh.retired_count + 2u > VK_MESH_RETIRED) return 0;
+        (void)retire_mesh_buffer(r, &r->mesh.vb);
+        (void)retire_mesh_buffer(r, &r->mesh.ib);
+        r->mesh.serial = s->serial;
+    }
+    r->mesh.vertex_count = r->mesh.index_count = 0;
+    if (!append_mesh_buffer(r, &r->mesh.vb, VK_BUFFER_USAGE_VERTEX_BUFFER_BIT, s->vertices,
+                            (VkDeviceSize)s->vertex_count * sizeof *s->vertices) ||
+        !append_mesh_buffer(r, &r->mesh.ib, VK_BUFFER_USAGE_INDEX_BUFFER_BIT, s->indices, (VkDeviceSize)s->index_count * sizeof *s->indices))
+        return 0;
+    r->mesh.vertex_count = s->vertex_count;
+    r->mesh.index_count = s->index_count;
+    return 1;
+}
+
+/* size bytes of the frame's vertex ring, 16-byte aligned, or JPT_VK_VB_SIZE when they do not fit. */
+static VkDeviceSize ring_take(vk_frame_rings_t* ring, const void* data, VkDeviceSize size) {
+    const VkDeviceSize off = (ring->vb_used + 15u) & ~((VkDeviceSize)15u);
+    if (!ring->vb_alloc.mapped || off + size > JPT_VK_VB_SIZE) return JPT_VK_VB_SIZE;
+    memcpy((uint8_t*)ring->vb_alloc.mapped + off, data, (size_t)size);
+    ring->vb_used = off + size;
+    return off;
+}
+
+/* The batch's instances and colours, copied once for all its draws of the frame. */
+static int upload_mesh_batch(jpt_vk_renderer_t* r, vk_frame_rings_t* ring, const jpt_mesh_gpu_draw_t* d) {
+    if (r->mesh.uploaded && r->mesh.batch == d->frame) return 1;
+    r->mesh.uploaded = 0;
+    if (!d->instances || !d->colours || !d->instance_total || !d->colour_total || d->instance_total > 0x100000u || d->colour_total > 0x1000000u)
+        return 0;
+    r->mesh.instances = ring_take(ring, d->instances, (VkDeviceSize)d->instance_total * sizeof *d->instances);
+    r->mesh.colours = ring_take(ring, d->colours, (VkDeviceSize)d->colour_total * 8u);
+    if (r->mesh.instances == JPT_VK_VB_SIZE || r->mesh.colours == JPT_VK_VB_SIZE) return 0;
+    r->mesh.batch = d->frame;
+    r->mesh.uploaded = 1;
+    return 1;
+}
+
 static void retire_terrain_page(jpt_vk_renderer_t* r, uint64_t id) {
     if (!id || !jpt_vk_renderer_texture_alive(r, id)) return;
     vk_tex_slot_t* t = &r->textures[(uint32_t)id];
@@ -3174,6 +3322,9 @@ void jpt_vk_renderer_destroy(jpt_vk_renderer_t* r) {
     if (r->shade_buf != VK_NULL_HANDLE) jpt_vk_destroy_buffer(&r->ctx.alloc, &r->shade_buf, &r->shade_alloc);
     destroy_terrain_buffers(r, 1);
     destroy_terrain_buffers(r, 0);
+    if (r->mesh.vb.buffer != VK_NULL_HANDLE) jpt_vk_destroy_buffer(&r->ctx.alloc, &r->mesh.vb.buffer, &r->mesh.vb.alloc);
+    if (r->mesh.ib.buffer != VK_NULL_HANDLE) jpt_vk_destroy_buffer(&r->ctx.alloc, &r->mesh.ib.buffer, &r->mesh.ib.alloc);
+    drain_mesh_buffers(r, 1);
     destroy_terrain_material_images(r);
     for (unsigned i = 0; i < JPT_VK_FRAMES_IN_FLIGHT + 1u; ++i) {
         vk_geometry_buffer_t* buffer = &r->geometry_buffers[i];
@@ -3411,6 +3562,7 @@ void jpt_vk_renderer_stats_add(jpt_vk_renderer_stats_t* total, const jpt_vk_rend
     ADD(msaa_resolves);
     ADD(copy_bytes_history);
     ADD(copy_bytes_resolve);
+    ADD(shade_writes);
     ADD(poly_draws);
     ADD(poly_uploads);
     ADD(poly_upload_bytes);
@@ -3970,6 +4122,8 @@ int jpt_vk_renderer_begin_frame(jpt_vk_renderer_t* r) {
     r->poly_ubo_used = 0;
     reset_frame_world_pools(r, ring);
     drain_retired_images(r, 0);
+    drain_mesh_buffers(r, 0);
+    r->mesh.uploaded = 0;
     uint32_t* retired = &r->terrain_retired[(r->frame_seq + 1u) % JPT_VK_FRAMES_IN_FLIGHT];
     while (*retired) {
         const uint32_t idx = *retired;
@@ -5174,6 +5328,115 @@ jpt_vk_draw_result_t jpt_vk_renderer_terrain_draw(jpt_vk_renderer_t* r, const jp
     r->stats.draws++;
     r->stats.draw_calls_recorded++;
     r->stats.triangles += d->count / 3u;
+    if (bindless) r->stats.bindless_draws++;
+    return JPT_VK_DRAW_SUBMITTED;
+}
+
+jpt_vk_draw_result_t jpt_vk_renderer_mesh_draw(jpt_vk_renderer_t* r, const jpt_render_state_t* state, const jpt_mesh_gpu_store_t* s,
+                                               const jpt_mesh_gpu_draw_t* d) {
+    const jpt_vk_loader_t* vk;
+    jpt_vk_pipeline_key_t key;
+    VkPipeline pipe;
+    vk_frame_rings_t* ring;
+    vk_world_push_t push;
+    vk_mesh_constants_t c;
+    VkViewport vp;
+    VkRect2D sc;
+    VkImageView views[16], tex_view;
+    VkDescriptorSet ds;
+    VkDeviceSize constants;
+    const vk_tex_slot_t* tex_slot;
+    uint32_t tex_bl = 0, i;
+    int bindless = 0;
+    float bias;
+    if (!r) return JPT_VK_SKIP_INVALID;
+    if (!state || !s || !d || !d->index_count || d->index_count % 3u || !d->instance_count || state->water_mode || state->sky_mode ||
+        state->lit || state->shaded || r->shaders[JPT_VK_SH_MESH_VERT] == VK_NULL_HANDLE || r->shade_buf == VK_NULL_HANDLE ||
+        (d->fog_slot != JPT_TERRAIN_NO_FOG && d->fog_slot >= r->shade_fog_count) || !(d->scale_x > 0.0f) || !(d->scale_y > 0.0f) ||
+        (uint64_t)d->first_index + d->index_count > s->index_count || (uint64_t)d->first_instance + d->instance_count > d->instance_total)
+        return skip_draw(r, JPT_VK_SKIP_INVALID);
+    if (!r->in_frame) return skip_draw(r, JPT_VK_SKIP_NO_FRAME);
+    tex_slot = lookup_tex_slot(r, state);
+    if (state->has_texture && !tex_slot) return skip_draw(r, JPT_VK_SKIP_INVALID);
+    ensure_scene_pass(r, 0, NULL, 0.0f, 0);
+    if (!r->in_scene_pass) return skip_draw(r, JPT_VK_SKIP_NO_FRAME);
+    jpt_vk_pipeline_key_from_state(state, JPT_PRIM_TRIANGLELIST, r->active_msaa,
+                                   (r->active_msaa > 1 ? JPT_VK_RP_SCENE_MSAA : JPT_VK_RP_SCENE) + (r->water_mask_enabled ? 4 : 0),
+                                   r->ctx.gpu.has_fill_non_solid, &key);
+    if (r->ao_level != JPT_AO_OFF && ao_overlay_draw(key.z_write, state->alpha_blend, state->src_blend, state->dst_blend, tex_slot != NULL,
+                                                     tex_slot && tex_slot->alpha_graded)) {
+        key.z_write = 0;
+        key.ao_overlay = 1;
+    }
+    if (r->bindless) {
+        bindless = !tex_slot || (tex_bl = bindless_index_of(r, tex_slot)) != 0;
+        if (!bindless) {
+            tex_bl = 0;
+            r->stats.bindless_fallback_draws++;
+        }
+        key.reserved[0] = (uint8_t)bindless;
+    }
+    key.reserved[1] = VK_VERTICES_MESH;
+    pipe = get_or_create_world_pipeline(r, &key);
+    if (pipe == VK_NULL_HANDLE) return skip_draw(r, JPT_VK_SKIP_NO_PIPELINE);
+    flush_batch(r);
+    ring = &r->rings[r->sc.frame_index];
+    if (!upload_mesh_store(r, s)) return skip_draw(r, JPT_VK_SKIP_INVALID);
+    if (!upload_mesh_batch(r, ring, d)) return skip_draw(r, JPT_VK_SKIP_VERTEX_RING);
+    count_draw_state(r, state, JPT_PRIM_TRIANGLELIST, d->index_count);
+    memset(&c, 0, sizeof c);
+    memcpy(c.projection, d->projection, sizeof c.projection);
+    c.projection[1] += d->offset[0];
+    c.projection[3] += d->offset[1];
+    c.depth[0] = d->projection[4];
+    c.depth[1] = d->depth_cap;
+    c.depth[2] = d->near_y;
+    c.depth[3] = d->far_y;
+    c.misc[0] = encode_layer_word(r, state, tex_slot, 0, bindless ? tex_bl : 0);
+    c.misc[1] = d->fog_slot;
+    c.misc[2] = (uint32_t)(r->mesh.colours / 8u);
+    c.scale[0] = d->scale_x;
+    c.scale[1] = d->scale_y;
+    c.scale[2] = d->depth_scale > 0.0f ? d->depth_scale : 1.0f;
+    constants = ring_take(ring, &c, sizeof c);
+    if (constants == JPT_VK_VB_SIZE) return skip_draw(r, JPT_VK_SKIP_VERTEX_RING);
+    world_push(r, state, &push);
+    world_viewport(r, &vp, &sc);
+    bias = depth_bias_for(state);
+    tex_view = view_of(r, tex_slot);
+    for (i = 0; i < 16u; i++) views[i] = r->pools[0].view;
+    if (!bindless && tex_view != VK_NULL_HANDLE) views[0] = tex_view;
+    ds = acquire_world_descriptor_set(r, views);
+    if (ds == VK_NULL_HANDLE) return skip_draw(r, JPT_VK_SKIP_INVALID);
+    vk = &r->ctx.vk;
+    {
+        const VkPipelineLayout layout = bindless ? r->bindless_pl : r->world_pl;
+        const VkDescriptorSet sets[2] = { ds, r->bindless_set };
+        const VkBuffer buffers[3] = { r->mesh.vb.buffer, ring->vb_buf, ring->vb_buf };
+        const VkDeviceSize offsets[3] = { 0, r->mesh.instances, constants };
+        vk->vkCmdBindPipeline(r->cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipe);
+        vk->vkCmdSetViewport(r->cmd, 0, 1, &vp);
+        vk->vkCmdSetScissor(r->cmd, 0, 1, &sc);
+        vk->vkCmdSetDepthBias(r->cmd, bias, 0.0f, 0.0f);
+        vk->vkCmdBindDescriptorSets(r->cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, layout, 0, bindless ? 2u : 1u, sets, 0, NULL);
+        vk->vkCmdPushConstants(r->cmd, layout, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof push, &push);
+        vk->vkCmdBindVertexBuffers(r->cmd, 0, 3, buffers, offsets);
+        vk->vkCmdBindIndexBuffer(r->cmd, r->mesh.ib.buffer, 0, VK_INDEX_TYPE_UINT32);
+        vk->vkCmdDrawIndexed(r->cmd, d->index_count, d->instance_count, d->first_index, 0, d->first_instance);
+        r->world_bound_valid = 1;
+        r->world_bound_bindless = bindless;
+        r->world_bound_pipe = pipe;
+        r->world_bound_vp = vp;
+        r->world_bound_sc = sc;
+        r->world_bound_bias = bias;
+        r->world_bound_ds = ds;
+        r->world_bound_push = push;
+    }
+    r->scene_has_draws = 1;
+    if (key.z_write) r->scene_has_depth_draws = 1;
+    r->stats.draws++;
+    r->stats.draw_calls_recorded++;
+    r->stats.triangles += (uint64_t)(d->index_count / 3u) * d->instance_count;
     if (bindless) r->stats.bindless_draws++;
     return JPT_VK_DRAW_SUBMITTED;
 }

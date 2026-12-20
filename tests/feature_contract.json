@@ -4469,6 +4469,87 @@
    }
   },
   {
+   "id": "performance-summary",
+   "name": "The normal log's performance summary: the machine and its settings at the first frame, and what the gameplay reached every five minutes and at exit with what limited it (processor, graphics card, VSync or FPS limit); written to the log file only",
+   "owner": "platform",
+   "scope": "global",
+   "requirement": "none",
+   "shared": [],
+   "windows": {
+    "status": "PASS",
+    "evidence": [
+     {
+      "suite": "win64:linux_telemetry_tests",
+      "file": "tests/linux_telemetry_tests.c",
+      "pattern": "test_limits"
+     },
+     {
+      "suite": "win64:linux_telemetry_tests",
+      "file": "tests/linux_telemetry_tests.c",
+      "pattern": "test_result_line"
+     },
+     {
+      "suite": "win64:linux_telemetry_tests",
+      "file": "tests/linux_telemetry_tests.c",
+      "pattern": "test_machine_line"
+     }
+    ]
+   },
+   "linux": {
+    "status": "PASS",
+    "evidence": [
+     {
+      "suite": "linux_telemetry_tests",
+      "file": "tests/linux_telemetry_tests.c",
+      "pattern": "test_limits"
+     },
+     {
+      "suite": "linux_telemetry_tests",
+      "file": "tests/linux_telemetry_tests.c",
+      "pattern": "test_result_line"
+     },
+     {
+      "suite": "linux_telemetry_tests",
+      "file": "tests/linux_telemetry_tests.c",
+      "pattern": "test_machine_line"
+     }
+    ]
+   }
+  },
+  {
+   "id": "gpu-mesh-store",
+   "name": "The level's meshes drawn by the graphics card from a store kept in its buffers, an instance for each visible copy: the same pixels on Direct3D 11 and Vulkan for instances, colours, polygons seen from behind, a growing store, another level, fog, cut-out textures and a wall past the camera",
+   "owner": "platform",
+   "scope": "global",
+   "requirement": "none",
+   "shared": [],
+   "windows": {
+    "status": "PASS",
+    "evidence": [
+     {
+      "suite": "win64:d3d11_seam_tests",
+      "file": "tests/d3d11_seam_tests.c",
+      "pattern": "test_mesh_instances"
+     },
+     {
+      "suite": "vulkan_render_tests",
+      "file": "tests/vulkan_render_tests.c",
+      "pattern": "run_mesh_instance_fixture"
+     }
+    ]
+   },
+   "linux": {
+    "status": "PASS",
+    "evidence": [
+     {
+      "suite": "vulkan_render_tests",
+      "file": "tests/vulkan_render_tests.c",
+      "pattern": "run_mesh_instance_fixture"
+     }
+    ]
+   }
+  },
+  {
    "id": "threaded-rendering",
    "name": "Threaded rendering (part of Performance optimizations): a render thread executes the recorded GPU work (Direct3D 11 command lists, Vulkan submission and Present) behind a bounded frame queue with backpressure, idle waits by reason before CPU access, synchronous fallback; Low latency mode and the frame rate limit; the launcher's Frame rate limit setting",
    "owner": "render",

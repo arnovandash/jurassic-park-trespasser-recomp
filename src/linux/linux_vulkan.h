@@ -1,6 +1,7 @@
 #ifndef JPT_LINUX_VULKAN_H
 #define JPT_LINUX_VULKAN_H
 
+#include <stddef.h>
 #include <stdint.h>
 
 #include "jpt_config.h"
@@ -24,6 +25,8 @@ int lx_vk_active(void);
 /* The active GPU presenter draws with Vulkan (the window needs SDL_WINDOW_VULKAN); 0 for Direct3D 11 or none. */
 int lx_vk_uses_vulkan(void);
 const jpt_renderer_decision_t* lx_vk_decision(void);
+/* The graphics card the renderer runs on; "the processor" with the Software renderer. */
+void lx_vk_card_name(char* out, size_t cap);
 /* Why the game runs with the Software renderer although the settings asked for another (or auto found no usable GPU): one
  * line for the player, "" when nothing fell back. The saved setting is never changed. */
 const char* lx_vk_graphics_notice(void);

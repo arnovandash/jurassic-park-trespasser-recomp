@@ -209,7 +209,7 @@ path on the GPU. The registry shim answers `Use D3D` (1 or 0) and `D3D GUID`
     CacheMul). An impostor turns back into 3D only once it spans 288 px (its distance times 256/288): `bShouldCache`
     builds the impostor when it says yes and deletes it when it says no, so without the band an object at the switch
     distance would rebuild it every few frames. The last answer per partition is kept for two frames.
-    Entities (`CEntity` and descendants, by vtable) keep 1998's 15 m at World Detail Standard with Vulkan. Meshes that are not
+    Entities (`CEntity` and descendants, by vtable) keep 1998's 15 m at World Detail Standard where the processor prepares the meshes. Meshes that are not
     hardware-able (the jungle truck) follow the same size rule as the rest. The partition tree is visited from the root: an instance kept 3D in a frame for a reason that passes later (too close,
     too big on screen, inside the 3D distance, parallax) keeps its parts 3D too, so it never splits between geometry
     and impostors; one that can never be cached (level flags, movement, volume) leaves its parts to their own

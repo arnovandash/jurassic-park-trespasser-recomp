@@ -16,6 +16,7 @@
 #include "jpt_blob_cache.h"
 #include "ddraw/d3d_translate.h"
 #include "near_wall_cases.h"
+#include "mesh_gpu_cases.h"
 #include "terrain_fixture.h"
 #include "jpt_config.h"
 #include "jpt_fs.h"
@@ -1012,28 +1013,29 @@ static int ov_open(ov_scene_t* c, uint32_t msaa, int threaded, const overlay_tex
     return 1;
 }
 
-static void run_overlay_fixture(void) {
+#define OVERLAY_RUNS 6
+
+/* MSAA 1, 4 and 8 drawn at once, then the same with the render thread. */
+static void run_overlay_fixture(int run) {
     static const uint32_t k_msaa[3] = { 1, 4, 8 };
     static ov_scene_t scene;
+    char label[32];
     overlay_texture_t sea[2] = {{0}}, fade[OVERLAY_FADE_FRAMES] = {{0}};
     int have = overlay_sea_picture(&sea[0]) && overlay_foam_picture(&sea[1]);
     for (int i = 0; i < OVERLAY_FADE_FRAMES && have; i++) have = overlay_fade_picture(i, &fade[i]);
     CHECK(have, "the synthetic overlay pictures");
-    for (int run = 0; run < 6 && have; run++) {
-        char label[32];
-        snprintf(label, sizeof label, "%ux %s", k_msaa[run % 3], run >= 3 ? "threaded" : "immediate");
-        for (int load = 0; load < 2 && have; load++) {
-            if ((have = ov_open(&scene, k_msaa[run % 3], run >= 3, sea, fade)) == 0) break;
-            if (!load) {
-                ov_sea(&scene, label);
-                ov_foam(&scene, label);
-                ov_cube(&scene, label);
-            }
-            ov_fade(&scene, label);
-            CHECK(!jpt_vk_renderer_validation_enabled(scene.r) || jpt_vk_renderer_validation_errors(scene.r) == 0, "%s: no Vulkan validation errors (%ld)", label,
-                  jpt_vk_renderer_validation_errors(scene.r));
-            jpt_vk_renderer_destroy(scene.r);
+    snprintf(label, sizeof label, "%ux %s", k_msaa[run % 3], run >= 3 ? "threaded" : "immediate");
+    for (int load = 0; load < 2 && have; load++) {
+        if ((have = ov_open(&scene, k_msaa[run % 3], run >= 3, sea, fade)) == 0) break;
+        if (!load) {
+            ov_sea(&scene, label);
+            ov_foam(&scene, label);
+            ov_cube(&scene, label);
         }
+        ov_fade(&scene, label);
+        CHECK(!jpt_vk_renderer_validation_enabled(scene.r) || jpt_vk_renderer_validation_errors(scene.r) == 0, "%s: no Vulkan validation errors (%ld)", label,
+              jpt_vk_renderer_validation_errors(scene.r));
+        jpt_vk_renderer_destroy(scene.r);
     }
     for (int i = 0; i < 2; i++) overlay_texture_free(&sea[i]);
     for (int i = 0; i < OVERLAY_FADE_FRAMES; i++) overlay_texture_free(&fade[i]);
@@ -2801,7 +2803,7 @@ static int terrain_fan_frame(void* ctx, const jpt_render_vertex_t* fan, const jp
     return ok && drawn == jpt_terrain_page_valid(page);
 }
 
-/* As test_near_wall in d3d11_seam_tests.c; Vulkan draws host meshes as the game's fans. */
+/* As test_near_wall in d3d11_seam_tests.c. */
 static void run_near_wall_fixture(uint32_t msaa) {
     static uint8_t rgba[NW_WIDTH * NW_HEIGHT * 4];
     const jpt_terrain_mesh_t ground = nw_terrain();
@@ -2810,14 +2812,18 @@ static void run_near_wall_fixture(uint32_t msaa) {
     CHECK(r, "near wall target (MSAA %u)", msaa);
     if (!r) return;
     if (!jpt_vk_renderer_context(r)->gpu.has_depth_clamp) printf("vulkan_render_tests: near wall skipped: no depth clamp\n");
-    for (unsigned path = 0; path < 2 && jpt_vk_renderer_context(r)->gpu.has_depth_clamp; path++) {
+    for (unsigned path = 0; path < 3 && jpt_vk_renderer_context(r)->gpu.has_depth_clamp; path++) {
         jpt_render_vertex_t v[4];
         uint32_t w = 0, h = 0;
         if (path && !jpt_vk_renderer_context(r)->gpu.has_clip_distance) continue;
-        CHECK(!path || jpt_vk_renderer_terrain_mesh(r, &ground), "the near wall as a terrain mesh");
+        CHECK(path != 1 || jpt_vk_renderer_terrain_mesh(r, &ground), "the near wall as a terrain mesh");
         CHECK(jpt_vk_renderer_begin_frame(r), "near wall frame");
         jpt_vk_renderer_clear(r, 1, 0xFF000000u, 1, 0.0f, 1, 0);
-        if (path) {
+        if (path == 2) {
+            nw_mesh_t m;
+            nw_mesh(&m);
+            CHECK(jpt_vk_renderer_mesh_draw(r, &st, &m.store, &m.draw) == JPT_VK_DRAW_SUBMITTED, "the near wall as a mesh instance");
+        } else if (path) {
             const jpt_terrain_draw_t d = nw_terrain_draw();
             CHECK(jpt_vk_renderer_terrain_draw(r, &st, &d) == JPT_VK_DRAW_SUBMITTED, "the near wall as ground");
         } else {
@@ -2835,6 +2841,71 @@ static void run_near_wall_fixture(uint32_t msaa) {
         }
     }
     CHECK(!jpt_vk_renderer_validation_errors(r), "near wall validation");
+    jpt_vk_renderer_destroy(r);
+}
+
+static int mesh_case_draw(void* ctx, const jpt_render_state_t* state, const jpt_mesh_gpu_store_t* store, const jpt_mesh_gpu_draw_t* draw) {
+    return jpt_vk_renderer_mesh_draw((jpt_vk_renderer_t*)ctx, state, store, draw) == JPT_VK_DRAW_SUBMITTED;
+}
+
+/* The mesh store's draws (mesh_gpu_cases.h), as test_mesh_instances in d3d11_seam_tests.c. */
+static void run_mesh_instance_fixture(uint32_t msaa) {
+    static uint8_t rgba[MC_WIDTH * MC_HEIGHT * 4];
+    static mc_scene_t scene;
+    jpt_render_tex_desc_t td;
+    uint64_t texture;
+    jpt_vk_renderer_t* r = open_renderer(MC_WIDTH, MC_HEIGHT, msaa);
+    if (!r) return;
+    mc_init(&scene);
+    if (!jpt_vk_renderer_context(r)->gpu.has_clip_distance) {
+        const jpt_mesh_gpu_store_t store = { 1, scene.corners, 4u * MC_MESHES, scene.indices, 6u * MC_MESHES };
+        const jpt_mesh_gpu_draw_t d = mc_draw(&scene, 1, 1, 1, 1);
+        const jpt_render_state_t st = default_state();
+        CHECK(jpt_vk_renderer_begin_frame(r) && jpt_vk_renderer_mesh_draw(r, &st, &store, &d) != JPT_VK_DRAW_SUBMITTED &&
+                  jpt_vk_renderer_end_and_present(r), "without clip distances meshes stay with the processor");
+        jpt_vk_renderer_destroy(r);
+        return;
+    }
+    memset(&td, 0, sizeof td);
+    td.width = td.height = 2;
+    td.pitch = 8;
+    td.format = JPT_TEXFMT_BGRA8888_PREPARED;
+    td.mip_levels = 1;
+    td.has_alpha = 1;
+    texture = jpt_vk_renderer_create_texture(r, &td, mc_texels);
+    CHECK(texture != 0 && jpt_vk_renderer_shade_ready(r), "the cut-out texture and the fog tables");
+    {
+        jpt_vk_renderer_stats_t before, same, changed;
+        jpt_vk_renderer_shade_fog(r, scene.fog_table, scene.fog_params, 1);
+        jpt_vk_renderer_get_stats(r, &before);
+        jpt_vk_renderer_shade_fog(r, scene.fog_table, scene.fog_params, 1);
+        jpt_vk_renderer_get_stats(r, &same);
+        CHECK(before.shade_writes && same.shade_writes == before.shade_writes, "the same fog table is not written again");
+        scene.fog_table[7] += 1.0f;
+        jpt_vk_renderer_shade_fog(r, scene.fog_table, scene.fog_params, 1);
+        scene.fog_table[7] -= 1.0f;
+        jpt_vk_renderer_shade_fog(r, scene.fog_table, scene.fog_params, 1);
+        jpt_vk_renderer_get_stats(r, &changed);
+        CHECK(changed.shade_writes == same.shade_writes + 2u, "a changed fog table is written");
+    }
+    for (unsigned step = 0; step < MC_STEPS; step++) {
+        uint32_t w = 0, h = 0;
+        unsigned wrong;
+        CHECK(jpt_vk_renderer_begin_frame(r), "mesh frame");
+        jpt_vk_renderer_clear(r, 1, 0xFF000000u, 1, 0.0f, 1, 0);
+        wrong = mc_step(step, &scene, default_state(), texture, mesh_case_draw, r);
+        CHECK(!wrong, "%s (MSAA %u): %u draws went wrong", mc_names[step], msaa, wrong);
+        CHECK(jpt_vk_renderer_end_and_present(r) && jpt_vk_renderer_readback_rgba(r, rgba, &w, &h, sizeof rgba) && w == MC_WIDTH &&
+                  h == MC_HEIGHT, "mesh readback");
+        for (unsigned i = 0; i < MC_PIXELS; i++) {
+            const mc_pixel_t* e = &mc_pixels[i];
+            const uint8_t* p = px_at(rgba, MC_WIDTH, e->x, e->y);
+            if (e->step != step) continue;
+            CHECK(near_rgb(p, (int)(e->rgb >> 16), (int)((e->rgb >> 8) & 255u), (int)(e->rgb & 255u), 4), "%s (MSAA %u) at %u,%u: %u %u %u, expected %06X",
+                  mc_names[step], msaa, e->x, e->y, p[0], p[1], p[2], e->rgb);
+        }
+    }
+    CHECK(!jpt_vk_renderer_validation_errors(r), "mesh validation");
     jpt_vk_renderer_destroy(r);
 }
 
@@ -3111,11 +3182,21 @@ static const uint8_t* ij_vulkan(void* context, const jpt_geometry_packet_t* p) {
     return pixels;
 }
 
+/* --part=N runs one share of the suite: a software Vulkan driver compiles its shaders again for every renderer, so
+ * tools/linux_gate.py runs the shares side by side. */
+#define TEST_PARTS 10
+
 int main(int argc, char** argv) {
     const int route_only = argc == 2 && !strcmp(argv[1], "--ij");
     const int geometry_only = (argc == 2 && !strcmp(argv[1], "--geometry")) || getenv("JPT_VK_TEST_GEOMETRY_ONLY") != NULL;
+    const int part = argc == 2 && !strncmp(argv[1], "--part=", 7) ? atoi(argv[1] + 7) : 0;
     jpt_vk_probe_result_t probe;
-    int avail = jpt_vk_probe_headless("", &probe);
+    int avail;
+    if (part < 0 || part > TEST_PARTS || (!part && argc == 2 && !strncmp(argv[1], "--part=", 7))) {
+        fprintf(stderr, "vulkan_render_tests: no part %s, 1 to %d\n", argv[1], TEST_PARTS);
+        return 1;
+    }
+    avail = jpt_vk_probe_headless("", &probe);
     test_ui_math();
     if (!avail) {
         CHECK(probe.summary[0] != 0, "unavailable probe reports readable reason");
@@ -3124,7 +3205,7 @@ int main(int argc, char** argv) {
     }
     printf("vulkan_render_tests: running offscreen fixtures on '%s' (%s)\n", probe.gpus[probe.selected_index].label,
            probe.summary);
-    if (route_only || !geometry_only) {
+    if ((route_only || !geometry_only) && (!part || part == 1)) {
         jpt_vk_renderer_t* route = open_renderer_config(320, 240, 1, 1, 1, JPT_FILTER_BILINEAR);
         CHECK(route, "IJ Vulkan target");
         if (route) {
@@ -3143,47 +3224,60 @@ int main(int argc, char** argv) {
             return g_failures != 0;
         }
     }
-    geometry_fixture(96, 72, 1);
-    geometry_fixture(96, 54, 4);
+    if (!part || part == 1) {
+        geometry_fixture(96, 72, 1);
+        geometry_fixture(96, 54, 4);
+    }
     if (geometry_only) {
         printf("geometry Vulkan: %d checks, %d failures\n", g_checks, g_failures);
         return g_failures != 0;
     }
-    run_offscreen_parity_fixtures();
-    run_runtime_path_fixtures(1);
-    run_runtime_path_fixtures(4);
-    test_water_launcher_setting();
-    test_water_many_batches(1);
-    test_water_many_batches(4);
-    test_water_many_batches(8);
-    test_water_auxiliary_memory();
-    test_water_target_recreation();
-    test_water_resource_lifetime();
-    jpt_vk_renderer_t* water_msaa = open_renderer(64, 64, 8);
-    if (water_msaa) {
-        test_water_capture_feedback(water_msaa, 8);
-        jpt_vk_renderer_destroy(water_msaa);
+    if (!part || part == 1) {
+        run_offscreen_parity_fixtures();
+        run_runtime_path_fixtures(1);
+        run_runtime_path_fixtures(4);
     }
-    run_last_frame_and_timing_fixtures();
-    run_timing_toggle_fixture();
-    run_shaded_vertex_fixture();
-    run_ao_cpu_mask_fixture();
-    run_ao_fill_and_polygon_fixture();
-    run_polygon_depth_fixture(1);
-    run_polygon_depth_fixture(4);
-    run_near_wall_fixture(1);
-    run_near_wall_fixture(4);
-    run_ao_blended_box_fixture();
-    run_overlay_fixture();
-    test_texture_coverage_unlimited();
-    test_overlay_lifetime_zero_stale_pixels();
-    test_frontend_colour_gamma_premul_parity();
-    run_ui_overlay_fixture();
-    run_ui_additive_fixture();
-    run_overlay_batch_fixture();
-    run_threaded_fixture();
-    run_bindless_fixture();
-    run_pipeline_cache_fixture();
+    if (!part || part == 2) {
+        test_water_launcher_setting();
+        test_water_many_batches(1);
+        test_water_many_batches(4);
+        test_water_many_batches(8);
+        test_water_auxiliary_memory();
+        test_water_target_recreation();
+        test_water_resource_lifetime();
+        jpt_vk_renderer_t* water_msaa = open_renderer(64, 64, 8);
+        if (water_msaa) {
+            test_water_capture_feedback(water_msaa, 8);
+            jpt_vk_renderer_destroy(water_msaa);
+        }
+        run_last_frame_and_timing_fixtures();
+        run_timing_toggle_fixture();
+        run_shaded_vertex_fixture();
+    }
+    if (!part || part == 3) {
+        run_ao_cpu_mask_fixture();
+        run_ao_fill_and_polygon_fixture();
+        run_polygon_depth_fixture(1);
+        run_polygon_depth_fixture(4);
+        run_near_wall_fixture(1);
+        run_near_wall_fixture(4);
+        run_mesh_instance_fixture(1);
+        run_mesh_instance_fixture(4);
+    }
+    for (int run = 0; run < OVERLAY_RUNS; run++)
+        if (!part || part == 5 + run) run_overlay_fixture(run);
+    if (!part || part == 4) {
+        run_ao_blended_box_fixture();
+        test_texture_coverage_unlimited();
+        test_overlay_lifetime_zero_stale_pixels();
+        test_frontend_colour_gamma_premul_parity();
+        run_ui_overlay_fixture();
+        run_ui_additive_fixture();
+        run_overlay_batch_fixture();
+        run_threaded_fixture();
+        run_bindless_fixture();
+        run_pipeline_cache_fixture();
+    }
     if (g_failures) {
         fprintf(stderr, "vulkan_render_tests: %d failure(s)\n", g_failures);
         return 1;

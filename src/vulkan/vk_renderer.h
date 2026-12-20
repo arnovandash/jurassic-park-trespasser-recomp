@@ -134,6 +134,7 @@ typedef struct {
     uint64_t poly_uploads;
     uint64_t poly_upload_bytes;
     uint64_t poly_failures;
+    uint64_t shade_writes; /* materials, fog constants and fog tables written because they changed */
     uint64_t last_frame_readbacks;
     uint64_t cull_draws[4];
     uint64_t zfunc_draws[9];
@@ -251,6 +252,9 @@ jpt_vk_draw_result_t jpt_vk_renderer_draw_scaled(jpt_vk_renderer_t* r, const jpt
  * transformed and projected by the vertex shader with the range's camera. */
 int jpt_vk_renderer_terrain_mesh(jpt_vk_renderer_t* r, const jpt_terrain_mesh_t* mesh);
 jpt_vk_draw_result_t jpt_vk_renderer_terrain_draw(jpt_vk_renderer_t* r, const jpt_render_state_t* state, const jpt_terrain_draw_t* draw);
+/* A range of the mesh store (mesh_draw.c) for a run of instances; what the store gained since the last draw is uploaded. */
+jpt_vk_draw_result_t jpt_vk_renderer_mesh_draw(jpt_vk_renderer_t* r, const jpt_render_state_t* state, const jpt_mesh_gpu_store_t* store,
+                                               const jpt_mesh_gpu_draw_t* draw);
 
 /* 2D / Overlay / Frontend HD / Loading HD / Video RGBA layer submission */
 

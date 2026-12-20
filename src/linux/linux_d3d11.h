@@ -21,6 +21,8 @@ extern "C" {
 /* The renderer policy chose Direct3D 11 for this run (linux_vulkan.c). */
 void lx_d3d11_configure(const jpt_config_t* cfg, const jpt_perf_policy_t* perf, const char* cache_dir);
 void lx_d3d11_window_failed(void);
+/* Leaves out as it is when the adapter is unknown. */
+void lx_d3d11_card_name(char* out, size_t cap);
 const lx_gpu_ops_t* lx_d3d11_gpu(void);
 /* The same operations without a window or presentation, for headless tests; lx_d3d11_shutdown closes it. */
 const lx_gpu_ops_t* lx_d3d11_offscreen_gpu(uint32_t width, uint32_t height, int render_thread);

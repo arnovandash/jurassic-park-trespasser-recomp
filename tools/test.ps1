@@ -285,6 +285,7 @@ foreach ($row in @(
         , @('linux_call_spine_tests', 'the call spine: guest calls, imports, SelfMod dispatch, machine lock', 20)
         , @('linux_profile_tests', 'the sampling profile of the guest thread: bounded hit tables, Build 116 work groups, sampled runs of lifted code, an import and a blocking wait in the light and detailed modes, native inclusive samples, the hold pace and buckets, slow frames, the off mode', 62)
         , @('linux_memory_tests', 'memory telemetry: the host cache budget by RAM size, the low-memory hysteresis, this process, the guest heap and a stand-in renderer video memory, once-a-second sampling', 29)
+        , @('linux_telemetry_tests', 'the normal log''s performance summary: the machine line, what limits the frame rate (processor, graphics card, VSync or FPS limit) and the gameplay result line', 16)
         , @('linux_guest_ptr_tests', 'guest pointers and strings at the window''s edges', 15)
         , @('linux_cs_tests', 'guest critical sections', 2)
         , @('linux_user32_tests', 'CONTINUOUS-3D-R6E9C4, user32 HLE: windows, messages, dialogs and mouse events', 80)
@@ -539,6 +540,7 @@ $helperTestFiles = @{
     'tests\texhw_fixture.h' = 'shared generator of synthetic texhw pictures: texhw_tests'
     'tests\console_presentation_checks.h' = 'console box, LOC text metrics and console backing checks shared by debug_menu_tests and linux_panel_tests'
     'tests\geometry_cases.h' = 'the mesh point transform cases against the lifted function: water_tests'
+    'tests\mesh_gpu_cases.h' = 'mesh store draws (instances, colours, growth, another level, fog, cut-outs, refusals) and the pixels they must give: d3d11_seam_tests and vulkan_render_tests'
     'tests\near_wall_cases.h' = 'a wall reaching past the camera in front of a picture: d3d11_seam_tests and vulkan_render_tests'
     'tests\scene_walk_cases.h' = 'random partition trees through the renderer''s lifted walk and the native one: water_tests'
     'tests\vertex_shade_cases.h' = 'shared shaded vertices and the colours the processor computes from them: d3d11_seam_tests, vulkan_render_tests and linux_d3d_tests'

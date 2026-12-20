@@ -562,6 +562,25 @@ class GpuSkipClassification(unittest.TestCase):
         rows = [self.status(0, "a_tests: 3 checks, 0 failures"), self.status(1, self.NO_DRIVER), self.status(1, "b_tests: 3 checks, 1 failures")]
         self.assertEqual(rows, ["PASS", "SKIPPED", "FAIL"])
 
+    def test_every_part_of_a_split_suite_runs_once(self):
+        source = (ROOT / "tests" / "vulkan_render_tests.c").read_text(encoding="utf-8")
+        count = int(re.search(r"#define TEST_PARTS (\d+)", source).group(1))
+        self.assertEqual(sorted(self.gate.EXE_PARTS["vulkan_render_tests"]), list(range(1, count + 1)))
+        self.assertLessEqual(self.gate.PART_WORKERS, 4)
+
+    def test_a_split_suite_passes_only_when_every_part_does(self):
+        row = lambda code, text: self.gate.result_row("v", code, text, 3.0)
+        good, other = row(0, "v: 90 checks, 0 failures"), row(0, "v: 10 checks, 0 failures")
+        merged = self.gate.merge_parts("v", [(2, other), (1, good)], 5.0)
+        self.assertEqual((merged.status, merged.checks, merged.output), ("PASS", 100, []))
+        for bad in (row(124, "v: 10 checks, 0 failures\nTIMEOUT: stopped after 900 s"), row(1, "v: 10 checks, 1 failures"), row(0, "")):
+            merged = self.gate.merge_parts("v", [(1, good), (2, bad)], 5.0)
+            self.assertEqual(merged.status, "FAIL")
+            self.assertIn("1 of 2 parts failed: 2", merged.summary)
+            self.assertIn("part 2", merged.output[0])
+        skipped = self.gate.merge_parts("v", [(1, row(0, self.NO_DRIVER)), (2, row(0, self.NO_DRIVER))], 1.0)
+        self.assertEqual(skipped.status, "SKIPPED")
+
     def test_both_runners_accept_the_same_reasons(self):
         runner = (ROOT / "tools" / "_test_runner.ps1").read_text(encoding="utf-8-sig")
         self.assertIn("'%s'" % self.gate.NO_VULKAN_DRIVER, runner)

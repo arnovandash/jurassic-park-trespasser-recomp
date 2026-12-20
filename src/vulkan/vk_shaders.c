@@ -9,6 +9,7 @@ JPT_STATIC_ASSERT((int)JPT_VK_SHADER_COUNT == (int)JPT_VK_SH_COUNT &&
                       (int)JPT_VK_SPV_TERRAIN_VERT == (int)JPT_VK_SH_TERRAIN_VERT &&
                       (int)JPT_VK_SPV_POLY_GOURAUD_FRAG == (int)JPT_VK_SH_POLY_GOURAUD_FRAG &&
                       (int)JPT_VK_SPV_COPY_CPU_DEPTH_FRAG == (int)JPT_VK_SH_COPY_CPU_DEPTH_FRAG &&
+                      (int)JPT_VK_SPV_MESH_VERT == (int)JPT_VK_SH_MESH_VERT &&
                       (int)JPT_VK_SPV_FIXED_BL_FRAG == (int)JPT_VK_SH_FIXED_BL_FRAG &&
                       (int)JPT_VK_SPV_LIT_BL_FRAG == (int)JPT_VK_SH_LIT_BL_FRAG,
                   vk_shader_bundle_ids);
@@ -38,7 +39,7 @@ int jpt_vk_shaders_create(jpt_vk_context_t* ctx, VkShaderModule out_modules[JPT_
         VkShaderModuleCreateInfo ci;
         /* The bindless modules use descriptor-indexing capabilities a device without them must not be given. */
         if (i >= JPT_VK_SH_FIXED_BL_FRAG && i <= JPT_VK_SH_LIT_BL_FRAG && !ctx->bindless) continue;
-        if (i == JPT_VK_SH_TERRAIN_VERT && !ctx->gpu.has_clip_distance) continue;
+        if ((i == JPT_VK_SH_TERRAIN_VERT || i == JPT_VK_SH_MESH_VERT) && !ctx->gpu.has_clip_distance) continue;
         memset(&ci, 0, sizeof ci);
         ci.sType = VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO;
         ci.codeSize = k_vk_spv_bundle[i].byte_size;

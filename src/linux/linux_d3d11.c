@@ -49,6 +49,11 @@ void lx_d3d11_configure(const jpt_config_t* cfg, const jpt_perf_policy_t* perf, 
     D.chosen = 1;
 }
 
+void lx_d3d11_card_name(char* out, size_t cap) {
+    dd_adapter_t adapter;
+    if (d3d11_present_adapter(&adapter) && adapter.description[0]) snprintf(out, cap, "%s", adapter.description);
+}
+
 void lx_d3d11_window_failed(void) {
     D.chosen = 0;
     lx_overlay_set_gpu_panel(0);

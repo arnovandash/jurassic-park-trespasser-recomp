@@ -19,6 +19,7 @@
 #include "linux_quick.h"
 #include "linux_settings.h"
 #include "linux_spine.h"
+#include "linux_telemetry.h"
 #include "linux_video_subtitles.h"
 #include "linux_vulkan.h"
 #include "window_title.h"
@@ -230,6 +231,7 @@ static void frame_presented(int width, int height, const char* kind) {
     fm_frame_presented(now, gameplay);
     lx_profile_frame(gameplay);
     lx_memory_frame(now, gpu ? gpu->memory : NULL);
+    lx_telemetry_frame(now, width, height);
     if (++s_frames == 1) lx_log("Linux presentation", "first frame %dx%d %s presented", width, height, kind);
     if (lx_quick_pending()) lx_quick_pump(lx_quick_guest_ops());
     if (s_hook) {

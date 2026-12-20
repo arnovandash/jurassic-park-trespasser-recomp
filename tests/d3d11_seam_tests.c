@@ -24,6 +24,7 @@
 #include "render_host.h"
 #include "texture_gpu_policy.h"
 #include "near_wall_cases.h"
+#include "mesh_gpu_cases.h"
 #include "terrain_material_fixture.h"
 #include "vertex_shade_cases.h"
 
@@ -1152,35 +1153,9 @@ static void test_near_wall(void) {
             const jpt_terrain_draw_t d = nw_terrain_draw();
             drawn = d3d11_seam_terrain_mesh(&ground) && d3d11_seam_terrain_draw(&st, &d);
         } else {
-            jpt_mesh_gpu_vertex_t corners[4];
-            jpt_mesh_gpu_instance_t instance;
-            jpt_mesh_gpu_draw_t d;
-            uint32_t colours[8];
-            const jpt_mesh_gpu_store_t store = { NW_SERIAL, corners, 4, nw_indices, 6 };
-            memset(corners, 0, sizeof corners);
-            memset(&instance, 0, sizeof instance);
-            memset(&d, 0, sizeof d);
-            for (unsigned i = 0; i < 4; i++) {
-                memcpy(&corners[i].x, nw_points + 3u * i, 3 * sizeof(float));
-                corners[i].corner = i;
-                corners[i].plane[3] = 1.0f;
-                colours[2 * i] = NW_WALL;
-                colours[2 * i + 1] = 0;
-            }
-            for (unsigned i = 0; i < 3; i++) instance.row[i][i] = 1.0f;
-            d.frame = NW_SERIAL;
-            d.instances = &instance;
-            d.instance_total = d.instance_count = 1;
-            d.colours = colours;
-            d.colour_total = 4;
-            memcpy(d.projection, nw_projection, sizeof d.projection);
-            d.depth_cap = NW_LIMIT;
-            d.depth_scale = d.scale_x = d.scale_y = 1.0f;
-            d.near_y = NW_NEAR;
-            d.far_y = 1000.0f;
-            d.fog_slot = JPT_TERRAIN_NO_FOG;
-            d.index_count = 6;
-            drawn = d3d11_seam_mesh_draw(&st, &store, &d);
+            nw_mesh_t m;
+            nw_mesh(&m);
+            drawn = d3d11_seam_mesh_draw(&st, &m.store, &m.draw);
         }
         CHECK(drawn, "%s was refused", how[path]);
         nw_behind(v);
@@ -1192,6 +1167,40 @@ static void test_near_wall(void) {
                   how[path], nw_pixels[i].x, got, nw_pixels[i].wall ? "wall" : "picture behind it");
         }
     }
+}
+
+static int mesh_case_draw(void* ctx, const jpt_render_state_t* state, const jpt_mesh_gpu_store_t* store, const jpt_mesh_gpu_draw_t* draw) {
+    (void)ctx;
+    return d3d11_seam_mesh_draw(state, store, draw);
+}
+
+/* The mesh store's draws (mesh_gpu_cases.h), as run_mesh_instance_fixture in vulkan_render_tests.c. */
+static void test_mesh_instances(void) {
+    static mc_scene_t scene;
+    jpt_render_tex_desc_t td = texture_desc(2, 2, 1);
+    jpt_render_state_t st = flat_state();
+    uint64_t texture;
+    st.z_enable = st.z_write = 1;
+    st.z_func = CMP_GREATEREQUAL;
+    td.has_alpha = 1;
+    texture = d3d11_seam_texture_create(&td, mc_texels);
+    CHECK(texture != 0, "the cut-out texture was refused");
+    mc_init(&scene);
+    d3d11_seam_shade_fog(scene.fog_table, scene.fog_params, 1);
+    for (unsigned step = 0; step < MC_STEPS; step++) {
+        unsigned wrong;
+        CHECK(open_frame(LEGACY_W, LEGACY_H, 0xFF000000u), "no frame opened for %s", mc_names[step]);
+        wrong = mc_step(step, &scene, st, texture, mesh_case_draw, NULL);
+        CHECK(!wrong, "%s: %u draws went wrong", mc_names[step], wrong);
+        CHECK(read_all(LEGACY_W, LEGACY_H), "%s could not be read", mc_names[step]);
+        for (unsigned i = 0; i < MC_PIXELS; i++) {
+            const mc_pixel_t* e = &mc_pixels[i];
+            if (e->step != step) continue;
+            CHECK(near565(at(e->x, e->y, LEGACY_W), e->rgb >> 16, (e->rgb >> 8) & 255u, e->rgb & 255u), "%s at %u,%u: %04X, expected %06X",
+                  mc_names[step], e->x, e->y, at(e->x, e->y, LEGACY_W), e->rgb);
+        }
+    }
+    d3d11_seam_texture_destroy(texture);
 }
 
 static void test_texture_filtering(void) {
@@ -1403,6 +1412,7 @@ int main(int argc, char** argv) {
     test_fog_and_sky(white);
     test_polygon_depth();
     test_near_wall();
+    test_mesh_instances();
     test_state_changes();
     test_water();
     test_ambient_occlusion();

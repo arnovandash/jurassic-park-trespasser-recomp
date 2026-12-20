@@ -60,7 +60,7 @@ All of these keep the game's own textures and files; nothing on the disc is chan
 
 - **World Detail** (Standard, High, Maximum): how far real 3D models are kept before they turn into flat impostors, and
   whether meshes stay at their most detailed level. Textures and impostors use 256 pixels instead of 128. With
-  Direct3D 11, Standard keeps objects 3D and their models as High does, for less pop-in.
+  Direct3D 11 and Vulkan, Standard keeps objects 3D and their models as High does, for less pop-in.
   **Released.**
 - Fewer visible changes as you move: a held level of detail near its switching distance and a short fade when a mesh
   changes level, turns into an impostor or comes into range. **In testing.**
@@ -87,9 +87,10 @@ All of these keep the game's own textures and files; nothing on the disc is chan
   empty frame before the point where the host draws. Meshes drawn after software polygons cut out their
   transparent texels as the other host-drawn meshes do, so a leaf edge never keeps the sky's colour. Polygons the game has not lit yet, and meshes that turn to face the camera, are lit by the
   host each frame through the game's own light list, so they stay on this path; a surface the game has not lit at all
-  takes its shading and tiling from its texture, as the game's renderer does. With Direct3D 11 each mesh is kept in
+  takes its shading and tiling from its texture, as the game's renderer does. Each mesh is kept in
   GPU buffers in its own space, and all visible copies of it are drawn by one instanced draw per texture, with only their positions and
-  the game's lighting sent each frame; Vulkan still sends the projected vertices. **Experimental**: visual parity and
+  the game's lighting sent each frame, with Direct3D 11 and Vulkan (a Vulkan card without clip distances still gets the projected
+  vertices). **Experimental**: visual parity and
   the frame-rate gain are still being measured in game.
 
 ## Where the frame time still goes

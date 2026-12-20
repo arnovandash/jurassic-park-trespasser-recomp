@@ -72,11 +72,14 @@ def exe_status(code, text, summary):
     return "SKIPPED" if no_driver else "FAIL"
 
 
-def exe_row(build_dir, name, env, route_only=False):
-    exe = build_dir / name
-    if not exe.is_file():
-        return Row(name, "FAIL", summary="not built", output=["%s is not in %s" % (name, build_dir)])
-    code, text, seconds = run([str(exe), "--ij" if route_only else "game"], REPO, env, 30 if route_only else 900)
+# A suite's independent shares (--part=N), the longest first, and how many run at once.
+EXE_PARTS = {"vulkan_render_tests": [10, 7, 9, 6, 8, 5, 1, 2, 4, 3]}
+PART_WORKERS = 4
+# Mesa's software Vulkan: shaders compiled without the optimizer's passes, few threads a process. Real cards ignore both.
+PART_ENV = {"GALLIVM_PERF": "nopt", "LP_NUM_THREADS": "2"}
+
+
+def result_row(name, code, text, seconds):
     counts = [int(m.group(1)) for m in CHECKS.finditer(text)]
     passed = [int(m.group(1)) for m in re.finditer(r"(\d+) passed, 0 failed", text)]
     checks = counts[-1] if counts else (passed[-1] if passed else (1 if PASSED_ZERO.search(text) else 0))
@@ -86,6 +89,39 @@ def exe_row(build_dir, name, env, route_only=False):
     status = exe_status(code, text, summary)
     output = [] if status != "FAIL" else text.splitlines()[-25:]
     return Row(name, status, checks, seconds, summary[:110], unavailable, notes, output)
+
+
+def merge_parts(name, parts, seconds):
+    """One row of a suite's shares, given as (number, row): it passes only when every share does."""
+    parts = sorted(parts, key=lambda p: p[0])
+    failed = [(number, row) for number, row in parts if row.status == "FAIL"]
+    status = "FAIL" if failed else "SKIPPED" if any(row.status == "SKIPPED" for _, row in parts) else "PASS"
+    checks = sum(row.checks for _, row in parts)
+    if failed:
+        summary = "%d of %d parts failed: %s" % (len(failed), len(parts), ", ".join(str(number) for number, _ in failed))
+    elif status == "SKIPPED":
+        summary = next(row.summary for _, row in parts if row.status == "SKIPPED")
+    else:
+        summary = "%s: %d checks, 0 failures in %d parts" % (name, checks, len(parts))
+    notes = list(dict.fromkeys(note for _, row in parts for note in row.notes))[:4]
+    output = []
+    for number, row in failed:
+        output += ["part %d after %.0f s:" % (number, row.seconds)] + row.output
+    return Row(name, status, checks, seconds, summary[:110], all(row.unavailable for _, row in parts), notes, output)
+
+
+def exe_row(build_dir, name, env, route_only=False, workers=PART_WORKERS):
+    exe = build_dir / name
+    if not exe.is_file():
+        return Row(name, "FAIL", summary="not built", output=["%s is not in %s" % (name, build_dir)])
+    if route_only or name not in EXE_PARTS:
+        return result_row(name, *run([str(exe), "--ij" if route_only else "game"], REPO, env, 30 if route_only else 900))
+    started = time.monotonic()
+    part_env = dict(PART_ENV, **env)
+    with concurrent.futures.ThreadPoolExecutor(max_workers=workers) as pool:
+        futures = [(n, pool.submit(run, [str(exe), "--part=%d" % n], REPO, part_env, 900)) for n in EXE_PARTS[name]]
+        parts = [(n, result_row(name, *future.result())) for n, future in futures]
+    return merge_parts(name, parts, time.monotonic() - started)
 
 
 def python_row(name, env):
@@ -213,7 +249,7 @@ def main():
     parser.add_argument("--list", action="store_true")
     parser.add_argument("--targets", action="store_true", help="print the CMake targets the filtered rows need")
     parser.add_argument("--elf-baseline", default="2.31")
-    parser.add_argument("--jobs", type=int, default=0, help="Python workers beside the suite programs; 0 (the default) runs one process at a time")
+    parser.add_argument("--jobs", type=int, default=0, help="Python workers beside the suite programs; 0 (the default) runs one suite at a time")
     parser.add_argument("--sanitize", action="store_true", help="only the suites of an AddressSanitizer + UndefinedBehaviorSanitizer build")
     args = parser.parse_args()
 
@@ -253,7 +289,7 @@ def main():
             route_only = name == "vulkan_render_tests" and (args.filter or "").upper() in (
                 "POPIN-ISOLATION-C7E4B9", "POPIN-RENDER-C6A94E", "STABLE-TERRAIN-TEXTURES-F9C2B7",
                 "TERRAIN-VISUAL-FIX-A8D3C6", "TERRAIN-NATIVE-MATERIALS-D8F3A6")
-            reporter.row(exe_row(build_dir, name, env, route_only))
+            reporter.row(exe_row(build_dir, name, env, route_only, max(1, PART_WORKERS - args.jobs)))
     for kind, name in rows:
         if kind in ("python", "tool"):
             reporter.row(futures[(kind, name)].result() if pool else (python_row if kind == "python" else tool_row)(name, env))

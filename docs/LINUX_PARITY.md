@@ -9,7 +9,7 @@ Statuses: **PASS** is proved by suites that exist and passed in the run. **WINDO
 (justified)** name a platform-specific implementation and say why. **MISSING (blocked)** is a gap with a reason; no global
 feature may have one.
 
-221 features. 169 PASS / PASS; 30 PASS / WINDOWS ONLY (justified); 22 LINUX ONLY (justified) / PASS.
+223 features. 171 PASS / PASS; 30 PASS / WINDOWS ONLY (justified); 22 LINUX ONLY (justified) / PASS.
 
 | Feature | Scope | Windows | Linux | Windows evidence | Linux evidence | Justification |
 | --- | --- | --- | --- | --- | --- | --- |
@@ -123,6 +123,8 @@ feature may have one.
 | `performance-metrics` | global | PASS | PASS | `frame_metrics_tests`, `vulkan_render_tests`, `win64:linux_call_spine_tests`, `ao_fog_tests` | `frame_metrics_tests`, `vulkan_render_tests`, `linux_call_spine_tests` | - |
 | `guest-thread-profile` | global | PASS | PASS | `win64:linux_profile_tests` | `linux_profile_tests` | - |
 | `memory-telemetry` | global | PASS | PASS | `win64:linux_memory_tests` | `linux_memory_tests` | - |
+| `performance-summary` | global | PASS | PASS | `win64:linux_telemetry_tests` | `linux_telemetry_tests` | - |
+| `gpu-mesh-store` | global | PASS | PASS | `win64:d3d11_seam_tests`, `vulkan_render_tests` | `vulkan_render_tests` | - |
 | `threaded-rendering` | global | PASS | PASS | `render_queue_tests`, `ao_fog_tests`, `win64:d3d11_seam_tests` | `render_queue_tests` | - |
 | `async-resources` | global | PASS | PASS | `resource_tests`, `ao_fog_tests` | `resource_tests` | - |
 | `bindless-textures` | global | PASS | PASS | `vulkan_render_tests`, `test_vulkan_shaders.py` | `vulkan_render_tests`, `test_vulkan_shaders.py` | - |

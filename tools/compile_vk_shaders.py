@@ -59,6 +59,7 @@ SHADERS = [
     ("TERRAIN_MATERIAL_FRAG", "terrain_material.frag", "frag"),
     ("POLY_GOURAUD_FRAG", "poly_gouraud.frag", "frag"),
     ("COPY_CPU_DEPTH_FRAG", "copy_cpu_depth.frag", "frag"),
+    ("MESH_VERT", "mesh.vert", "vert"),
 ]
 
 # The same sources built again with a define: (enum, source, stage, define). Their modules need the device features the

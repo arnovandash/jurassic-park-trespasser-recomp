@@ -37,6 +37,11 @@ void lx_crash_import(uint32_t thunk_va);
 void lx_crash_thread_started(uint32_t id, uint32_t entry);
 void lx_crash_thread_ended(void);
 
+#ifdef _WIN32
+/* Ends the process without the libraries' unload code; everything of the host must be closed already. */
+void lx_crash_end_process(int code);
+#endif
+
 /* Writes the report a fatal signal would write, for tests; returns the number of report bytes written to fd. */
 int lx_crash_report(int fd, int signo, void* fault_address, void* host_rip);
 

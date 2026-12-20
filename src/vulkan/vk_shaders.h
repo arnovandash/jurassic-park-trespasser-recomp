@@ -56,11 +56,12 @@ typedef enum {
     JPT_VK_SH_TERRAIN_MATERIAL_FRAG = 37,
     JPT_VK_SH_POLY_GOURAUD_FRAG = 38,
     JPT_VK_SH_COPY_CPU_DEPTH_FRAG = 39,
-    JPT_VK_SH_FIXED_BL_FRAG = 40,
-    JPT_VK_SH_WATER_BL_FRAG = 41,
-    JPT_VK_SH_SKY_BL_FRAG = 42,
-    JPT_VK_SH_LIT_BL_FRAG = 43,
-    JPT_VK_SH_COUNT = 44
+    JPT_VK_SH_MESH_VERT = 40,
+    JPT_VK_SH_FIXED_BL_FRAG = 41,
+    JPT_VK_SH_WATER_BL_FRAG = 42,
+    JPT_VK_SH_SKY_BL_FRAG = 43,
+    JPT_VK_SH_LIT_BL_FRAG = 44,
+    JPT_VK_SH_COUNT = 45
 } jpt_vk_shader_id_t;
 
 const char* jpt_vk_shader_bundle_sha256(void);

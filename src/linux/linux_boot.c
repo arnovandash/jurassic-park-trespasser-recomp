@@ -50,6 +50,7 @@
 #include "linux_smack.h"
 #include "linux_video_subtitles.h"
 #include "linux_spine.h"
+#include "linux_telemetry.h"
 #include "linux_user32.h"
 #include "linux_vulkan.h"
 #include "vertex_shade.h"
@@ -416,6 +417,7 @@ lx_boot_status_t lx_boot_headless(const lx_boot_options_t* o, lx_boot_result_t* 
     call.entry = r->entry;
     lx_profile_start();
     lx_memory_reset();
+    lx_telemetry_reset();
     run_status = lx_run(run_entry, &call);
     lx_profile_stop();
     status = run_status == LX_OK ? finish(r, LX_BOOT_EXITED, "the entry point returned") : classify(lx_diag(), r);
@@ -459,6 +461,7 @@ lx_boot_status_t lx_boot_headless(const lx_boot_options_t* o, lx_boot_result_t* 
 #endif
     lx_mouse_log_summary();
     fm_log_summary(log_frame_line);
+    lx_telemetry_log_summary();
     lx_spine_log_import_profile();
     lx_memory_log_summary();
     lx_user32_set_ui_loop(NULL);

@@ -7,5 +7,7 @@
 #include "linux_hle.h"
 
 const hle_entry_t* hle_processor_table(size_t* count);
+/* The processor's own name, "unknown" without one. */
+void lx_processor_name(char* out, size_t cap);
 
 #endif

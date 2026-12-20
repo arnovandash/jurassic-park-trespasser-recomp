@@ -56,6 +56,18 @@ static void brand_string(char* out, size_t cap) {
     out[sizeof r < cap ? sizeof r : cap - 1] = 0;
 }
 
+void lx_processor_name(char* out, size_t cap) {
+    char name[NAME_MAX];
+    size_t first, end;
+    if (!cap) return;
+    brand_string(name, sizeof name);
+    first = strspn(name, " ");
+    end = strlen(name);
+    while (end > first && name[end - 1] == ' ') end--;
+    name[end] = 0;
+    snprintf(out, cap, "%s", name[first] ? name + first : "unknown");
+}
+
 static uint32_t family_code(unsigned vendor, unsigned family) {
     if (vendor == 0) return family >= 6 ? 0x6Du : family == 5 ? 0x69u : 0x68u;
     if (vendor == 1) return family >= 6 ? 0xCEu : 0xCDu;
