@@ -428,6 +428,10 @@ Verified limits on Linux in v0.1.7:
 - The HD video presentation of the Windows host is in the Linux build (Vulkan) but has not been validated in play; the Software renderer plays the original videos with subtitles.
 - Real Vulkan GPU validation is not available in WSL (the Vulkan suites report SKIPPED there, which is not a pass); Software rendering is validated in the headless environment, and real desktops, GPUs, audio devices and controllers still need manual validation.
 
+### macOS (Apple Silicon, experimental)
+
+The same native host also builds from source on Apple Silicon Macs (arm64), with Vulkan through MoltenVK and the same launcher. There is no packaged macOS release yet; see [docs/MACOS.md](docs/MACOS.md) to build it.
+
 ## Known limitations
 
 - **No validated high frame rate.** VSync Off presents without waiting for the monitor (with tearing, where the system supports it; not yet validated in a game run), but there is no 120 FPS guarantee.

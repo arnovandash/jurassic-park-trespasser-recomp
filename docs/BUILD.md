@@ -284,6 +284,11 @@ The Windows build (`.\tools\build.ps1`) builds the same pinned FFmpeg itself, on
 (`tools/ffmpeg-bootstrap.sh` in MSYS2's shell, with clang-cl). It needs MSYS2 with `make` and `git` in `C:\msys64` (or `MSYS2_ROOT`)
 and network for the first build; without them it warns and that build skips the videos.
 
+## macOS arm64 (experimental)
+
+The same POSIX host builds natively on Apple Silicon with Homebrew's toolchain, Vulkan through MoltenVK and the SDL3 launcher.
+The Linux scripts are not used there; `docs/MACOS.md` has the CMake commands, the differences from Linux and what was measured.
+
 ## Vulkan renderer
 
 The native Vulkan 1.2 backend (`src/vulkan/`) builds on both Windows and Linux without requiring a local Vulkan SDK:
