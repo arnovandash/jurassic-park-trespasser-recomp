@@ -220,6 +220,13 @@ static int near_to(float a, float b) { return fabsf(a - b) < 0.0001f; }
 
 static int idle(const frame_t* f) { return !f->state && !f->hit && near_to(f->rotate_x, 0.0f) && near_to(f->rotate_y, 0.0f); }
 
+/* 0 nothing logged, 1 the press, 3 the press and the game's read of it. */
+static int click_log(void) {
+    lx_mouse_snapshot_t m;
+    lx_mouse_snapshot(&m);
+    return m.left_press_logged | m.left_read_logged << 1;
+}
+
 static void enter_level(void) {
     frame_t f;
     show_level();
@@ -230,6 +237,14 @@ static void enter_level(void) {
 
 static void test_hold_and_move(void) {
     frame_t f;
+    CHECK(click_log() == 0, "no click is logged before the first (%d)", click_log());
+    button(SDL_BUTTON_LEFT, 1);
+    menu_frame();
+    CHECK(click_log() == 1, "the press is logged when it arrives (%d)", click_log());
+    button(SDL_BUTTON_LEFT, 0);
+    game_frame();
+    CHECK(click_log() == 3, "and the game's read of it (%d)", click_log());
+    game_frame();
     button(SDL_BUTTON_LEFT, 1);
     f = game_frame();
     CHECK(f.state == JPT_CMD_HAND && f.hit == JPT_CMD_HAND, "the left button is Move Hand, newly pressed (state 0x%X, hit 0x%X)", f.state, f.hit);
@@ -298,6 +313,7 @@ static void test_pause(void) {
     button(SDL_BUTTON_LEFT, 1);
     button(SDL_BUTTON_LEFT, 0);
     menu_frame();
+    CHECK(click_log() == 0, "a click in the pause menu is not logged (%d)", click_log());
     flush_input();
     show_level();
     f = game_frame();
@@ -305,6 +321,7 @@ static void test_pause(void) {
     button(SDL_BUTTON_LEFT, 1);
     f = game_frame();
     CHECK(f.hit == JPT_CMD_HAND, "and the next press moves the hand (hit 0x%X)", f.hit);
+    CHECK(click_log() == 3, "and is logged as the first since the pause (%d)", click_log());
     button(SDL_BUTTON_LEFT, 0);
     game_frame();
 }

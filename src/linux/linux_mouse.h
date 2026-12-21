@@ -18,6 +18,8 @@ typedef struct {
     int guest_clip;         /* the guest's ClipCursor rectangle is set (logical only) */
     guest_ui_t ui;          /* what the game's window stack shows */
     guest_wnd_t top_kind;   /* the window in front */
+    int left_press_logged;  /* the first left press of this stretch of gameplay is in the log */
+    int left_read_logged;   /* and so is the game's read of it */
 } lx_mouse_snapshot_t;
 
 typedef enum { LX_MN_RAW_MOTION, LX_MN_ABSOLUTE_MOTION, LX_MN_RELATIVE_MOTION, LX_MN_BUTTON, LX_MN_WHEEL } lx_mouse_note_t;
@@ -41,6 +43,8 @@ void lx_mouse_set_cursor_count(int count);
 void lx_mouse_update(void);
 /* Relative motion for the virtual cursor: 1 when the cursor moved (only while gameplay holds the pointer). */
 int lx_mouse_motion(long dx, long dy, long* x, long* y);
+/* The left button in gameplay: arrived from the window (by_game 0) or returned to the game's poll (by_game 1); logs the first of each. */
+void lx_mouse_left_button(int by_game);
 void lx_mouse_pad_motion(int dx, int dy);
 int lx_mouse_travel(int x, int y, int* dx, int* dy);
 /* The game reads a cursor it re-centres itself (gameplay, or focus lost in it): the real pointer's position is not its cursor. */

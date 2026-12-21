@@ -21,6 +21,7 @@ static struct {
     int applied;
     int relative_mismatch_logged;
     int first_relative_logged;
+    int left_press_logged, left_read_logged;
     int travel_valid, travel_x, travel_y;
     guest_ui_view_t view;
     float sensitivity;
@@ -137,6 +138,7 @@ void lx_mouse_update(void) {
         S.stats.context_switches++;
         memset(&S.scale, 0, sizeof S.scale);
         S.first_relative_logged = 0;
+        S.left_press_logged = S.left_read_logged = 0;
         changed = 1;
         lx_mouse_log_summary();
     }
@@ -159,6 +161,13 @@ int lx_mouse_motion(long dx, long dy, long* x, long* y) {
         lx_log("Linux mouse", "relative motion reached guest (dx=%ld dy=%ld -> cursor=%ld,%ld)", sx, sy, *x, *y);
     }
     return moved;
+}
+
+void lx_mouse_left_button(int by_game) {
+    int* logged = by_game ? &S.left_read_logged : &S.left_press_logged;
+    if (*logged || !input_captured(S.state) || (by_game && !S.left_press_logged)) return;
+    *logged = 1;
+    lx_log("Linux mouse", by_game ? "left button read by the game" : "left button reached guest");
 }
 
 void lx_mouse_pad_motion(int dx, int dy) {
@@ -189,4 +198,6 @@ void lx_mouse_snapshot(lx_mouse_snapshot_t* out) {
     out->game_cursor_hidden = S.count < 0;
     out->guest_capture = (int)lx_user32_capture();
     out->guest_clip = lx_user32_clipped();
+    out->left_press_logged = S.left_press_logged;
+    out->left_read_logged = S.left_read_logged;
 }

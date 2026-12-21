@@ -422,7 +422,10 @@ static void translate_event(const lx_event_t* ev) {
             break;
         }
         s_buttons |= (int)ev->vk;
-        if (!ev->synthetic) s_pressed[ev->vk & 0xFFu] = 1;
+        if (!ev->synthetic) {
+            s_pressed[ev->vk & 0xFFu] = 1;
+            if (ev->vk == 1) lx_mouse_left_button(0);
+        }
         const uint32_t down_msg = mouse_button_down_message(ev->vk);
         uint32_t msg = down_msg;
         if (w && s_class[w->cls].style & CS_DBLCLKS) {
@@ -1220,6 +1223,7 @@ static uint64_t u_GetAsyncKeyState(const uint32_t* a, void* u) {
         state |= s_pressed[vk];
         s_pressed[vk] = 0;
     }
+    if (vk == 1 && state) lx_mouse_left_button(1);
     return state;
 }
 
