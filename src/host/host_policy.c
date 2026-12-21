@@ -454,6 +454,10 @@ const char* readback_reason_name(readback_reason_t reason) {
 #define LOCK_FLAG_WRITEONLY 0x20u
 #define LOCK_FLAG_DISCARDCONTENTS 0x2000u
 
+int lock_touches_no_pixel(uint32_t caller) {
+    return caller && (caller == LOCK_CALLER_BEGIN_FRAME || caller == LOCK_CALLER_FLUSH_BATCH);
+}
+
 int target_access_reads(cpu_access_t access, uint32_t lock_flags, uint32_t caller, int screen_blt_write_only) {
     switch (access) {
     case CPU_ACCESS_BLT_DEST: return 0;

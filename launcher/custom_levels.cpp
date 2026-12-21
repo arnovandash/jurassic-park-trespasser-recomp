@@ -348,6 +348,15 @@ void AddScriptIssues(const PackageAnalysis& a, const PackageSource& source, std:
             unread = unread || facts.count("script_classes_unread");
         }
         const script::LevelPlan plan = script::PlanLevel(files, scene.file, world);
+        const auto script_left_out = [&](const std::string& reference) { scene.issues.push_back({"UNSUPPORTED_FEATURE", "CE_SCRIPT_FILES", reference, IssuePolicy::kUnsupported}); };
+        for (const std::string& reference : plan.unresolved) {
+            if (a.scripts_left_out) script_left_out(reference);
+            else scene.issues.push_back({"SCRIPT_UNRESOLVED", scene.file, reference + "; Trespasser CE leaves it without that script too", IssuePolicy::kInfo});
+        }
+        for (const std::string& reference : plan.unconfirmed) {
+            if (a.scripts_left_out) script_left_out(reference);
+            else scene.issues.push_back({"SCRIPT_UNCONFIRMED", scene.file, reference, IssuePolicy::kWarning});
+        }
         if (!plan.needs_scripts() && !unread) continue;
         scene.scripted = true;
         scene.script_files = plan.files;
@@ -2065,7 +2074,7 @@ std::string ArchiveSha256(const fs::path& archive) { return HashFile(archive); }
 
 std::vector<std::string> RequiredFeatures(const PackageAnalysis& a, const LevelScene& scene) {
     std::set<std::string> names(a.required.begin(), a.required.end());
-    const auto ai_activity = [&](unsigned bit, const char* count, const char* feature) {
+    const auto ai_activity = [&](unsigned long long bit, const char* count, const char* feature) {
         if ((a.ai_activity_ex & bit) && (a.ai_activity_ex_explicit || std::any_of(scene.worlds.begin(), scene.worlds.end(), [count](const auto& world) {
             return world.second.count(count) != 0;
         }))) names.insert(feature);

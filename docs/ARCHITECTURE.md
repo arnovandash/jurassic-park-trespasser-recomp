@@ -1,8 +1,8 @@
 # Architecture
 
-This document describes the 32-bit Windows host (`tools\build.ps1 -Arch x86`), which the releases up to v0.1.6 ship and
-which remains the reference. The Windows program built by default is the 64-bit host shared with Linux:
-[X64_MIGRATION](X64_MIGRATION.md).
+This document describes the 32-bit Windows host (`tools\build.ps1 -Arch x86`), which the releases up to v0.1.6 shipped and
+which remains the unshipped reference. The Windows program built by default, and released from v0.1.7 on, is the 64-bit
+host shared with Linux: [X64_MIGRATION](X64_MIGRATION.md).
 
 ## What runs where
 
@@ -293,7 +293,8 @@ path on the GPU. The registry shim answers `Use D3D` (1 or 0) and `D3D GUID`
   `BeginFrame` (`0x0055F1D0`) Locks only to hand the surface address to the span rasterisers, each
   software polygon Locks again before drawing (and may read the pixels under it, as water does),
   switching back to hardware Unlocks, and `FlushBatch` (`0x00555AB0`) Locks only to wait for the GPU.
-  So the GPU picture is read back only for a Lock that may read it; the two pixel-free Locks,
+  So the GPU picture is read back only for a Lock that may read it; the two pixel-free Locks (which the 64-bit
+  host lets through without touching either copy, `lock_touches_no_pixel`),
   `DDLOCK_WRITEONLY`/`DISCARDCONTENTS` and `Blt` destinations start a capture instead: the CPU copy
   and a reference are filled with an unwritten marker, and later only pixels that differ from the
   reference (black ones included) are composited over the GPU target, point-sampled. Writes still

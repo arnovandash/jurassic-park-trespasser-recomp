@@ -368,6 +368,8 @@ Add-Exes $s @(
     , @('patch117_tests', 'official Patch 1.1: policy, level fingerprints, terrain tolerances, bAddChild, jump, hand, box-box, LZ interception', 800)
     , @('endgame_tests', 'EndGameDDF: the fm.ini name, the menu path and the window file the game reads', 25)
     , @('ai_activities_tests', 'ActJump and ActDie: the brain objects, their vtables and fields, activation, rating, the jump request and the dying vocal; a game function called from inside another leaves the caller''s registers and flags as they were', 40)
+    , @('ai_extended_activities_tests', 'the twelve extended activities of EnableAiActivityEx over a fake brain: place, vtable, resources and bit of each, their ratings and commands, vocals, target changes, the shoulder charge and its head point, single bits, bit 35, no bits, no session and saves', 100)
+    , @('ce_particles_tests', 'EnableWoodSapParticles: the Wood and Sap definitions of Trespasser CE added to the game''s particle table once per world load, only when the level asks; off, failed loads and the campaign add nothing', 17)
 )
 
 $s = 'Cheats, menus and objectives'

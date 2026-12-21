@@ -230,7 +230,7 @@ set(JPT_STREAM_SOURCES src/host/file_readahead.c src/host/stream_pack.c src/host
 # The host features written against guest_abi.h (src/host/guest_abi.h): the same sources the Windows host builds, over the Linux
 # implementation of that interface (src/linux/linux_host.c, linux_overrides.c).
 set(JPT_GUEST_FEATURE_SOURCES src/host/geometry_guest.c src/host/continuous_3d.c
-  src/host/guest_features.c src/host/endgame.c src/host/ai_activities.c src/host/guest_regs.c src/host/host_code.c src/host/scene_options.c src/host/terrain_shadows.c src/host/ce_gameplay.c src/host/active_ai.c src/host/active_ai_policy.c src/host/ai_vocals.c src/host/scene_scripts.c src/host/sky_layers.c src/host/texhw_guest.c src/host/level_actions.c src/host/level_actions_world.c src/host/level_actions_policy.c src/host/level_session.c src/host/script_engine.c
+  src/host/guest_features.c src/host/endgame.c src/host/ai_activities.c src/host/ce_particles.c src/host/guest_regs.c src/host/host_code.c src/host/scene_options.c src/host/terrain_shadows.c src/host/ce_gameplay.c src/host/active_ai.c src/host/active_ai_policy.c src/host/ai_vocals.c src/host/scene_scripts.c src/host/sky_layers.c src/host/texhw_guest.c src/host/level_actions.c src/host/level_actions_world.c src/host/level_actions_policy.c src/host/level_session.c src/host/script_engine.c
   src/host/patch117.c src/host/patch117_objects.c src/host/patch117_physics.c src/host/patch117_player.c
   src/host/patch117_rules.c src/host/patch117_policy.c src/host/physics_fixes.c src/host/physics_watch.c
   src/host/physics_watch_policy.c src/host/terrain_quality.c src/host/stable_terrain.c src/host/terrain_native.c src/host/engine_heaps.c src/host/level_abort.c src/host/missing_textures.c src/host/widescreen.c src/host/fov_policy.c
@@ -394,6 +394,10 @@ set_target_properties(script_vm_tests script_plan_tests script_session_tests scr
                       script_input_tests script_draw_tests script_player_tests script_console_tests PROPERTIES CXX_STANDARD 20 CXX_STANDARD_REQUIRED ON)
 jpt_linux_test(endgame_tests SOURCES tests/endgame_tests.c src/common/jpt_endgame.c LIBS jpt_common_linux)
 jpt_linux_test(ai_activities_tests SOURCES tests/ai_activities_tests.c src/host/ai_activities.c src/host/guest_regs.c src/host/host_code.c LIBS jpt_profile_linux
+               INCLUDES src/host tests ${PCRECOMP}/runtime/native32 ${PCRECOMP}/runtime/recomp32 DEFINES RECOMP_MEM_BASE=0x10000000u RECOMP_LOCAL_REGS)
+jpt_linux_test(ai_extended_activities_tests SOURCES tests/ai_extended_activities_tests.c src/host/ai_activities.c src/host/guest_regs.c src/host/host_code.c LIBS jpt_profile_linux
+               INCLUDES src/host tests ${PCRECOMP}/runtime/native32 ${PCRECOMP}/runtime/recomp32 DEFINES RECOMP_MEM_BASE=0x10000000u RECOMP_LOCAL_REGS)
+jpt_linux_test(ce_particles_tests SOURCES tests/ce_particles_tests.c src/host/ce_particles.c src/host/guest_regs.c LIBS jpt_profile_linux
                INCLUDES src/host tests ${PCRECOMP}/runtime/native32 ${PCRECOMP}/runtime/recomp32 DEFINES RECOMP_MEM_BASE=0x10000000u RECOMP_LOCAL_REGS)
 jpt_linux_test(level_actions_tests SOURCES tests/level_actions_tests.c src/host/level_actions.c src/host/level_actions_policy.c src/host/scene_scripts.c src/host/minimap.c src/host/level_session.c
                src/host/host_code.c LIBS jpt_profile_linux jpt_common_linux INCLUDES src/host tests ${PCRECOMP}/runtime/native32 ${PCRECOMP}/runtime/recomp32

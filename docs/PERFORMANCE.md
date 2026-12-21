@@ -1835,3 +1835,14 @@ partition that is left out, the common case, returns without the lifted body; on
 tests, with the frame it expects. Always-face shapes, unknown partition kinds and volumes, and more than 1000 occluders stay
 with the lifted body. `water_tests` walks random trees with both and compares calls, memory and registers. Not measured in
 game yet.
+
+## 64-bit host: BeginFrame's Lock
+
+`CScreenRenderDWI::BeginFrame` (`0x0055F1D0`) Locks, copies the surface's address and pitch and Unlocks. The 64-bit host took
+that Lock for a write: every frame it filled a whole-screen marker copy and compared the whole screen, and found no changed
+pixel. The Lock is now inert, as `FlushBatch`'s already was and as the 32-bit host's deferred Lock ends when nothing touched
+it. The first Lock or GetDC that does write captures only what it needs; each line of the game's text announces its box
+before the text layer saves the pixels under it, so the saved ones are the captured ones.
+
+Measured in one custom level (logs 750 and 751, Direct3D 11, 1080p, processor-bound, different routes): `IDirectDrawSurface::Lock`
+0.107 to 0.021 ms per frame, pixels compared 2.11 to 0.07 Mpx per frame.

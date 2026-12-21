@@ -6,6 +6,7 @@
 
 #define NO_SURFACE UINT32_MAX
 #define MAX_STRIDE 64u
+#define TILE_SLACK 0.0025f
 
 typedef struct { uint32_t count, data; } array_t;
 
@@ -94,6 +95,25 @@ static jpt_mesh_failure_t decode_surfaces(jpt_mesh_t* out, const jpt_mesh_layout
     return JPT_MESH_DECODED;
 }
 
+/* CAGPTextureMemManager::SetTilingFlags' test, per polygon and axis. */
+static uint8_t one_tile(const jpt_mesh_t* mesh, const jpt_mesh_polygon_t* p) {
+    uint8_t axes = JPT_MESH_ONE_TILE_U | JPT_MESH_ONE_TILE_V;
+    for (uint32_t c = p->first; c < p->first + p->count; ++c) {
+        const float* uv = mesh->vertices[mesh->corners[c]].uv;
+        if (!(uv[0] >= -TILE_SLACK && uv[0] <= 1.0f + TILE_SLACK)) axes &= (uint8_t)~JPT_MESH_ONE_TILE_U;
+        if (!(uv[1] >= -TILE_SLACK && uv[1] <= 1.0f + TILE_SLACK)) axes &= (uint8_t)~JPT_MESH_ONE_TILE_V;
+    }
+    return axes;
+}
+
+uint8_t jpt_mesh_address(const jpt_mesh_polygon_t* polygon, uint8_t address, int transparent) {
+    int u = address == 1u || address == 2u, v = address == 1u || address == 3u;
+    if (!transparent || address > 3u) return address;
+    if (polygon->one_tile & JPT_MESH_ONE_TILE_U) u = 0;
+    if (polygon->one_tile & JPT_MESH_ONE_TILE_V) v = 0;
+    return u && v ? 1u : u ? 2u : v ? 3u : 0u;
+}
+
 static jpt_mesh_failure_t decode_polygons(jpt_mesh_t* out, const jpt_mesh_layout_t* L, jpt_geometry_read_fn read, void* ctx, array_t polygons,
                            array_t pointers, array_t vertices, array_t surfaces) {
     uint8_t raw[MAX_STRIDE];
@@ -141,6 +161,7 @@ static jpt_mesh_failure_t decode_polygons(jpt_mesh_t* out, const jpt_mesh_layout
             if (index == UINT32_MAX) return JPT_MESH_FAIL_CORNER;
             out->corners[out->corner_count++] = (uint16_t)index;
         }
+        p->one_tile = one_tile(out, p);
     }
     return JPT_MESH_DECODED;
 }

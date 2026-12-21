@@ -59,7 +59,7 @@ On Linux the same sources are built into `trespasser_recomp` (`cmake/JptLinux.cm
 small: `launcher/os_file.cpp` (random reads and part-file writes), `launcher/pe_resources.cpp` (the Russian release's string table
 without Win32's resource functions), `launcher/system_info.cpp` (the Vulkan device list instead of DXGI), `src/common/jpt_monitors_sdl.c`
 (SDL displays for the Monitor list), `launcher/file_picker.cpp` (zenity or kdialog present on the PATH) and `jpt_port_folder` for
-the folder the program lives in. The Direct3D 11 renderer is not offered there; all four supported releases are playable in v0.1.6 (any release without a lifted build would be listed as not playable yet).
+the folder the program lives in. The Direct3D 11 renderer is not offered there; all four supported releases are playable in v0.1.7 (any release without a lifted build would be listed as not playable yet).
 
 | Path | Purpose |
 |---|---|
@@ -761,8 +761,8 @@ Quick Save and Quick Load are not options: they are always available, with their
     the rifle's applies when AS starts from its level file. `[patch117] applied 172 official object placements to IJ`.
 
 The launcher detects **ActDie and ActJump** from a custom world's animal properties. The package's explicit
-`[Game] EnableAiActivityEx` takes precedence, with bit 13 for ActDie, bit 15 for ActJump and `0` to disable both.
-A package that requests another extended activity is listed as Limited Compatibility. There is no **Bump mapping**
+`[Game] EnableAiActivityEx` takes precedence, with bit 13 for ActDie, bit 15 for ActJump, twelve more bits for
+Trespasser CE's extended activities ([CUSTOM_LEVELS](CUSTOM_LEVELS.md)) and `0` to disable them all. There is no **Bump mapping**
 option: the original bump maps are already drawn by the game's own bump spans into the Direct3D 11 frame, exactly as
 retail.
 

@@ -18,6 +18,7 @@ ROOTS = (
     "CMakeLists.txt",
     "cmake",
     "src",
+    "launcher",
     "third_party/vulkan",
     "config",
     "assets",

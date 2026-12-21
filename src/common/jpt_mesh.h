@@ -47,6 +47,8 @@ typedef struct {
     uint8_t surface_stride, texture_features;
 } jpt_mesh_layout_t;
 
+enum { JPT_MESH_ONE_TILE_U = 1u, JPT_MESH_ONE_TILE_V = 2u };
+
 typedef struct {
     float normal[3], uv[2];
     uint32_t point;
@@ -56,6 +58,7 @@ typedef struct {
     float plane[4], area;
     uint32_t first, count, surface;
     uint8_t bits, bump;
+    uint8_t one_tile; /* JPT_MESH_ONE_TILE_*: the axes its texture coordinates do not repeat on */
 } jpt_mesh_polygon_t;
 
 typedef struct {
@@ -120,6 +123,9 @@ const char* jpt_mesh_failure_name(jpt_mesh_failure_t failure);
 int jpt_mesh_decode(jpt_mesh_t* out, const jpt_mesh_layout_t* layout, jpt_geometry_read_fn read, void* ctx, uint32_t mesh,
                     jpt_mesh_failure_t* why);
 void jpt_mesh_free(jpt_mesh_t* mesh);
+/* The address mode to draw a polygon with. The game wraps a whole texture once one polygon repeats it, and filtering then
+ * lines the edges of the others with the opposite side of the picture: seen on transparent ones, held to their tile here. */
+uint8_t jpt_mesh_address(const jpt_mesh_polygon_t* polygon, uint8_t address, int transparent);
 
 /* Occlusion-only, hidden and degenerate polygons are skipped, not drawn; any polygon only the game's own path draws rejects the mesh,
  * the first such reason in polygon order naming the verdict. */

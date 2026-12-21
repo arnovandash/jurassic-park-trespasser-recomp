@@ -15,6 +15,7 @@
 #include "custom_levels.h"
 #include "jpt_config.h"
 #include "jpt_custom_level.h"
+#include "jpt_level_features.h"
 #include "jpt_level_gate.h"
 #include "jpt_level_world.h"
 #include "jpt_save.h"
@@ -366,14 +367,42 @@ static void TestAiActivities() {
     const PackageAnalysis both = AiPackage("[Game]\nEnableAiActivityEx=40960\n");
     CHECK(both.ai_activity_ex == 40960u && UseOf(both, "EnableAiActivityEx") == "built_in");
     const PackageAnalysis other = AiPackage("[Game]\nEnableAiActivityEx=16384\n");
-    CHECK(other.ai_activity_ex == 16384u && UseOf(other, "EnableAiActivityEx") == "required" && Has(other.required, "CE_EXTENDED_AI"));
+    CHECK(other.ai_activity_ex_explicit && other.ai_activity_ex == 0 && UseOf(other, "EnableAiActivityEx") == "built_in" && !Has(other.required, "CE_EXTENDED_AI"));
     const PackageAnalysis all = AiPackage("[Game]\nEnableAiActivityEx=-1\n");
-    CHECK(all.ai_activity_ex == 0xFFFFFFFFu && UseOf(all, "EnableAiActivityEx") == "required" && Has(all.required, "CE_EXTENDED_AI"));
+    CHECK(all.ai_activity_ex == JPT_AI_ACT_CE && UseOf(all, "EnableAiActivityEx") == "required" && Has(all.required, "CE_EXTENDED_AI"));
     const PackageAnalysis wide = AiPackage("[Game]\nEnableAiActivityEx=0x800008000\n");
-    CHECK(wide.ai_activity_ex_explicit && wide.ai_activity_ex == 32768u && Has(wide.required, "CE_EXTENDED_AI"));
+    CHECK(wide.ai_activity_ex_explicit && wide.ai_activity_ex == (JPT_AI_ACT_BACK_AWAY | JPT_AI_ACT_JUMP) && Has(wide.required, "CE_EXTENDED_AI"));
+    // Bit 35 lives past 32 bits: it survives the settings file in both bases, and the map the runtime reads.
+    for (const char* value : {"0x800000000", "0X800000000", "34359738368"}) {
+        const PackageAnalysis back = AiPackage((std::string("[Game]\nEnableAiActivityEx=") + value + "\n").c_str());
+        CHECK(back.ai_activity_ex == JPT_AI_ACT_BACK_AWAY && Has(back.required, "CE_EXTENDED_AI") && RuntimeMap(back).find("\naiex 34359738368\n") != std::string::npos);
+    }
+    for (const unsigned long long bit : {JPT_AI_ACT_SHOULDER_CHARGE, JPT_AI_ACT_OUCH, JPT_AI_ACT_HELP, JPT_AI_ACT_HOWL, JPT_AI_ACT_MOVE_AWAY, JPT_AI_ACT_DONT_TOUCH, JPT_AI_ACT_STALK,
+                                         JPT_AI_ACT_CIRCLE, JPT_AI_ACT_DASH, JPT_AI_ACT_LOOK_AT, JPT_AI_ACT_TASTE, JPT_AI_ACT_BACK_AWAY}) {
+        const PackageAnalysis one = AiPackage(("[Game]\nEnableAiActivityEx=" + std::to_string(bit) + "\n").c_str());
+        CHECK(one.ai_activity_ex == bit && UseOf(one, "EnableAiActivityEx") == "required" && Has(one.required, "CE_EXTENDED_AI"));
+    }
+    CHECK(UseOf(AiPackage("[Game]\nEnableAiActivityEx=all\n"), "EnableAiActivityEx") == "invalid");
+    CHECK(jpt_level_feature_playable("CE_EXTENDED_AI") && !jpt_level_feature_playable("CE_AI_ACTIVATE_DISTANCE"));
     const PackageAnalysis elsewhere = Analyze({{"ai.scn", Scene("ai")}, {"ai.grf", World("ai")}, {"ai.wtd", "terrain"},
                                                {"fm.ini", "[General]\nStartLevel=ai.scn\nEnableAiActivityEx=32768\n"}});
     CHECK(elsewhere.ai_activity_ex == 0 && UseOf(elsewhere, "EnableAiActivityEx") == "ineffective");
+}
+
+static void TestWoodSap() {
+    const auto has_line = [](const PackageAnalysis& a, const char* text) { return RuntimeMap(a).find(text) != std::string::npos; };
+    const PackageAnalysis both = AiPackage("[Game]\nEnableWoodSapParticles=3\n");
+    CHECK(both.wood_sap == 3u && UseOf(both, "EnableWoodSapParticles") == "required" && Has(both.required, "CE_WOOD_SAP") && has_line(both, "\nwoodsap 3\n"));
+    CHECK(AiPackage("[Game]\nEnableWoodSapParticles=1\n").wood_sap == JPT_WOOD_PARTICLES && AiPackage("[Game]\nEnableWoodSapParticles=2\n").wood_sap == JPT_SAP_PARTICLES);
+    const PackageAnalysis other_bits = AiPackage("[Game]\nEnableWoodSapParticles=6\n");
+    CHECK(other_bits.wood_sap == JPT_SAP_PARTICLES && has_line(other_bits, "\nwoodsap 2\n"));
+    const PackageAnalysis none = AiPackage("[Game]\nEnableWoodSapParticles=4\n");
+    CHECK(none.wood_sap == 0 && !has_line(none, "woodsap"));
+    const PackageAnalysis off = AiPackage("[Game]\nEnableWoodSapParticles=0\n");
+    CHECK(off.wood_sap == 0 && UseOf(off, "EnableWoodSapParticles") == "built_in" && !Has(off.required, "CE_WOOD_SAP") && !has_line(off, "woodsap"));
+    const PackageAnalysis elsewhere = Analyze({{"ai.scn", Scene("ai")}, {"ai.grf", World("ai")}, {"ai.wtd", "terrain"},
+                                               {"fm.ini", "[General]\nStartLevel=ai.scn\n[Game]\nEnableWoodSapParticles=3\n"}});
+    CHECK(elsewhere.wood_sap == 0 && UseOf(elsewhere, "EnableWoodSapParticles") == "ineffective" && !has_line(elsewhere, "woodsap"));
 }
 
 static void TestFanMissions() {
@@ -796,6 +825,19 @@ static void TestSessionLimits() {
     CHECK(Activate(user, "Small", "small.scn") && !jpt_custom_level_limit("mesh_heap_mb") && !jpt_custom_level_limit("terrain_nodes") && !jpt_custom_level_limit("stack_mb"));
     jpt_custom_level_deactivate();
     CHECK(!jpt_custom_level_limit("mesh_heap_mb"));
+}
+
+// EnableWoodSapParticles reaches the game through the runtime map, its two bits alone, and only while the package is in play.
+static void TestWoodSapSession() {
+    const fs::path user = Fresh("wood sap");
+    Install(user, "Sap", Level("", "sap") + Files{{"trespasser.ini", "[Game]\nEnableWoodSapParticles=3\n"}});
+    Install(user, "Plain", Level("", "plain"));
+    CHECK(Activate(user, "Sap", "sap.scn") && jpt_custom_level_wood_sap() == JPT_WOOD_SAP_PARTICLES);
+    CHECK(Activate(user, "Plain", "plain.scn") && jpt_custom_level_wood_sap() == 0);
+    Write(CustomLevelsDir(user) / "Plain" / JPT_CUSTOM_LEVEL_RUNTIME_MAP, "trespasser-runtime 1\nscene plain.scn\nfile data/plain.scn|plain.scn\nwoodsap 6\n");
+    CHECK(Activate(user, "Plain", "plain.scn") && jpt_custom_level_wood_sap() == JPT_SAP_PARTICLES);
+    jpt_custom_level_deactivate();
+    CHECK(jpt_custom_level_wood_sap() == 0);
 }
 
 static bool Logged(const std::vector<std::string>& log, const std::string& text) {
@@ -1587,6 +1629,7 @@ void RunAnalysisTests(const fs::path& scratch, int& checks, int& failures) {
     TestAtxFiles();
     TestReadmeRules();
     TestAiActivities();
+    TestWoodSap();
     TestFanMissions();
     TestDocumentation();
     TestConfigProblems();
@@ -1596,6 +1639,7 @@ void RunAnalysisTests(const fs::path& scratch, int& checks, int& failures) {
     TestActivePackage();
     TestTextureRoots();
     TestSessionLimits();
+    TestWoodSapSession();
     TestLevelStates();
     TestImportLog();
     TestSceneFormats();

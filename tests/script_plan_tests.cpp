@@ -180,12 +180,31 @@ static void test_kinds_and_world() {
     CHECK(!HasText(x.required, "OnSimStep") && !HasText(x.required, "OnLevelEnd") && !x.supported());
     CHECK(std::is_sorted(x.required.begin(), x.required.end()));
 
+    // Trespasser CE warns of these, leaves the object without its script or the action disabled, and runs the rest.
     const LevelPlan y = PlanLevel(files, "y.scn", {{"Ghost", "Box-00", false}, {"Hud", "Box-01", false}, {"Door", "Trig-01", true}});
     CHECK(Names(y) == std::vector<std::string>{"Hud"});
-    CHECK(y.problems.size() == 3 && y.needs_scripts() && !y.supported());
-    CHECK(y.problems[0].find("Ghost") != std::string::npos && y.problems[0].find("no script of the package declares") != std::string::npos);
-    CHECK(y.problems[1].find("a game script, as its Script") != std::string::npos);
-    CHECK(y.problems[2].find("an instance script, as its ScriptAT") != std::string::npos);
+    CHECK(y.problems.empty() && y.unresolved.size() == 3 && y.needs_scripts() && y.supported());
+    CHECK(y.unresolved[0].find("Ghost") != std::string::npos && y.unresolved[0].find("no script of the package declares") != std::string::npos);
+    CHECK(y.unresolved[1].find("a game script, as its Script") != std::string::npos);
+    CHECK(y.unresolved[2].find("an instance script, as its ScriptAT") != std::string::npos);
+    // The object's own name as its Script is no class; the class it might mean is not taken in its place.
+    const LevelPlan named = PlanLevel(files, "y.scn", {{"Raptor-07", "Raptor-07", false}, {"Bite", "Raptor-00", false}});
+    CHECK(named.unresolved.size() == 1 && named.unresolved[0].find("Raptor-07 names the script class Raptor-07") != std::string::npos && named.supported());
+    CHECK(Names(named) == (std::vector<std::string>{"Hud", "Bite"}) && named.classes[1].objects == std::vector<std::string>{"Raptor-00"});
+    // A class whose base the scanner cannot place may be what the world means: that still refuses the VM.
+    const LevelPlan orphan = PlanLevel(files, "y.scn", {{"Orphan", "Box-02", false}});
+    CHECK(orphan.problems.size() == 1 && orphan.problems[0].find("a class of no CE kind") != std::string::npos && !orphan.supported() && orphan.unresolved.empty());
+    // Without any script the level needs, an unresolved name asks for no VM.
+    const std::vector<FileInfo> none = {ScanFile("scripts/n.nut", "class Door extends CInstance {}\n")};
+    const LevelPlan bare = PlanLevel(none, "q.scn", {{"Ghost", "Box-00", false}});
+    CHECK(!bare.needs_scripts() && bare.unresolved.size() == 1 && bare.unconfirmed.empty() && bare.files.empty());
+    // A script that cannot be read may declare the name: that is no gap of the package. Nor is a class made by assignment.
+    const std::vector<FileInfo> torn = {ScanFile("scripts/n.nut", "class Door extends CInstance {}\n"), ScanFile("scripts/t.nut", "/* never closed\nclass Ghost extends CInstance {}\n")};
+    const LevelPlan doubt = PlanLevel(torn, "q.scn", {{"Ghost", "Box-00", false}});
+    CHECK(doubt.unresolved.empty() && doubt.unconfirmed.size() == 1 && doubt.unconfirmed[0].find("scripts/t.nut") != std::string::npos && doubt.supported());
+    const std::vector<FileInfo> late = {ScanFile("scripts/l.nut", "Ghost <- class extends CInstance {}\n")};
+    const LevelPlan assigned = PlanLevel(late, "q.scn", {{"Ghost", "Box-00", false}});
+    CHECK(assigned.unresolved.empty() && assigned.problems.size() == 1 && assigned.problems[0].find("scripts/l.nut declares") != std::string::npos && !assigned.supported());
     // Only what the level uses: game scripts and its own level scripts; b.nut holds the global Hud reads.
     const LevelPlan z = PlanLevel(files, "z.scn", {});
     CHECK(Names(z) == std::vector<std::string>{"Hud"} && z.supported());

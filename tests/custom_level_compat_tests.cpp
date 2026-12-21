@@ -143,6 +143,11 @@ void TestClassification() {
     CHECK(kind("MISSING_TEXTURES", "w.grf", 1) == JPT_ISSUE_NOTE && jpt_issue_compat(JPT_ISSUE_NOTE) == JPT_COMPAT_READY);
     CHECK(kind("UNSUPPORTED_FEATURE", "CE_SKY_STARS") == JPT_ISSUE_FEATURE && kind("UNSUPPORTED_ACTION", "ActionType 99") == JPT_ISSUE_FEATURE);
     CHECK(kind("README_FILE_ABSENT", "package") == JPT_ISSUE_UNCONFIRMED && kind("CONFIG_WARNING", "config_invalid_value") == JPT_ISSUE_UNCONFIRMED);
+    // A class the package itself lacks is only noted, since the runtime does with it what Trespasser CE does. One an unread script may
+    // declare, and scripts the port cannot run, still lower the level.
+    CHECK(kind("SCRIPT_UNRESOLVED", "x.scn") == JPT_ISSUE_NOTE && jpt_issue_compat(kind("SCRIPT_UNRESOLVED", "x.scn")) == JPT_COMPAT_READY);
+    CHECK(kind("SCRIPT_UNCONFIRMED", "x.scn") == JPT_ISSUE_UNCONFIRMED && jpt_issue_compat(kind("SCRIPT_UNCONFIRMED", "x.scn")) == JPT_COMPAT_LIMITED);
+    for (const char* feature : {"CE_SCRIPTS", "CE_SCRIPT_API", "CE_SCRIPT_FILES"}) CHECK(kind("UNSUPPORTED_FEATURE", feature) == JPT_ISSUE_FEATURE);
     CHECK(kind("MALFORMED_WORLD", "w.grf") == JPT_ISSUE_DAMAGED && kind("INVALID_MESH_INDEX", "Mesh-00") == JPT_ISSUE_DAMAGED);
     CHECK(kind("MISSING_REQUIRED_TERRAIN", "w.wtd") == JPT_ISSUE_MISSING && kind("MISSING_TEXTURES", "w.grf") == JPT_ISSUE_MISSING);
     CHECK(kind("MESH_EXCEEDS_LIMIT", "Big-00") == JPT_ISSUE_CAPACITY && kind("UNSUPPORTED_SCENE_FORMAT", "x.scn") == JPT_ISSUE_INCOMPATIBLE);

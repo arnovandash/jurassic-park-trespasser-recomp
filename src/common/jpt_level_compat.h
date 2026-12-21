@@ -14,7 +14,7 @@ typedef enum { JPT_COMPAT_READY, JPT_COMPAT_LIMITED, JPT_COMPAT_INVALID } jpt_co
 typedef enum {
     JPT_ISSUE_NOTE,         /* READY: only informs */
     JPT_ISSUE_FEATURE,      /* LIMITED: a feature the runtime leaves out without risk */
-    JPT_ISSUE_UNCONFIRMED,  /* LIMITED: an optional file or setting whose effect cannot be confirmed */
+    JPT_ISSUE_UNCONFIRMED,  /* LIMITED: an optional file, a setting or an unread script whose effect cannot be confirmed */
     JPT_ISSUE_MISSING,      /* INVALID: a file the level cannot be loaded without */
     JPT_ISSUE_DAMAGED,      /* INVALID: a file that cannot be read as what it should be */
     JPT_ISSUE_INCOMPATIBLE, /* INVALID: an essential format or feature the engine cannot load */

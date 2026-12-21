@@ -34,8 +34,12 @@ int active_ai_installed(void);
 void active_ai_summary(void);
 /* ai_vocals.c: Dinosaur and Vocal numbers outside the game's vocal table. */
 void ai_vocals_install(void);
-/* ai_activities.c: ActJump and ActDie, the two extended activities this port has. */
+/* ai_activities.c: the activities of Trespasser CE's EnableAiActivityEx (ActJump, ActDie and the twelve extended classes). */
 void ai_activities_summary(void);
+/* ce_particles.c: Trespasser CE's EnableWoodSapParticles, put back into the game's particle table after each level load. */
+void ce_particles_install(void);
+void ce_particles_level_ready(int ok);
+void ce_particles_summary(void);
 /* Reads past the script mark of a version 26 scene's objects (scene_scripts.c). */
 void scene_scripts_install(void);
 /* The world CE's script API reaches, and the AI's bite and feint for OnActBite (script_engine.c); custom sessions only. */

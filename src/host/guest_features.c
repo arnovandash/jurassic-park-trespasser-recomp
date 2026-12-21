@@ -33,6 +33,7 @@ void guest_features_install(void) {
     level_guide_install();
     ce_gameplay_install();
     active_ai_install();
+    ce_particles_install();
     console_cheats_install();
     patch117_install();
     patch117_player_install();
@@ -41,6 +42,7 @@ void guest_features_install(void) {
 
 void guest_features_stop(void) {
     ai_activities_summary();
+    ce_particles_summary();
     geometry_guest_summary();
     patch117_configure(0);
     patch117_player_configure(0);

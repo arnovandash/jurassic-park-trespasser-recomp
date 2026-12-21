@@ -153,6 +153,11 @@ static void TestAiActivities() {
 
     CHECK(Install(user, "DieOnly", level + Files{{"trespasser.ini", "[Game]\nEnableAiActivityEx=8192\n"}}, game).ok());
     CHECK(Activate(user, "DieOnly", "isle.scn") && jpt_custom_level_ai_activities() == JPT_AI_ACT_DIE);
+
+    CHECK(Install(user, "Extended", level + Files{{"trespasser.ini", "[Game]\nEnableAiActivityEx=0x800000040\n"}}, game).ok());
+    CHECK(Activate(user, "Extended", "isle.scn") && jpt_custom_level_ai_activities() == (JPT_AI_ACT_BACK_AWAY | JPT_AI_ACT_SHOULDER_CHARGE));
+    CHECK(Install(user, "Everything", level + Files{{"trespasser.ini", "[Game]\nEnableAiActivityEx=-1\n"}}, game).ok());
+    CHECK(Activate(user, "Everything", "isle.scn") && jpt_custom_level_ai_activities() == JPT_AI_ACT_CE);
     jpt_custom_level_deactivate();
     CHECK(jpt_custom_level_ai_activities() == 0);
 }

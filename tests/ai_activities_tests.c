@@ -81,7 +81,7 @@ uint32_t g_icall_trace[ICALL_TRACE_SIZE], g_icall_from[ICALL_TRACE_SIZE], g_ical
 #define VF_POSITION 0x20u
 
 static unsigned long g_checks, g_failures;
-static uint32_t g_mask = JPT_AI_ACT_DIE | JPT_AI_ACT_JUMP;
+static unsigned long long g_mask = JPT_AI_ACT_DIE | JPT_AI_ACT_JUMP;
 static int g_session = 1, g_dead, g_vocal, g_closest_calls;
 static float g_closest = 2.5f;
 static float g_position[3] = {0.0f, 0.0f, 0.0f};
@@ -108,7 +108,7 @@ void host_log(const char* tag, const char* fmt, ...) {
 }
 
 int jpt_custom_level_active(void) { return g_session; }
-unsigned jpt_custom_level_ai_activities(void) { return g_mask; }
+unsigned long long jpt_custom_level_ai_activities(void) { return g_mask; }
 const char* jpt_custom_level_end_game_name(void) { return ""; }
 int jpt_custom_level_begin_ending(const char* name) { (void)name; return 0; }
 void jpt_custom_level_end_ending(void) {}

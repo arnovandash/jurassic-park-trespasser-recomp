@@ -25,6 +25,7 @@
 #endif
 #include "perf_sections.h"
 #include "linux_ddraw.h"
+#include "linux_gdi32.h"
 #include "linux_user32.h"
 #include "linux_win32_harness.h"
 #include "resource_workers.h"
@@ -32,6 +33,7 @@
 #include "terrain_fixture.h"
 #include "test_profile.h"
 #include "texhw_fixture.h"
+#include "text_layer.h"
 #include "vertex_shade.h"
 #include "vertex_shade_cases.h"
 
@@ -974,6 +976,93 @@ static void test_text_dc(void) {
         draw();
     }
     lx_d3d_set_text_drawing(NULL);
+    jpt_profile_reset();
+}
+
+static uint32_t s_locker;
+static uint32_t locker(void) { return s_locker; }
+
+/* BeginFrame Locks the screen each frame only for its address: nothing is captured or compared for it, and a Lock that
+ * does write afterwards still reaches the picture. */
+static void test_begin_frame_lock(void) {
+    uint32_t pitch = 0, va;
+    fm_summary_t fs;
+    test_profile_activate();
+    draw();
+    lock(s_back, &pitch);
+    com(s_back, S_UNLOCK, 2, 0u);
+    draw();
+    lx_d3d_set_lock_caller(locker);
+    fm_reset();
+    fm_frame_presented(1000.0, 0);
+    G.reads = G.overlays = 0;
+    s_locker = LOCK_CALLER_BEGIN_FRAME;
+    va = lock(s_back, &pitch);
+    com(s_back, S_UNLOCK, 2, 0u);
+    draw();
+    fm_frame_presented(1010.0, 0);
+    fm_summary(FM_SCOPE_SESSION, &fs);
+    CHECK(va && !G.reads && !G.overlays && fs.per_frame[FM_TARGET_FILLED_PIXELS] == 0.0 && fs.per_frame[FM_TARGET_FILL_SKIPPED_PIXELS] == 0.0 &&
+              fs.per_frame[FM_TARGET_SCANNED_PIXELS] == 0.0,
+          "BeginFrame's Lock costs no capture and no compare (%u reads, %u overlays, %.0f set, %.0f compared)", G.reads, G.overlays,
+          fs.per_frame[FM_TARGET_FILLED_PIXELS], fs.per_frame[FM_TARGET_SCANNED_PIXELS]);
+    s_locker = LOCK_CALLER_FILL_RECT;
+    va = lock(s_back, &pitch);
+    CHECK(va && !G.reads && *pixels(va + 10 * pitch + 2 * 10, 2) == TSYNC_UNWRITTEN, "a Lock that writes after it captures the picture");
+    *pixels(va + 40 * pitch + 2 * 300, 2) = 0xFFFF;
+    com(s_back, S_UNLOCK, 2, 0u);
+    draw();
+    CHECK(!G.reads && G.overlays == 1 && G.overlay.x <= 300 && G.overlay.x + (int32_t)G.overlay.w > 300 && G.overlay.y <= 40 &&
+              G.overlay.y + (int32_t)G.overlay.h > 40,
+          "and its pixel is composited (%d,%d %ux%u)", G.overlay.x, G.overlay.y, G.overlay.w, G.overlay.h);
+    lx_d3d_set_lock_caller(NULL);
+    jpt_profile_reset();
+}
+
+static void text_frame(uint32_t font, const char* text) {
+    const uint32_t out = scratch(4), string = put_string(scratch(32), text);
+    uint32_t pitch = 0, dc, old;
+    draw();
+    lock(s_back, &pitch);
+    com(s_back, S_UNLOCK, 2, 0u);
+    s_text_on = 1;
+    com(s_back, S_GETDC, 2, out);
+    dc = rd(out);
+    old = G32(SelectObject, 2, dc, font);
+    G32(SetBkMode, 2, dc, 1u);
+    G32(SetTextColor, 2, dc, 0x0000FFu);
+    G32(TextOutA, 5, dc, 100u, 100u, string, (uint32_t)strlen(text));
+    G32(SelectObject, 2, dc, old);
+    com(s_back, S_RELEASEDC, 2, dc);
+    s_text_on = 0;
+    tl_frame_end();
+    G.reads = G.overlays = 0;
+    draw();
+}
+
+/* The text layer's claim puts back the pixels it found: an earlier frame's line must not come back with them. */
+static void test_text_after_text(void) {
+    const uint32_t font = G32(CreateFontA, 14, 0xFFFFFFF0u, 0u, 0u, 0u, 400u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, put_string(scratch(16), "Arial"));
+    const uint32_t aliased = lx_gdi_font_aliased(font);
+    test_profile_activate();
+    lx_d3d_set_lock_caller(locker);
+    lx_d3d_set_text_drawing(text_drawing);
+    lx_gdi_set_text_layer(text_drawing);
+    lx_gdi_set_draw_sink(lx_d3d_text_box);
+    s_locker = LOCK_CALLER_BEGIN_FRAME;
+    text_frame(aliased, "WWWWWW");
+    CHECK(!G.reads && G.overlays == 1 && G.overlay.w > 40, "the first line is composited (%u reads, %u overlays, %u wide)", G.reads, G.overlays, G.overlay.w);
+    text_frame(aliased, "i");
+    CHECK(!G.reads && G.overlays == 1 && G.overlay.w > 0 && G.overlay.w < 12 && G.overlay.h < 24,
+          "the next frame's line is composited alone, without the box or the text left in the copy (%u overlays, %ux%u)", G.overlays,
+          G.overlay.w, G.overlay.h);
+    lx_gdi_set_draw_sink(NULL);
+    lx_gdi_set_text_layer(NULL);
+    lx_d3d_set_text_drawing(NULL);
+    lx_d3d_set_lock_caller(NULL);
+    s_locker = 0;
+    G32(DeleteObject, 1, aliased);
+    G32(DeleteObject, 1, font);
     jpt_profile_reset();
 }
 
@@ -3021,6 +3110,8 @@ int main(void) {
     test_marked_compare_cost();
     test_hybrid();
     test_text_dc();
+    test_begin_frame_lock();
+    test_text_after_text();
     test_gpu_polygon();
     test_polygon_shapes();
     test_polygon_depth();

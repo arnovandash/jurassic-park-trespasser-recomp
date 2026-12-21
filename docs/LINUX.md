@@ -165,8 +165,9 @@ else is typed: no `ci-deps.sh`, no WSL path, no copying and no hashing. `package
   `--appimage-extract-and-run` and the file itself) and copies the AppImage, its `.sha256` and the debug symbols to `dist\`;
 * prints Windows OK / Linux OK, or the problems; nothing is published, tagged or uploaded.
 
-The Windows ZIP is `JurassicParkTrespasserRecompiled-v<version>-windows-x86.zip` (`trespasser_recomp.exe` is a 32-bit PE: the host is the
-32-bit process the lifted guest needs, so the suffix stays `x86`). The Windows Release link writes no PDB; one that exists would go to
+The Windows ZIP is `JurassicParkTrespasserRecompiled-v<version>-windows-x64.zip` (`trespasser_recomp.exe` is the 64-bit AMD64 host),
+also written byte for byte as `...-windows-x86.zip`, the name the updater of the 32-bit releases up to v0.1.6 asks for
+([LAUNCHER](LAUNCHER.md)). The Windows Release link writes no PDB; one that exists would go to
 `dist\<name>-symbols\`, never into the ZIP. On a Linux checkout run `tools/package-linux.sh` directly (on Ubuntu 20.04 after
 `sudo bash packaging/linux/ci-deps.sh`).
 
@@ -279,7 +280,7 @@ two together.
 * **Provenance.** `trespasser_recomp --build-info` prints (JSON, nothing else) the version, git commit and dirty flag, a source
   fingerprint, the compiler, target, configuration, glibc baseline, FFmpeg libraries and licence, and the hash and schema of
   `tests/feature_contract.json`. The fingerprint (`tools/source_fingerprint.py`) is the SHA-256 of a sorted manifest of file hashes
-  of `CMakeLists.txt`, `cmake`, `src`, `config`, `assets`, the pcrecomp runtime, imgui and the build scripts; text files are hashed
+  of `CMakeLists.txt`, `cmake`, `src`, `launcher`, `config`, `assets`, the pcrecomp runtime, imgui and the build scripts; text files are hashed
   with line endings normalised, lifted code (`src/recomp/gen*`) by name and size (`tools/lifts.py` verifies its content), and
   `build`, `user_data`, `logs`, `game`, `.git` never take part. `tools/gen_build_info.py` writes the header during the build and
   rewrites it only when it changed. No clock goes into the binary.

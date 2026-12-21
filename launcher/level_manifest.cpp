@@ -230,6 +230,7 @@ std::string RuntimeMap(const PackageAnalysis& a, const std::vector<LevelVerdict>
     if (a.fm_ini) line("newgame", {a.new_game_start.empty() ? "-" : a.new_game_start, a.skip_new_game_movie ? "0" : "1"});
     if (a.end_game_used) line("endgame", {a.end_game_ddf});
     if (a.ai_activity_ex) line("aiex", {std::to_string(a.ai_activity_ex)});
+    if (a.wood_sap) line("woodsap", {std::to_string(a.wood_sap)});
     const auto numbers = [&map](const char* kind, const std::vector<double>& values) {
         if (values.empty()) return;
         map += kind;

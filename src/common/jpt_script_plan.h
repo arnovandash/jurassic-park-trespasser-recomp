@@ -54,7 +54,11 @@ struct LevelPlan {
     std::vector<std::string> files;     // to load, in the package's load order
     std::vector<PlannedClass> classes;  // game scripts, then level scripts, then those the world names
     std::vector<std::string> required;  // CE functions, classes and handlers the port does not have yet, sorted
-    std::vector<std::string> problems;  // a class the world names that no script declares, ...
+    std::vector<std::string> problems;  // a script file that cannot be read, a named class of no CE kind
+    // A Script or ScriptAT naming a class no script declares, or one of the other kind: Trespasser CE warns and leaves that
+    // object without its script, or the action disabled, and runs the level's other scripts.
+    std::vector<std::string> unresolved;
+    std::vector<std::string> unconfirmed; // the same, while a script of the package that could declare the class cannot be read
     unsigned user_commands = 0;         // uCMD_USER1..8 its code names, as bits 0..7
     bool needs_scripts() const { return !classes.empty() || !problems.empty(); }
     bool supported() const { return required.empty() && problems.empty(); }

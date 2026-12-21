@@ -861,6 +861,7 @@ static dc_t* s_capturing;
 
 void lx_gdi_set_text_layer(int (*drawing)(void)) { s_text_layer = drawing; }
 
+/* Announced first: the claim saves the pixels that settling puts back, so they must be the captured ones. */
 static void claim_box(dc_t* dc, int x0, int y0, int x1, int y1) {
     surf_t s;
     tl_rect_t box;
@@ -869,6 +870,7 @@ static void claim_box(dc_t* dc, int x0, int y0, int x1, int y1) {
     box.right = (x0 < x1 ? x1 : x0) - dc->org_x;
     box.top = (y0 < y1 ? y0 : y1) - dc->org_y;
     box.bottom = (y0 < y1 ? y1 : y0) - dc->org_y;
+    drawing_in(&s, (int)box.left, (int)box.top, (int)box.right, (int)box.bottom);
     if (tl_claim(s.base, s.pitch, (unsigned)s.w, (unsigned)s.h, &box)) s_claimed = s.base;
 }
 

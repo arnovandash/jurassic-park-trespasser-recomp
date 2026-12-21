@@ -644,6 +644,65 @@ static void test_draw_sink(void) {
     G32(DeleteObject, 1, font);
 }
 
+/* A render target captures a box when it is announced, over whatever an earlier frame left there. */
+static struct {
+    uint16_t* bits;
+    uint8_t done[CW * CH];
+} s_capture;
+
+static void capture_draw(const uint8_t* bits, const int32_t* box) {
+    (void)bits;
+    if (!box) return;
+    for (int y = box[1] < 0 ? 0 : box[1]; y < box[3] && y < CH; y++)
+        for (int x = box[0] < 0 ? 0 : box[0]; x < box[2] && x < CW; x++) {
+            if (s_capture.done[y * CW + x]) continue;
+            s_capture.done[y * CW + x] = 1;
+            s_capture.bits[y * CW + x] = TL_MARKER;
+        }
+}
+
+static int prompt_line(uint32_t hdc, int x, int y, uint32_t text, int count) {
+    (void)text;
+    (void)count;
+    lx_gdi_text_box(hdc, x - 4, y - 4, x + 60, y + 40);
+    lx_gdi_text_out(hdc, x, y, "Hi", 2);
+    return 1;
+}
+
+static void test_text_layer_after_capture(void) {
+    const uint32_t font = G32(CreateFontA, 14, 0xFFFFFFF0u, 0u, 0u, 0u, 400u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, put_string(g_scratch + 0x1E000, "Arial"));
+    const uint32_t aliased = lx_gdi_font_aliased(font);
+    canvas_t c = make_canvas(g_scratch + 0x18000);
+    s_capture.bits = (uint16_t*)gm_ptr_checked(c.bits, CW * CH * 2, 1);
+    G32(SelectObject, 2, c.dc, aliased);
+    G32(SetBkMode, 2, c.dc, 1u);
+    G32(SetTextColor, 2, c.dc, 0x0000FFu);
+    lx_gdi_set_text_layer(game_text);
+    lx_gdi_set_draw_sink(capture_draw);
+    s_game_text = 1;
+    for (int prompt = 0; prompt < 2; prompt++) {
+        int red = 0, stale = 0;
+        lx_gdi_set_text_hook(prompt ? prompt_line : NULL);
+        memset(s_capture.done, 0, sizeof s_capture.done);
+        for (int i = 0; i < CW * CH; i++) s_capture.bits[i] = GREY16;
+        G32(TextOutA, 5, c.dc, 20u, 20u, put_string(g_scratch + 0x1E200, "Hi"), 2u);
+        for (int i = 0; i < CW * CH; i++) {
+            red += s_capture.bits[i] == RED16;
+            stale += s_capture.done[i] && s_capture.bits[i] == GREY16;
+        }
+        CHECK(red > 10 && !stale, "%s leaves the captured box unwritten around its text, not what the surface held before (%d red, %d stale)",
+              prompt ? "a prompt" : "TextOutA", red, stale);
+        tl_frame_end();
+    }
+    s_game_text = 0;
+    lx_gdi_set_text_hook(NULL);
+    lx_gdi_set_draw_sink(NULL);
+    lx_gdi_set_text_layer(NULL);
+    free_canvas(c);
+    G32(DeleteObject, 1, aliased);
+    G32(DeleteObject, 1, font);
+}
+
 /* The gameplay text font (0x0050E750) as lift116 builds it: GetDC(NULL), SelectObject, one GetTextExtentPointA per character
  * 0x20..0xFE into the same stack SIZE, ReleaseDC(NULL). A context that failed left every width at whatever the SIZE held, and
  * the word wrap (0x0050E8C0) then started a line per character until its 28-line table overran the caller's frame. */
@@ -734,6 +793,7 @@ int main(void) {
     test_text_layer_settle_runs();
     test_text_layer_split_runs();
     test_draw_sink();
+    test_text_layer_after_capture();
     test_lines();
     test_glyph_cache();
     harness_stop();

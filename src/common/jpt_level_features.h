@@ -23,7 +23,29 @@ typedef struct {
     const char* note;
 } jpt_level_feature_t;
 
-enum { JPT_AI_ACT_DIE = 1u << 13, JPT_AI_ACT_JUMP = 1u << 15 };
+/* EnableAiActivityEx: a bit is the activity's index in the brain's table, as Trespasser CE reads the 64-bit value. */
+#define JPT_AI_ACT_BIT(index) (1ull << (index))
+#define JPT_AI_ACT_SHOULDER_CHARGE JPT_AI_ACT_BIT(6)
+#define JPT_AI_ACT_OUCH JPT_AI_ACT_BIT(8)
+#define JPT_AI_ACT_HELP JPT_AI_ACT_BIT(9)
+#define JPT_AI_ACT_HOWL JPT_AI_ACT_BIT(10)
+#define JPT_AI_ACT_DIE JPT_AI_ACT_BIT(13)
+#define JPT_AI_ACT_JUMP JPT_AI_ACT_BIT(15)
+#define JPT_AI_ACT_MOVE_AWAY JPT_AI_ACT_BIT(16)
+#define JPT_AI_ACT_DONT_TOUCH JPT_AI_ACT_BIT(17)
+#define JPT_AI_ACT_STALK JPT_AI_ACT_BIT(19)
+#define JPT_AI_ACT_CIRCLE JPT_AI_ACT_BIT(20)
+#define JPT_AI_ACT_DASH JPT_AI_ACT_BIT(28)
+#define JPT_AI_ACT_LOOK_AT JPT_AI_ACT_BIT(30)
+#define JPT_AI_ACT_TASTE JPT_AI_ACT_BIT(31)
+#define JPT_AI_ACT_BACK_AWAY JPT_AI_ACT_BIT(35)
+/* Every bit Trespasser CE acts on; it ignores the others. */
+#define JPT_AI_ACT_CE                                                                                                          \
+    (JPT_AI_ACT_SHOULDER_CHARGE | JPT_AI_ACT_OUCH | JPT_AI_ACT_HELP | JPT_AI_ACT_HOWL | JPT_AI_ACT_DIE | JPT_AI_ACT_JUMP |     \
+     JPT_AI_ACT_MOVE_AWAY | JPT_AI_ACT_DONT_TOUCH | JPT_AI_ACT_STALK | JPT_AI_ACT_CIRCLE | JPT_AI_ACT_DASH | JPT_AI_ACT_LOOK_AT | \
+     JPT_AI_ACT_TASTE | JPT_AI_ACT_BACK_AWAY)
+/* EnableWoodSapParticles: Trespasser CE reads these two bits of the value and no other. */
+enum { JPT_WOOD_PARTICLES = 1u, JPT_SAP_PARTICLES = 2u, JPT_WOOD_SAP_PARTICLES = JPT_WOOD_PARTICLES | JPT_SAP_PARTICLES };
 
 const jpt_level_feature_t* jpt_level_feature_at(int index); /* NULL past the last one */
 const jpt_level_feature_t* jpt_level_feature(const char* name);

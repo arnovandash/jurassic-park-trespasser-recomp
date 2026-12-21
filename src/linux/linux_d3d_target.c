@@ -846,7 +846,7 @@ static void target_access(target_t* t, cpu_access_t access, int water_lock) {
     lx_surface_view_t v;
     int reads;
     if (!copy_of(t, &v)) return;
-    if (access == CPU_ACCESS_LOCK && (water_lock || (caller && caller == LOCK_CALLER_FLUSH_BATCH))) {
+    if (access == CPU_ACCESS_LOCK && (water_lock || lock_touches_no_pixel(caller))) {
         d3dt_rect_t locked = { v.lock_rect[0], v.lock_rect[1], v.lock_rect[2], v.lock_rect[3] };
         t->inert_lock = 1;
         tsync_marks_forget(copy_marks(t, v.bits), &locked);

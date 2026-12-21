@@ -181,7 +181,9 @@ int jpt_custom_level_ending_active(void);
 /* The EndGameDDF name runtime.map records for a package whose ending uses it; "" when it has none. */
 const char* jpt_custom_level_end_game_name(void);
 /* The current package's activity mask, or 0 outside a package session. */
-unsigned jpt_custom_level_ai_activities(void);
+unsigned long long jpt_custom_level_ai_activities(void);
+/* Trespasser CE's EnableWoodSapParticles of the current package (JPT_WOOD_PARTICLES, JPT_SAP_PARTICLES), or 0 outside one. */
+unsigned jpt_custom_level_wood_sap(void);
 
 /* ATX's rain: [RainEffect] of the package's ATXconfig.ini and the CParticles of its MAPS\RNE\default.ini, as ATX reads them, with
  * ATX's own values for what is not there (the feature off). min and max: Number, UnknownEuler, Size, Length, Velocity, Lifespan,

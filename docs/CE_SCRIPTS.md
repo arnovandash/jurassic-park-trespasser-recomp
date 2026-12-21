@@ -66,8 +66,9 @@ out, locals and parameters never taken for engine names).
 * Once a level needs a VM, every game script and every level script that applies to it is made, those that only keep their state
   too (CE makes them all; a helper such as the Spitter's resets the globals its animals share).
 * Required script functions: the names of CE's API the loaded code uses that `src/common/jpt_script_registry.inc` does not list,
-  and the handlers its classes declare that the port does not call, per level and per file. A class the world names that no script declares, or one of the wrong kind, is a problem of the
-  level. The launcher refuses a level with either (`CE_SCRIPT_API`, `CE_SCRIPTS`) and lists them (`SCRIPT_CLASS`, `SCRIPT_REQUIRES`).
+  and the handlers its classes declare that the port does not call, per level and per file. A class the world names that no script of the package declares, or one of the wrong kind, leaves that object
+  without its script, as in CE, and the level's other scripts run: the logs name it (`SCRIPT_UNRESOLVED`) and the level stays Ready. The launcher refuses a level
+  for the others (`CE_SCRIPT_API`, `CE_SCRIPTS`) and lists them (`SCRIPT_CLASS`, `SCRIPT_REQUIRES`).
 
 ## Phase 1: the interpreter (done)
 

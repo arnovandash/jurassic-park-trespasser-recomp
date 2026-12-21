@@ -135,8 +135,9 @@ struct PackageAnalysis {
     bool skip_new_game_movie = false; // fm.ini's NewGameMovie=0
     std::string end_game_ddf;   // fm.ini's EndGameDDF name, empty when it has none
     bool end_game_used = false; // a level ends the game, or a script signals its completion
-    unsigned ai_activity_ex = 0;
+    unsigned long long ai_activity_ex = 0; // EnableAiActivityEx, the JPT_AI_ACT_CE bits
     bool ai_activity_ex_explicit = false;
+    unsigned wood_sap = 0; // EnableWoodSapParticles of the package's trespasser.ini, JPT_WOOD_SAP_PARTICLES bits
     // ATX's rain as ATX reads it: [RainEffect] of ATXconfig.ini (9 numbers) and MAPS\RNE\default.ini (26); empty when absent.
     std::vector<double> rain, rain_particles;
     std::vector<LevelInfo> levels; // the start level first

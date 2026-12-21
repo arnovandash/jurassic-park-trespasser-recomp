@@ -63,8 +63,9 @@ there is `INVALID / UNSAFE` until it is.
 
 | Kind | State | Problems |
 |---|---|---|
-| missing feature | limited | ActionType 99 that names no `ScriptAT` class, or in a level whose scripts get no VM (the action does nothing); ATX jumps, projectiles, plugins (programs are never run) and rules in `ATXconfig.ini`; the extended AI activities other than ActJump and ActDie (`EnableAiActivityEx`, `MaxAiActivateOnRenderDist`), `EnableWoodSapParticles`; Trespasser CE script functions the port does not have yet, scripts it cannot plan or that an earlier version left out (the level runs without a script VM, never with a stub); texhw over a texture the engine draws on the CPU or whose sides are no powers of two (the level's own texture stays); STARS and METEORS sky layers (not drawn) |
-| cannot be confirmed | limited | a file a readme names that is nowhere, a readme instruction that cannot be followed, two files for one game path, pictures that are not 8 bit uncompressed BMP (the grey texture or the game's stands for them), settings files that are unreadable, set twice, in conflict or with a value that is not one of the key |
+| missing feature | limited | ActionType 99 that names no `ScriptAT` class, or in a level whose scripts get no VM (the action does nothing); ATX jumps, projectiles, plugins (programs are never run) and rules in `ATXconfig.ini`; `MaxAiActivateOnRenderDist`; Trespasser CE script functions the port does not have yet, scripts it cannot plan or that an earlier version left out (the level runs without a script VM, never with a stub); texhw over a texture the engine draws on the CPU or whose sides are no powers of two (the level's own texture stays); STARS and METEORS sky layers (not drawn) |
+| cannot be confirmed | limited | a `Script` or `ScriptAT` that names a class no readable script declares while a script of the package cannot be read (`SCRIPT_UNCONFIRMED`); a file a readme names that is nowhere, a readme instruction that cannot be followed, two files for one game path, pictures that are not 8 bit uncompressed BMP (the grey texture or the game's stands for them), settings files that are unreadable, set twice, in conflict or with a value that is not one of the key |
+| note | ready | what only informs: a level the package leads to and does not include, some textures missing, a `Script` or `ScriptAT` that names a class no script of the package declares or one of the other kind (`SCRIPT_UNRESOLVED`: that object goes without the script and the level's other scripts run, as in Trespasser CE; the import log names it and the launcher shows nothing) |
 | missing required file | invalid | a world, terrain data or texture set the level cannot be built without; none of a world's textures found |
 | damaged file | invalid | a scene or world that cannot be read, an index past its table, two files told apart only by case |
 | incompatible format | invalid | a scene format newer than 26, curved bump maps that the texture set lacks (the engine would build them from nothing), a feature the runtime cannot leave out |
@@ -318,7 +319,7 @@ version says nothing about what a level needs: dependencies come from the packag
 | `user_choice` | renderer, GPU, resolution, MSAA, VSync, sound device, controls, language, everything in `tpass.ini` |
 | `obsolete` | memory sizes, draw distances and debugging of the engine the file was written for |
 | `session_limit` | `MeshHeapSize` (40 to 128 MB, raised to what the level's meshes need), `ExtraTerrainNodes` (thousands, up to 300): reserved by the host for this session |
-| `required` | `DisableSimpleLevelRestart`, `EnableAiActivityEx` with activities the port does not have and others in `trespasser.ini`, `EndGameDDF`, `MenuTPA`: a feature that is judged by its status |
+| `required` | `DisableSimpleLevelRestart`, `EnableAiActivityEx` with extended activities and others in `trespasser.ini`, `EndGameDDF`, `MenuTPA`: a feature that is judged by its status |
 | `ineffective` | a key that Trespasser CE does not read where it stands |
 | `unknown` | any other key |
 
@@ -502,9 +503,29 @@ activities for that package's session. Each animal still reads its own activity 
 velocity and the obstacle's collision volume to rate a jump, then sends the engine's jump request. ActDie lets a dying
 animal vocalize during the game's normal death sequence.
 
-An explicit `[Game] EnableAiActivityEx` in the package's `trespasser.ini` takes precedence. Bit 13 enables ActDie, bit 15
-enables ActJump, and `0` turns both off. The other twelve activities are unavailable and mark a package that requests
-them as Limited Compatibility (`CE_EXTENDED_AI`).
+An explicit `[Game] EnableAiActivityEx` in the package's `trespasser.ini` takes precedence. It is read as Trespasser CE reads
+it: a 64-bit number, decimal or hexadecimal (`0x...`), `-1` for every bit and `0` for none. Each bit adds one activity to the
+brain of every animal of the session; bits not listed here do nothing. Without the setting none of the twelve extended
+activities is on.
+
+| Bit | Activity | What the animal does |
+|---|---|---|
+| 6 | ShoulderCharge | rams its target with the shoulder |
+| 8 | VocalOuch | cries out when it is hurt |
+| 9 | VocalHelp | calls out when it is afraid |
+| 10 | VocalHowl | howls |
+| 13 | ActDie | vocalizes while it dies |
+| 15 | ActJump | jumps over obstacles |
+| 16 | MoveCommandAway | moves away from a target |
+| 17 | MoveCommandDontTouch | keeps its distance from a target |
+| 19 | MoveCommandStalk | stalks its target |
+| 20 | MoveCommandCircle | circles its target |
+| 28 | Dash | a burst of speed |
+| 30 | LookAt | looks at a target |
+| 31 | Taste | tastes a target |
+| 35 | BackAway | is weighed against the others and can be chosen, but gives no movement: the class is as empty in Trespasser CE |
+
+The activities are chosen by the game's own brain among the 1998 ones, with their own ratings, and need no new data in saves.
 
 ### ActionTypes, skies and menus
 
@@ -532,7 +553,11 @@ level needs them when its world names a script class (an object's `Script`, a tr
 a level script for that scene, acts in it; then the analysis lists its classes (`SCRIPT_CLASS`), each file's required script functions
 (`SCRIPT_REQUIRES`) and refuses it as `CE_SCRIPT_API` while one of them is not in the port yet: the names the port has are the
 registry `src/common/jpt_script_registry.inc`, the same table the VM is checked against. A level that needs none is played
-without a VM, beside levels of the same package that need one. The runtime map lists the scripts (`nut`) and what the worlds name
+without a VM, beside levels of the same package that need one. A `Script` or `ScriptAT` naming a class that no script declares, or a
+game script where an instance script belongs, is noted in the import log and the runtime log (`SCRIPT_UNRESOLVED`), as Trespasser CE does: that object goes without its
+script, the VM runs the level's other scripts and the level stays Ready without a warning in the launcher. When a script of the package cannot be read, the class may be
+in it (`SCRIPT_UNCONFIRMED`, limited). A class of no CE kind, one made by assignment (`Name <- class ...`), or a needed file that cannot
+be read, still leaves the level without a VM (`CE_SCRIPTS`). The runtime map lists the scripts (`nut`) and what the worlds name
 (`script`); the game decides again with the same code (`src/common/jpt_script_plan.cpp`). A listing made before a name was added
 is judged again: the registry is part of the listing's key.
 

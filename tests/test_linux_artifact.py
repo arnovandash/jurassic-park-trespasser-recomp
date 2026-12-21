@@ -74,6 +74,20 @@ class Fingerprint(unittest.TestCase):
             write(Path(two) / "src" / "host" / "a.c", "int b;\n")
             self.assertNotEqual(source_fingerprint.fingerprint(Path(one)), source_fingerprint.fingerprint(Path(two)))
 
+    def test_the_launcher_compiled_into_the_program_takes_part(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            make_tree(root)
+            write(root / "launcher" / "launcher.cpp", "int a;\n")
+            before = source_fingerprint.fingerprint(root)
+            write(root / "launcher" / "launcher.cpp", "int b;\n")
+            self.assertNotEqual(before, source_fingerprint.fingerprint(root))
+
+    def test_windows_package_refuses_a_program_built_from_other_sources(self):
+        package = (ROOT / "tools" / "package.ps1").read_text(encoding="utf-8")
+        self.assertIn("source_fingerprint.py", package)
+        self.assertIn("was built from other sources than this tree", package)
+
     def test_build_output_logs_user_data_and_game_data_never_take_part(self):
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)

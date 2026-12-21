@@ -528,6 +528,10 @@ extern "C" void jpt_script_level_begin(jpt_script_session* s, const char* scene,
         if (where == Lower(s->level)) world.push_back(ref);
     const std::vector<jpt::script::FileInfo> files = Candidates(s);
     const jpt::script::LevelPlan plan = jpt::script::PlanLevel(files, s->level, world);
+    for (const std::string& reference : plan.unresolved)
+        Say(s, "[script] level=%s warning: %s; the object goes without that script, as in Trespasser CE", s->level.c_str(), reference.c_str());
+    for (const std::string& reference : plan.unconfirmed)
+        Say(s, "[script] level=%s warning: %s; the object goes without that script", s->level.c_str(), reference.c_str());
     if (!plan.needs_scripts()) {
         if (!s->staged.empty()) Say(s, "[script] level=%s save state of %zu level scripts skipped: the level needs no script now", s->level.c_str(), s->staged.size());
         s->staged.clear();

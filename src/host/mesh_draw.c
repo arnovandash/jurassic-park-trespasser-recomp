@@ -669,6 +669,10 @@ static uint32_t vertex_fog(float depth) {
     return (uint32_t)(int64_t)((double)factor * rdf(K_255)) << 24;
 }
 
+static uint8_t item_address(const instance_t* in, uint32_t j) {
+    return jpt_mesh_address(&in->mesh->polygons[j], in->address[j], (in->features[j] & JPT_ERF_TRANSPARENT) != 0);
+}
+
 static int item_order(const void* a, const void* b) {
     const item_t *x = (const item_t*)a, *y = (const item_t*)b;
     if (x->transparent != y->transparent) return x->transparent ? 1 : -1;
@@ -699,7 +703,7 @@ static uint32_t collect_items(void) {
             it->instance = i;
             it->polygon = j;
             it->transparent = (uint8_t)((in->features[j] & JPT_ERF_TRANSPARENT) != 0);
-            it->key = (uint64_t)s->iface << 8 | in->address[j];
+            it->key = (uint64_t)s->iface << 8 | item_address(in, j);
             it->depth = 0.0f;
             for (uint32_t c = 0; c < p->count; ++c) {
                 const float d = Q.screens[in->screens + in->mesh->vertices[in->mesh->corners[p->first + c]].point].depth;
@@ -812,7 +816,7 @@ static void emit(uint32_t dev, uint32_t items) {
         uint32_t count;
         if (next != state) {
             draw_batch(dev, &vertices);
-            apply_state(dev, s->iface, in->address[it->polygon], it->transparent);
+            apply_state(dev, s->iface, (uint8_t)(it->key & 0xFFu), it->transparent);
             state = next;
         }
         if (vertices + 3u * (p->count - 1u) > BATCH_VERTICES) draw_batch(dev, &vertices);
@@ -1009,6 +1013,11 @@ void mesh_draw_gpu_rows(const float m[12], float rows[3][4]) {
 
 static int drawn_polygon(const jpt_mesh_polygon_t* p) { return !(p->bits & JPT_MESH_NOT_DRAWN) && p->count >= 3u; }
 
+static uint8_t group_mode(const store_mesh_t* s, uint32_t j) {
+    const uint8_t transparent = (uint8_t)(s->mode[j] & MODE_TRANSPARENT);
+    return (uint8_t)(jpt_mesh_address(&s->mesh->polygons[j], (uint8_t)(s->mode[j] & MODE_ADDRESS), transparent != 0) | transparent);
+}
+
 /* Appends the mesh's corners and its groups' triangle lists; an earlier layout stays behind, unused. */
 static void store_build(store_mesh_t* s) {
     const jpt_mesh_t* m = s->mesh;
@@ -1041,7 +1050,7 @@ static void store_build(store_mesh_t* s) {
     s->group_first = G.group_count;
     for (uint32_t j = 0; j < m->polygon_count; ++j) {
         const jpt_mesh_polygon_t* p = &m->polygons[j];
-        const uint8_t mode = (uint8_t)(s->mode[j] & (MODE_ADDRESS | MODE_TRANSPARENT));
+        const uint8_t mode = group_mode(s, j);
         store_group_t* g;
         if (!drawn_polygon(p) || s->group_of[j] != NO_GROUP) continue;
         g = &G.groups[G.group_count + groups];
@@ -1050,8 +1059,7 @@ static void store_build(store_mesh_t* s) {
         g->mode = mode;
         for (uint32_t i = j; i < m->polygon_count; ++i) {
             const jpt_mesh_polygon_t* q = &m->polygons[i];
-            if (!drawn_polygon(q) || s->group_of[i] != NO_GROUP || q->surface != p->surface ||
-                (s->mode[i] & (MODE_ADDRESS | MODE_TRANSPARENT)) != mode)
+            if (!drawn_polygon(q) || s->group_of[i] != NO_GROUP || q->surface != p->surface || group_mode(s, i) != mode)
                 continue;
             s->group_of[i] = (uint16_t)groups;
             for (uint32_t t = 1; t + 1u < q->count; ++t) {

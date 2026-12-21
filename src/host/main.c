@@ -171,6 +171,11 @@ static void world_loaded(const char* path, const jpt_groff_t* world, const uint8
     stable_terrain_world_loaded(path, world);
 }
 
+static void level_ready(const char* scene, unsigned generation, int ok) {
+    minimap_terrain_level_ready(scene, generation, ok);
+    ce_particles_level_ready(ok);
+}
+
 static int draw_stable_terrain(uint32_t device, const jpt_terrain_mesh_t* mesh, jpt_terrain_draw_t* draw) {
     const jpt_terrain_fog_t fog = { &vertex_shade_fog.tables[0][0], &vertex_shade_fog.params[0].base, vertex_shade_fog.count };
     d3d_device_t* dev = d3d_device_of((const void*)(uintptr_t)device);
@@ -831,7 +836,7 @@ static int host_main(int argc, char** argv) {
     }
     minimap_terrain_set_cache_dir(user.cache_dir);
     jpt_level_world_set_loaded(world_loaded);
-    jpt_session_set_level_ready(minimap_terrain_level_ready);
+    jpt_session_set_level_ready(level_ready);
     milestones_init();
     ddraw_trace_init();
     if (!ddraw_compat_init(!opt.system_ddraw)) return HOST_EXIT_SETUP;

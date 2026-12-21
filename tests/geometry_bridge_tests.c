@@ -1081,6 +1081,35 @@ static void mesh_fixture(void) {
     mesh_polygon(2, 3, 7, 0, JPT_MESH_OCCLUDE);
 }
 
+/* A palm's fronds share their texture with a polygon that repeats it, so the game wraps them all. */
+static void test_mesh_address(void) {
+    const uint32_t u = GM_VERTICES + 2u * 0x20u + 0x10, v = u + 4u;
+    const uint8_t both = JPT_MESH_ONE_TILE_U | JPT_MESH_ONE_TILE_V;
+    static const struct {
+        float u, v;
+        uint8_t axes;
+    } cases[] = { { 1.0f, 0.0f, 3 }, { 1.002f, -0.002f, 3 }, { 1.01f, 0.5f, 2 }, { -0.0638f, 1.0f, 2 }, { 0.5f, 4.0f, 1 }, { 2.0f, -1.0f, 0 } };
+    static const uint8_t held[4][4] = { { 0, 1, 2, 3 }, { 0, 3, 0, 3 }, { 0, 2, 2, 0 }, { 0, 0, 0, 0 } };
+    jpt_mesh_polygon_t p;
+    for (unsigned i = 0; i < sizeof cases / sizeof cases[0]; ++i) {
+        jpt_mesh_t mesh;
+        mesh_fixture();
+        mesh_putf(u, cases[i].u), mesh_putf(v, cases[i].v);
+        CHECK(jpt_mesh_decode(&mesh, jpt_mesh_layout(0), read_mesh_memory, NULL, GM_BASE + GM_MESH, NULL));
+        CHECK(mesh.polygons[0].one_tile == cases[i].axes);
+        jpt_mesh_free(&mesh);
+    }
+    memset(&p, 0, sizeof p);
+    for (uint8_t axes = 0; axes < 4u; ++axes) {
+        p.one_tile = axes;
+        for (uint8_t address = 0; address < 4u; ++address)
+            CHECK(jpt_mesh_address(&p, address, 1) == held[axes][address] && jpt_mesh_address(&p, address, 0) == address);
+    }
+    p.one_tile = both;
+    CHECK(jpt_mesh_address(&p, 7, 1) == 7);
+    mesh_fixture();
+}
+
 static void test_mesh_decode(void) {
     const jpt_mesh_layout_t* L = jpt_mesh_layout(0);
     jpt_mesh_t mesh;
@@ -1099,6 +1128,7 @@ static void test_mesh_decode(void) {
     CHECK(mesh.polygons[1].first == 4 && mesh.polygons[1].count == 3 && mesh.polygons[1].surface == 1 &&
           mesh.polygons[0].plane[1] == 1.0f && mesh.polygons[0].area == 2.0f && mesh.polygons[0].bits == JPT_MESH_CURVED);
     CHECK(mesh.corners[7] == 2 && mesh.corners[9] == 0 && mesh.surfaces[1].features == (JPT_ERF_TEXTURE | JPT_ERF_BUMP));
+    CHECK(mesh.polygons[0].one_tile == (JPT_MESH_ONE_TILE_U | JPT_MESH_ONE_TILE_V));
     jpt_mesh_review(&mesh, &review);
     CHECK(review.verdict == JPT_MESH_REJECT_BUMP && review.drawn == 1 && review.skipped == 1 && review.curved == 1 &&
           review.transparent == 1 && review.rejected[JPT_MESH_REJECT_BUMP] == 1);
@@ -1564,7 +1594,7 @@ static void test_mesh_host_path(void) {
         float points[4][3] = { { 0 } };
         jpt_mesh_vertex_t vertices[4] = { { { 0 }, { 0.0f, 0.0f }, 0 }, { { 0 }, { 0.5f, 0.0f }, 1 },
                                           { { 0 }, { 0.5f, 0.5f }, 2 }, { { 0 }, { 0.0f, 0.5f }, 3 } };
-        jpt_mesh_polygon_t polygon = { { 0 }, 0.0f, 0, 4, 0, 0, 0 };
+        jpt_mesh_polygon_t polygon = { { 0 }, 0.0f, 0, 4, 0, 0, 0, 0 };
         uint16_t corners[4] = { 0, 1, 2, 3 };
         jpt_mesh_t square = { 0 };
         jpt_mesh_screen_t at[4] = { { 0, 0, 1, 1, 0, 0 }, { 10, 0, 1, 1, 0, 0 }, { 10, 10, 1, 1, 0, 0 }, { 0, 10, 1, 1, 0, 0 } };
@@ -1693,6 +1723,7 @@ int main(void) {
     test_aim();
     test_early_transparent();
     test_mesh_decode();
+    test_mesh_address();
     test_mesh_lighting();
     test_mesh_host_path();
     printf("%u checks, %u failures\n", checks, failures);

@@ -105,6 +105,14 @@ if ("$(Get-CmakeCacheValue $cache 'JPT_FFMPEG_AVCODEC')" -notmatch '-lgpl-smacke
 if ((Get-Item -LiteralPath $program).LastWriteTime -lt (Get-Item -LiteralPath (Join-Path $root 'CMakeLists.txt')).LastWriteTime) {
     Stop-Tool "$program is older than CMakeLists.txt: build again so the version in the program is the packaged one"
 }
+# The program carries the source fingerprint it was built from (tools\gen_build_info.py), as the AppImage's check reads it.
+$python = Get-Python
+if (-not $python) { Stop-Tool 'Python 3 not found: it computes the source fingerprint the program must carry' }
+$fingerprint = "$(& $python.Exe @($python.Args) -I (Join-Path $PSScriptRoot 'source_fingerprint.py') --root $root)".Trim()
+if ($LASTEXITCODE -ne 0 -or $fingerprint -notmatch '^[0-9a-f]{64}$') { Stop-Tool 'tools\source_fingerprint.py failed' }
+if ([Text.Encoding]::ASCII.GetString([IO.File]::ReadAllBytes($program)).IndexOf($fingerprint, [StringComparison]::Ordinal) -lt 0) {
+    Stop-Tool "$program was built from other sources than this tree (source fingerprint $($fingerprint.Substring(0, 12))): build it again or drop -SkipBuild"
+}
 
 Write-Step "Staging $name"
 foreach ($old in $stage, $symbols) { if (Test-Path -LiteralPath $old) { Remove-Item -LiteralPath $old -Recurse -Force } }

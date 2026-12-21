@@ -8867,7 +8867,7 @@
   },
   {
    "id": "custom-level-ai-activities",
-   "name": "EnableAiActivityEx bits 13 and 15: ActDie and ActJump as the game's own brain activities, with their rating, physics request and dying vocal; the other extended activities stay a missing feature",
+   "name": "EnableAiActivityEx bits 13 and 15: ActDie and ActJump as the game's own brain activities, with their rating, physics request and dying vocal",
    "owner": "launcher",
    "scope": "global",
    "requirement": "none",
@@ -8892,6 +8892,92 @@
       "pattern": "jump_influence|act die|ActDie"
      }
     ]
+   },
+   "linux": {
+    "status": "PASS",
+    "evidence": []
+   }
+  },
+  {
+   "id": "custom-level-ai-extended",
+   "name": "EnableAiActivityEx bits 6, 8, 9, 10, 16, 17, 19, 20, 28, 30, 31 and 35: Trespasser CE's shoulder charge, vocals, move away, don't touch, stalk, circle, dash, look at, taste and back away as activities of the game's own brain, each by its bit of the 64-bit mask; off without the setting",
+   "owner": "launcher",
+   "scope": "global",
+   "requirement": "none",
+   "shared": [
+    {
+     "suite": "ai_extended_activities_tests",
+     "file": "tests/ai_extended_activities_tests.c",
+     "pattern": "test_install_all"
+    },
+    {
+     "suite": "ai_extended_activities_tests",
+     "file": "tests/ai_extended_activities_tests.c",
+     "pattern": "test_masks"
+    },
+    {
+     "suite": "custom_level_tests",
+     "file": "tests/level_check_tests.cpp",
+     "pattern": "JPT_AI_ACT_BACK_AWAY"
+    }
+   ],
+   "windows": {
+    "status": "PASS",
+    "evidence": []
+   },
+   "linux": {
+    "status": "PASS",
+    "evidence": []
+   }
+  },
+  {
+   "id": "custom-level-script-gaps",
+   "name": "A script class the package itself lacks is a warning that leaves the level READY, as Trespasser CE plays it; one an unread script may declare, and script functions the port lacks, still lower it",
+   "owner": "launcher",
+   "scope": "global",
+   "requirement": "none",
+   "shared": [
+    {
+     "suite": "script_plan_tests",
+     "file": "tests/script_plan_tests.cpp",
+     "pattern": "unconfirmed"
+    },
+    {
+     "suite": "custom_level_tests",
+     "file": "tests/custom_level_listing_tests.cpp",
+     "pattern": "SCRIPT_UNRESOLVED bare.scn"
+    }
+   ],
+   "windows": {
+    "status": "PASS",
+    "evidence": []
+   },
+   "linux": {
+    "status": "PASS",
+    "evidence": []
+   }
+  },
+  {
+   "id": "custom-level-wood-sap",
+   "name": "EnableWoodSapParticles: Trespasser CE's Wood and Sap impact particles, put back into the game's particle table after each level load of a package that asks for them; 0 and the campaign keep the original table",
+   "owner": "launcher",
+   "scope": "global",
+   "requirement": "none",
+   "shared": [
+    {
+     "suite": "ce_particles_tests",
+     "file": "tests/ce_particles_tests.c",
+     "pattern": "Wood particles: on"
+    },
+    {
+     "suite": "custom_level_tests",
+     "file": "tests/custom_level_analysis_tests.cpp",
+     "pattern": "TestWoodSap"
+    }
+   ],
+   "windows": {
+    "status": "PASS",
+    "evidence": []
    },
    "linux": {
     "status": "PASS",

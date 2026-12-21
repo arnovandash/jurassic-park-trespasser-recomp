@@ -74,8 +74,18 @@ renamed back. `game`, `user_data` and `logs` next to the AppImage are never touc
 
 ## Release report
 
-Record all four values before publishing. The values for v0.1.6, the files the maintainer checked on VirusTotal and
-confirmed as passed:
+Record all values before publishing. v0.1.7, to be filled from the final package run (no scan result of an earlier
+release or build applies to these files):
+
+| File | SHA-256 | VirusTotal URL |
+| --- | --- | --- |
+| Windows ZIP (`windows-x64`) | to be filled | to be filled |
+| Windows ZIP copy (`windows-x86`), same SHA-256 as the line above | to be filled | to be filled |
+| Linux AppImage | to be filled | to be filled |
+| `trespasser_recomp.exe` | to be filled | to be filled |
+| `trg-updater.exe` | to be filled | to be filled |
+
+The values for v0.1.6, the files the maintainer checked on VirusTotal and confirmed as passed:
 
 | File | SHA-256 | VirusTotal URL |
 | --- | --- | --- |
@@ -85,6 +95,26 @@ confirmed as passed:
 | `trg-updater.exe` | `65c2ad96070e8a7952bf6da4ddb79b7f7c43ccd3a87b6d287e6721c4a5ce2472` | https://www.virustotal.com/gui/file/65c2ad96070e8a7952bf6da4ddb79b7f7c43ccd3a87b6d287e6721c4a5ce2472 |
 
 A scan is an additional check, not a guarantee that a file is free of malware.
+
+## Kaspersky report on v0.1.6 (issue #10)
+
+A comment on [#10](https://github.com/saulob/jurassic-park-trespasser-recomp/issues/10) reports that Kaspersky warned, at
+start, that the program tried to stop the operating system and security software and to create keys in the security
+registry. It is separate from the crash reported in that issue. The report names no detection, component or log, so the
+cause is not known and the program is not declared a false positive.
+
+What the sources show, without a runtime trace of the reporter's machine:
+
+- No code of the program, the launcher or the helper writes the Windows registry. The game's own registry calls are
+  answered from `user_data\saves\recomp-registry.txt`; a key outside the game's is opened read-only, and creating or
+  writing one is refused (`src/host/registry.c` for the 32-bit host, `src/linux/linux_advapi32.c` for the 64-bit one).
+- No code shuts down or restarts Windows, changes privileges, or opens another process for anything but reading its
+  image name and waiting for it to exit (`launcher/process_probe.cpp`, `launcher/updater/update_platform.cpp`). The only
+  process the program ends is its own.
+- The 32-bit v0.1.6 program asked Windows for DEP at start (`SetProcessDEPPolicy`) and, where DEP was not effective,
+  placed traps at the entries of the recompiled code. The 64-bit program does neither: DEP is always on for it.
+
+Open: the detection name and the Kaspersky report from the reporter, and a check of the v0.1.7 files once built.
 
 ## v0.1.6 antivirus investigation
 

@@ -1751,6 +1751,502 @@
       "status": "unmoved",
       "value": "0x17C",
       "evidence": "Texture pool commit 005FA870 is identical by hash to 005E28A0, which accesses the same field."
+    },
+    {
+      "file": "src/host/ai_activities.c",
+      "name": "BRAIN_SUBBRAINS",
+      "profile": "es-117",
+      "status": "unmoved",
+      "value": "0xCC",
+      "evidence": "CBrain::AddActivity: mov ecx, dword ptr [ecx + eax*4 + 0xcc] at 00420FD4 and 00612BB4."
+    },
+    {
+      "file": "src/host/ai_activities.c",
+      "name": "BRAIN_LAST_PATH",
+      "profile": "es-117",
+      "status": "unmoved",
+      "value": "0xE8",
+      "evidence": "CActivity::DoMoveToLocation: mov dword ptr [esi + 0xe8], edx at 0042D931 and 0061A701."
+    },
+    {
+      "file": "src/host/ai_activities.c",
+      "name": "BRAIN_TRIUMPH",
+      "profile": "es-117",
+      "status": "unmoved",
+      "value": "0x104",
+      "evidence": "CBrain: mov byte ptr [ebx + 0x104], 1 at 00422AC5 and 00614245."
+    },
+    {
+      "file": "src/host/ai_activities.c",
+      "name": "BRAIN_STARTLED",
+      "profile": "es-117",
+      "status": "unmoved",
+      "value": "0x105",
+      "evidence": "CBrain::UnStartle: mov byte ptr [ecx + 0x105], 0 at 00422694 and 00613E14."
+    },
+    {
+      "file": "src/host/ai_activities.c",
+      "name": "BRAIN_WIDTH",
+      "profile": "es-117",
+      "status": "unmoved",
+      "value": "0x2B4",
+      "evidence": "CActivityRam::Act: fld dword ptr [ecx + 0x2b4] at 00432CD3 and 0061F993."
+    },
+    {
+      "file": "src/host/ai_activities.c",
+      "name": "BRAIN_HEAD_REACH",
+      "profile": "es-117",
+      "status": "unmoved",
+      "value": "0x2BC",
+      "evidence": "CActivityRam::Act: fld dword ptr [ecx + 0x2bc] at 00432E66 and 0061FB26."
+    },
+    {
+      "file": "src/host/ai_activities.c",
+      "name": "BRAIN_SAMPLE_START",
+      "profile": "es-117",
+      "status": "unmoved",
+      "value": "0x2FC",
+      "evidence": "CActivityVocal::Act: fadd dword ptr [edi + 0x2fc] at 0043200A and 0061ECCA."
+    },
+    {
+      "file": "src/host/ai_activities.c",
+      "name": "BRAIN_SAMPLE_LENGTH",
+      "profile": "es-117",
+      "status": "unmoved",
+      "value": "0x300",
+      "evidence": "CActivityVocal::Act: fld dword ptr [edi + 0x300] at 00431FFE and 0061ECBE."
+    },
+    {
+      "file": "src/host/ai_activities.c",
+      "name": "SYSTEM_RANDOM",
+      "profile": "es-117",
+      "status": "unmoved",
+      "value": "0x60",
+      "evidence": "CActivity::bDoVocal: lea ecx, [edx + 0x60] at 0042E099 and 0061AE49."
+    },
+    {
+      "file": "src/host/ai_activities.c",
+      "name": "SYSTEM_SYNTHESIZER",
+      "profile": "es-117",
+      "status": "unmoved",
+      "value": "0x31B4",
+      "evidence": "CActivity::RegisterFleeHint: mov ecx, dword ptr [edx + 0x31b4] at 0042D6F0 and 0061A4C0."
+    },
+    {
+      "file": "src/host/ai_activities.c",
+      "name": "SYNTHESIZER_FLEE_HINT",
+      "profile": "es-117",
+      "status": "unmoved",
+      "value": "0x4",
+      "evidence": "CActivityFlee::Act: mov edx, dword ptr [ecx + 4] at 00430C38 and 0061D928."
+    },
+    {
+      "file": "src/host/ai_activities.c",
+      "name": "COMPOUND_CHILDREN",
+      "profile": "es-117",
+      "status": "unmoved",
+      "value": "0x5C",
+      "evidence": "CActivityCompound::CalculateRatingFeeling: mov esi, dword ptr [ebx + 0x5c] at 0042CBBD and 0061998D."
+    },
+    {
+      "file": "src/host/ai_activities.c",
+      "name": "COMPOUND_COUNT",
+      "profile": "es-117",
+      "status": "unmoved",
+      "value": "0xAC",
+      "evidence": "CActivityCompound::CalculateRatingFeeling: mov eax, dword ptr [ebx + 0xac] at 0042CBB6 and 00619986."
+    },
+    {
+      "file": "src/host/ai_activities.c",
+      "name": "INFLUENCE_DISTANCE",
+      "profile": "es-117",
+      "status": "unmoved",
+      "value": "0x304",
+      "evidence": "CActivityDistance::rtRate: fld dword ptr [edi + 0x304] at 0042E463 and 0061B213."
+    },
+    {
+      "file": "src/host/ai_activities.c",
+      "name": "INFLUENCE_TARGET",
+      "profile": "es-117",
+      "status": "unmoved",
+      "value": "0x33C",
+      "evidence": "CActivityRam::Act: mov ebx, dword ptr [ebx + 0x33c] at 00432E27 and 0061FAE7."
+    },
+    {
+      "file": "src/host/ai_activities.c",
+      "name": "INFLUENCE_FLAGS",
+      "profile": "es-117",
+      "status": "unmoved",
+      "value": "0x340",
+      "evidence": "CInfluence::Ignore: mov eax, dword ptr [ecx + 0x340] at 0042C583 and 006231D3."
+    },
+    {
+      "file": "src/host/ai_activities.c",
+      "name": "INSTANCE_SCALE",
+      "profile": "es-117",
+      "status": "unmoved",
+      "value": "0x4C",
+      "evidence": "CInstance::fGetScale: fld dword ptr [ecx + 0x4c] at 00614D70 and 005FB2F0."
+    },
+    {
+      "file": "src/host/ai_activities.c",
+      "name": "VF_ROTATION",
+      "profile": "es-117",
+      "status": "unmoved",
+      "value": "0x28",
+      "evidence": "CAISystem::v2GetBodyFacing: call dword ptr [edx + 0x28] at 0041A78E and 0060ECAE."
+    },
+    {
+      "file": "src/host/ai_activities.c",
+      "name": "DISTANCE_START",
+      "profile": "es-117",
+      "status": "unmoved",
+      "value": "0x5C",
+      "evidence": "CActivityDistance::rtRate: fcomp dword ptr [esi + 0x5c] at 0042E469 and 0061B219."
+    },
+    {
+      "file": "src/host/ai_activities.c",
+      "name": "DISTANCE_FACTOR",
+      "profile": "es-117",
+      "status": "unmoved",
+      "value": "0x60",
+      "evidence": "CActivityDistance::rtRate: fmul dword ptr [esi + 0x60] at 0042E4D1 and 0061B281."
+    },
+    {
+      "file": "src/host/ai_activities.c",
+      "name": "RAM_HEAD_POINT",
+      "profile": "es-117",
+      "status": "unmoved",
+      "value": "0x68",
+      "evidence": "CActivityRam::SetHeadPoint: lea eax, [ecx + 0x68] at 00432FEE and 0061FCAE."
+    },
+    {
+      "file": "src/host/ai_activities.c",
+      "name": "INFLUENCE_FACING_AWAY",
+      "profile": "es-117",
+      "status": "not_guest",
+      "value": "0x10",
+      "evidence": "an influence flag bit, not an offset"
+    },
+    {
+      "file": "src/host/ai_activities.c",
+      "name": "INFLUENCE_LIVING",
+      "profile": "es-117",
+      "status": "not_guest",
+      "value": "0x20",
+      "evidence": "an influence flag bit, not an offset"
+    },
+    {
+      "file": "src/host/ai_activities.c",
+      "name": "FLAG_PHASE_ONE",
+      "profile": "es-117",
+      "status": "not_guest",
+      "value": "0x20",
+      "evidence": "an activity flag bit, not an offset"
+    },
+    {
+      "file": "src/host/ai_activities.c",
+      "name": "RES_ALL",
+      "profile": "es-117",
+      "status": "not_guest",
+      "value": "0x1F",
+      "evidence": "the five resource bits, not an offset"
+    },
+    {
+      "file": "src/host/ai_activities.c",
+      "name": "HOWL_HEAD_POINT",
+      "profile": "es-117",
+      "status": "not_guest",
+      "value": "0x78",
+      "evidence": "a field past the base class of an activity object the host makes; the game's code never reads it"
+    },
+    {
+      "file": "src/host/ai_activities.c",
+      "name": "HOWL_NEXT_HEAD_POINT",
+      "profile": "es-117",
+      "status": "not_guest",
+      "value": "0x84",
+      "evidence": "a field past the base class of an activity object the host makes; the game's code never reads it"
+    },
+    {
+      "file": "src/host/ai_activities.c",
+      "name": "CIRCLE_NEAR",
+      "profile": "es-117",
+      "status": "not_guest",
+      "value": "0x64",
+      "evidence": "a field past the base class of an activity object the host makes; the game's code never reads it"
+    },
+    {
+      "file": "src/host/ai_activities.c",
+      "name": "CIRCLE_START",
+      "profile": "es-117",
+      "status": "not_guest",
+      "value": "0x68",
+      "evidence": "a field past the base class of an activity object the host makes; the game's code never reads it"
+    },
+    {
+      "file": "src/host/ai_activities.c",
+      "name": "CIRCLE_SPEED",
+      "profile": "es-117",
+      "status": "not_guest",
+      "value": "0x74",
+      "evidence": "a field past the base class of an activity object the host makes; the game's code never reads it"
+    },
+    {
+      "file": "src/host/ai_activities.c",
+      "name": "DASH_TARGET",
+      "profile": "es-117",
+      "status": "not_guest",
+      "value": "0x5C",
+      "evidence": "a field past the base class of an activity object the host makes; the game's code never reads it"
+    },
+    {
+      "file": "src/host/ai_activities.c",
+      "name": "BRAIN_SUBBRAINS",
+      "profile": "ptbr-117",
+      "status": "unmoved",
+      "value": "0xCC",
+      "evidence": "CBrain::AddActivity: mov ecx, dword ptr [ecx + eax*4 + 0xcc] at 00420FD4 and 00615064."
+    },
+    {
+      "file": "src/host/ai_activities.c",
+      "name": "BRAIN_LAST_PATH",
+      "profile": "ptbr-117",
+      "status": "unmoved",
+      "value": "0xE8",
+      "evidence": "CActivity::DoMoveToLocation: mov dword ptr [esi + 0xe8], edx at 0042D931 and 0061CCF1."
+    },
+    {
+      "file": "src/host/ai_activities.c",
+      "name": "BRAIN_TRIUMPH",
+      "profile": "ptbr-117",
+      "status": "unmoved",
+      "value": "0x104",
+      "evidence": "CBrain: mov byte ptr [ebx + 0x104], 1 at 00422AC5 and 00616875."
+    },
+    {
+      "file": "src/host/ai_activities.c",
+      "name": "BRAIN_STARTLED",
+      "profile": "ptbr-117",
+      "status": "unmoved",
+      "value": "0x105",
+      "evidence": "CBrain::UnStartle: mov byte ptr [ecx + 0x105], 0 at 00422694 and 00616444."
+    },
+    {
+      "file": "src/host/ai_activities.c",
+      "name": "BRAIN_WIDTH",
+      "profile": "ptbr-117",
+      "status": "unmoved",
+      "value": "0x2B4",
+      "evidence": "CActivityRam::Act: fld dword ptr [ecx + 0x2b4] at 00432CD3 and 00621F83."
+    },
+    {
+      "file": "src/host/ai_activities.c",
+      "name": "BRAIN_HEAD_REACH",
+      "profile": "ptbr-117",
+      "status": "unmoved",
+      "value": "0x2BC",
+      "evidence": "CActivityRam::Act: fld dword ptr [ecx + 0x2bc] at 00432E66 and 00622116."
+    },
+    {
+      "file": "src/host/ai_activities.c",
+      "name": "BRAIN_SAMPLE_START",
+      "profile": "ptbr-117",
+      "status": "unmoved",
+      "value": "0x2FC",
+      "evidence": "CActivityVocal::Act: fadd dword ptr [edi + 0x2fc] at 0043200A and 006212BA."
+    },
+    {
+      "file": "src/host/ai_activities.c",
+      "name": "BRAIN_SAMPLE_LENGTH",
+      "profile": "ptbr-117",
+      "status": "unmoved",
+      "value": "0x300",
+      "evidence": "CActivityVocal::Act: fld dword ptr [edi + 0x300] at 00431FFE and 006212AE."
+    },
+    {
+      "file": "src/host/ai_activities.c",
+      "name": "SYSTEM_RANDOM",
+      "profile": "ptbr-117",
+      "status": "unmoved",
+      "value": "0x60",
+      "evidence": "CActivity::bDoVocal: lea ecx, [edx + 0x60] at 0042E099 and 0061D439."
+    },
+    {
+      "file": "src/host/ai_activities.c",
+      "name": "SYSTEM_SYNTHESIZER",
+      "profile": "ptbr-117",
+      "status": "unmoved",
+      "value": "0x31B4",
+      "evidence": "CActivity::RegisterFleeHint: mov ecx, dword ptr [edx + 0x31b4] at 0042D6F0 and 0061CAB0."
+    },
+    {
+      "file": "src/host/ai_activities.c",
+      "name": "SYNTHESIZER_FLEE_HINT",
+      "profile": "ptbr-117",
+      "status": "unmoved",
+      "value": "0x4",
+      "evidence": "CActivityFlee::Act: mov edx, dword ptr [ecx + 4] at 00430C38 and 0061FEE8."
+    },
+    {
+      "file": "src/host/ai_activities.c",
+      "name": "COMPOUND_CHILDREN",
+      "profile": "ptbr-117",
+      "status": "unmoved",
+      "value": "0x5C",
+      "evidence": "CActivityCompound::CalculateRatingFeeling: mov esi, dword ptr [ebx + 0x5c] at 0042CBBD and 0061BF7D."
+    },
+    {
+      "file": "src/host/ai_activities.c",
+      "name": "COMPOUND_COUNT",
+      "profile": "ptbr-117",
+      "status": "unmoved",
+      "value": "0xAC",
+      "evidence": "CActivityCompound::CalculateRatingFeeling: mov eax, dword ptr [ebx + 0xac] at 0042CBB6 and 0061BF76."
+    },
+    {
+      "file": "src/host/ai_activities.c",
+      "name": "INFLUENCE_DISTANCE",
+      "profile": "ptbr-117",
+      "status": "unmoved",
+      "value": "0x304",
+      "evidence": "CActivityDistance::rtRate: fld dword ptr [edi + 0x304] at 0042E463 and 0061D803."
+    },
+    {
+      "file": "src/host/ai_activities.c",
+      "name": "INFLUENCE_TARGET",
+      "profile": "ptbr-117",
+      "status": "unmoved",
+      "value": "0x33C",
+      "evidence": "CActivityRam::Act: mov ebx, dword ptr [ebx + 0x33c] at 00432E27 and 006220D7."
+    },
+    {
+      "file": "src/host/ai_activities.c",
+      "name": "INFLUENCE_FLAGS",
+      "profile": "ptbr-117",
+      "status": "unmoved",
+      "value": "0x340",
+      "evidence": "CInfluence::Ignore: mov eax, dword ptr [ecx + 0x340] at 0042C583 and 006257D3."
+    },
+    {
+      "file": "src/host/ai_activities.c",
+      "name": "INSTANCE_SCALE",
+      "profile": "ptbr-117",
+      "status": "unmoved",
+      "value": "0x4C",
+      "evidence": "CInstance::fGetScale: fld dword ptr [ecx + 0x4c] at 00614D70 and 005FD8B0."
+    },
+    {
+      "file": "src/host/ai_activities.c",
+      "name": "VF_ROTATION",
+      "profile": "ptbr-117",
+      "status": "unmoved",
+      "value": "0x28",
+      "evidence": "CAISystem::v2GetBodyFacing: call dword ptr [edx + 0x28] at 0041A78E and 006111BE."
+    },
+    {
+      "file": "src/host/ai_activities.c",
+      "name": "DISTANCE_START",
+      "profile": "ptbr-117",
+      "status": "unmoved",
+      "value": "0x5C",
+      "evidence": "CActivityDistance::rtRate: fcomp dword ptr [esi + 0x5c] at 0042E469 and 0061D809."
+    },
+    {
+      "file": "src/host/ai_activities.c",
+      "name": "DISTANCE_FACTOR",
+      "profile": "ptbr-117",
+      "status": "unmoved",
+      "value": "0x60",
+      "evidence": "CActivityDistance::rtRate: fmul dword ptr [esi + 0x60] at 0042E4D1 and 0061D871."
+    },
+    {
+      "file": "src/host/ai_activities.c",
+      "name": "RAM_HEAD_POINT",
+      "profile": "ptbr-117",
+      "status": "unmoved",
+      "value": "0x68",
+      "evidence": "CActivityRam::SetHeadPoint: lea eax, [ecx + 0x68] at 00432FEE and 0062229E."
+    },
+    {
+      "file": "src/host/ai_activities.c",
+      "name": "INFLUENCE_FACING_AWAY",
+      "profile": "ptbr-117",
+      "status": "not_guest",
+      "value": "0x10",
+      "evidence": "an influence flag bit, not an offset"
+    },
+    {
+      "file": "src/host/ai_activities.c",
+      "name": "INFLUENCE_LIVING",
+      "profile": "ptbr-117",
+      "status": "not_guest",
+      "value": "0x20",
+      "evidence": "an influence flag bit, not an offset"
+    },
+    {
+      "file": "src/host/ai_activities.c",
+      "name": "FLAG_PHASE_ONE",
+      "profile": "ptbr-117",
+      "status": "not_guest",
+      "value": "0x20",
+      "evidence": "an activity flag bit, not an offset"
+    },
+    {
+      "file": "src/host/ai_activities.c",
+      "name": "RES_ALL",
+      "profile": "ptbr-117",
+      "status": "not_guest",
+      "value": "0x1F",
+      "evidence": "the five resource bits, not an offset"
+    },
+    {
+      "file": "src/host/ai_activities.c",
+      "name": "HOWL_HEAD_POINT",
+      "profile": "ptbr-117",
+      "status": "not_guest",
+      "value": "0x78",
+      "evidence": "a field past the base class of an activity object the host makes; the game's code never reads it"
+    },
+    {
+      "file": "src/host/ai_activities.c",
+      "name": "HOWL_NEXT_HEAD_POINT",
+      "profile": "ptbr-117",
+      "status": "not_guest",
+      "value": "0x84",
+      "evidence": "a field past the base class of an activity object the host makes; the game's code never reads it"
+    },
+    {
+      "file": "src/host/ai_activities.c",
+      "name": "CIRCLE_NEAR",
+      "profile": "ptbr-117",
+      "status": "not_guest",
+      "value": "0x64",
+      "evidence": "a field past the base class of an activity object the host makes; the game's code never reads it"
+    },
+    {
+      "file": "src/host/ai_activities.c",
+      "name": "CIRCLE_START",
+      "profile": "ptbr-117",
+      "status": "not_guest",
+      "value": "0x68",
+      "evidence": "a field past the base class of an activity object the host makes; the game's code never reads it"
+    },
+    {
+      "file": "src/host/ai_activities.c",
+      "name": "CIRCLE_SPEED",
+      "profile": "ptbr-117",
+      "status": "not_guest",
+      "value": "0x74",
+      "evidence": "a field past the base class of an activity object the host makes; the game's code never reads it"
+    },
+    {
+      "file": "src/host/ai_activities.c",
+      "name": "DASH_TARGET",
+      "profile": "ptbr-117",
+      "status": "not_guest",
+      "value": "0x5C",
+      "evidence": "a field past the base class of an activity object the host makes; the game's code never reads it"
     }
   ]
 }

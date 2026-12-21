@@ -40,5 +40,7 @@ struct SettingMeaning {
 // Entries about levels, sounds and folders (StartLevel, *TPA, LoadingImage, FMPath...) are read by the analysis itself.
 bool IsStructuralSetting(SettingFile file, const IniEntry& entry);
 SettingMeaning MeaningOf(SettingFile file, const std::string& path, const IniEntry& entry);
+// EnableAiActivityEx as Trespasser CE reads it: a signed 64-bit number, in hexadecimal when its second character is an x.
+bool ParseAiActivityMask(const std::string& text, unsigned long long& mask);
 
 } // namespace jpt

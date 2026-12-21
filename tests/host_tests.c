@@ -579,6 +579,9 @@ static int sim_gpu_is(const sim_t* s, long left, long top, long right, long bott
 }
 
 static void test_target_access_policy(void) {
+    CHECK(lock_touches_no_pixel(LOCK_CALLER_BEGIN_FRAME) && lock_touches_no_pixel(LOCK_CALLER_FLUSH_BATCH));
+    CHECK(!lock_touches_no_pixel(0) && !lock_touches_no_pixel(LOCK_CALLER_FILL_RECT) && !lock_touches_no_pixel(LOCK_CALLER_CLEAR) &&
+          !lock_touches_no_pixel(LOCK_CALLER_RASTER_BLT) && !lock_touches_no_pixel(0x00513660));
     CHECK(!target_access_reads(CPU_ACCESS_LOCK, 0x1, LOCK_CALLER_BEGIN_FRAME, 0));
     CHECK(!target_access_reads(CPU_ACCESS_LOCK, 0x1, LOCK_CALLER_FLUSH_BATCH, 0));
     CHECK(target_access_reads(CPU_ACCESS_LOCK, 0x1, 0x00513660, 0));

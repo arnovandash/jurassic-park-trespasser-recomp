@@ -764,11 +764,16 @@ private:
             }
             if (kind == SettingFile::kTrespasserIni && SameText(entry.section, "Game") && SameText(entry.key, "EnableAiActivityEx") &&
                 (setting.meaning.use == SettingUse::kBuiltIn || setting.meaning.use == SettingUse::kRequired)) {
-                long long mask = 0;
-                if (SameText(PathName(path), "trespasser.ini") && ParseIniInt(entry.value, mask)) {
-                    a_.ai_activity_ex = static_cast<unsigned>(mask);
+                unsigned long long mask = 0;
+                if (SameText(PathName(path), "trespasser.ini") && ParseAiActivityMask(entry.value, mask)) {
+                    a_.ai_activity_ex = mask & JPT_AI_ACT_CE;
                     a_.ai_activity_ex_explicit = true;
                 }
+            }
+            if (kind == SettingFile::kTrespasserIni && SameText(entry.section, "Game") && SameText(entry.key, "EnableWoodSapParticles") &&
+                setting.meaning.use == SettingUse::kRequired) {
+                long long mask = 0;
+                if (ParseIniInt(entry.value, mask)) a_.wood_sap = static_cast<unsigned>(mask) & JPT_WOOD_SAP_PARTICLES;
             }
             if (setting.meaning.use == SettingUse::kInvalid) Warn("config_invalid_value", path + ": " + entry.key + "=" + entry.value);
             if (setting.meaning.use == SettingUse::kMapped) Override(setting);

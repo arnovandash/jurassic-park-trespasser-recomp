@@ -18,13 +18,13 @@
 
 ## Status
 
-**v0.1.6, the Original Features and Stability Update** (the game's own cheat console and level selection, Trespasser CE mods that start from their own main menu, the original loading screen in high resolution, a minimap fix, a safer start-up when Windows does not enforce DEP, and a more accurate updater; see the [v0.1.6 release notes](docs/RELEASE_NOTES_v0.1.6.md)). It follows v0.1.5, the Compatibility and Performance Update ([v0.1.5 release notes](docs/RELEASE_NOTES_v0.1.5.md)), and v0.1.4, the Compatibility and Quality of Life update ([v0.1.4 release notes](docs/RELEASE_NOTES_v0.1.4.md)). Windows is the primary platform; the native Linux x86_64 build (AppImage), which also targets the Steam Deck, is experimental. The game installs from your disc image or an existing installation, starts, and runs its menus and levels with the Direct3D 11, Vulkan or software renderer.
+**v0.1.7, the Native 64-bit, Graphics & Performance Update** (a native 64-bit Windows program, the game's meshes and terrain drawn by the graphics card with Direct3D 11 and Vulkan, a stable ground without terrain pop-in, fixes for the rasteriser crash of issues #9 and #10, custom-level menus and loading screens, CE dinosaur jump and death activities, and cheats in the launcher; see the [v0.1.7 release notes](docs/RELEASE_NOTES_v0.1.7.md)). It follows v0.1.6, the Original Features and Stability Update ([v0.1.6 release notes](docs/RELEASE_NOTES_v0.1.6.md)), and v0.1.5, the Compatibility and Performance Update ([v0.1.5 release notes](docs/RELEASE_NOTES_v0.1.5.md)). Windows is the primary platform; the native Linux x86_64 build (AppImage), which also targets the Steam Deck, is experimental. The game installs from your disc image or an existing installation, starts, and runs its menus and levels with the Direct3D 11, Vulkan or software renderer.
 
 | Milestone | State |
 |---|---|
 | Disc and executable inventoried, target fingerprinted | done ([ANALYSIS](docs/ANALYSIS.md)) |
 | All of `.text` lifted to C: 0 lift errors, 0 unimplemented instructions, 0 unresolvable constant targets | done |
-| All 297 imports resolve against this Windows' 32-bit DLLs | done |
+| Native 64-bit host on Windows and Linux: 271 of the 297 imports answered by the host and the lifted MSVCIRT; the other 26 are never reached in headless runs and stop the game with a logged message ([X64_MIGRATION](docs/X64_MIGRATION.md)) | done (v0.1.7) |
 | Host, launcher and installer build and run | done |
 | Menus, video and audio | working |
 | Levels and gameplay | playable, in testing |
@@ -79,7 +79,8 @@ The launcher's **Custom Levels** page plays community levels and fan missions, o
 - **Bug Report** includes the selected level's analysis and compatibility.
 
 - **Script keys**: a level whose Trespasser CE scripts read the USER commands gets keys for them (`script_user1_key` to `script_user8_key` in `trespasser.ini`; the keys 1 to 8 by default).
-- **Extended dinosaur AI**: custom levels enable ActJump and ActDie from their animal properties. An explicit package `EnableAiActivityEx` takes precedence.
+- **Extended dinosaur AI**: custom levels enable ActJump and ActDie from their animal properties. An explicit package `EnableAiActivityEx` takes precedence and also turns on Trespasser CE's other twelve activities (shoulder charge, vocals, stalking, circling, dash and more), which still await validation in play.
+- **Wood and sap particles**: a package's `EnableWoodSapParticles` (`1` wood, `2` sap, `3` both, in its `trespasser.ini`) adds Trespasser CE's impact particles for those two materials.
 - On Linux and the Steam Deck, the launcher's own file browser chooses the package when `zenity` or `kdialog` is not available.
 
 See the [Custom Levels guide](docs/CUSTOM_LEVELS.md), [CE scripting reference](docs/CE_SCRIPTS.md) and [CE and ATX ActionTypes 99–121](docs/CE_ATX_ACTIONS.md). Some packages are marked Not Supported: see [Content Author Requests](docs/CUSTOM_LEVELS.md#content-author-requests).
@@ -87,7 +88,7 @@ See the [Custom Levels guide](docs/CUSTOM_LEVELS.md), [CE scripting reference](d
 **Custom level limitations**
 
 - Not every community level is supported, and most Ready levels have not been played from start to finish in the port. No scripted community level has been confirmed in a full play-through yet.
-- Not implemented: the rest of Trespasser CE's extended AI (`EnableAiActivityEx` bits other than ActJump and ActDie), `MaxAiActivateOnRenderDist`, wood sap particles, texhw textures on meshes the original game bump-maps, stars and meteors sky layers and the rest of CE's scripting API the port does not have yet. Scripted actions (ActionType 99), with `GetDuration` and `GetGroffObjTransform`, and instance scripts reading their object's properties are implemented and still await validation in play. `EndGameDDF`, `OnGameCompleted`, `OnLevelTransitionRequested`, `SignalGameCompleted` and `OnLevelEnd(false)` are supported. A level that needs a missing feature is listed as Limited Compatibility, with the reason, and plays without it only through Play Anyway. The full list is in the [v0.1.5 release notes](docs/RELEASE_NOTES_v0.1.5.md#known-limitations).
+- Not implemented: `MaxAiActivateOnRenderDist`, texhw textures on meshes the original game bump-maps, stars and meteors sky layers and the rest of CE's scripting API the port does not have yet. Scripted actions (ActionType 99), with `GetDuration` and `GetGroffObjTransform`, and instance scripts reading their object's properties are implemented and still await validation in play. `EndGameDDF`, `OnGameCompleted`, `OnLevelTransitionRequested`, `SignalGameCompleted` and `OnLevelEnd(false)` are supported. A level that needs a missing feature is listed as Limited Compatibility, with the reason, and plays without it only through Play Anyway. The full list is in the [v0.1.5 release notes](docs/RELEASE_NOTES_v0.1.5.md#known-limitations).
 - A linked folder on Windows must have a path the system's code page can spell and its files at most 250 characters deep; otherwise use **Import Folder**.
 - Encrypted, multi-volume and RAR 1.5 archives, and RAR dictionaries over 256 MB, are refused: extract them and use **Import Folder**.
 - Scripts run with memory and instruction budgets and without file, system or thread access; that limits what a script can reach, but it is not a guarantee that a faulty script cannot slow down or stop the game.
@@ -118,7 +119,7 @@ What changed under the hood (64-bit host, renderers, graphics and the 3D work in
 - **True Ultrawide** is this Hor+ rendering at 21:9 and 32:9: a 21:9 screen shows more than 16:9, and 32:9 more than 21:9. It is supported on **Windows**.
 - **Stretch is not ultrawide.** The launcher's Presentation setting has Letterbox (keeps the picture's shape, with bars) and Stretch (fills the window by stretching the finished picture). Stretch does not add any world to the sides; use Letterbox for correct geometry.
 - Menus and dialogs stay 4:3 and are pillarboxed. There is no dedicated ultrawide HUD layout.
-- On **Linux**, the guest stays at its 4:3 mode and is scaled to the window; native 4K and 21:9 / 32:9 gameplay are Windows-only in v0.1.6.
+- On **Linux**, the 64-bit host shared with Windows plays at the Aspect Ratio setting's shape with the same Hor+ camera; this has been checked by headless tests only, not on Linux hardware.
 
 ## Navigation
 
@@ -389,20 +390,20 @@ The disc is recognised by file sizes and SHA-256, never by its name. The origina
 
 **Import Existing Installation** takes the same files from folders instead of an image: the disc copied to a folder, or an installation, with no ISO needed. Each file must have the retail bytes, wherever and however it is named; nothing in the folder is run or changed. An installation that keeps its levels on the CD, was patched to 1.1 or carries Trespasser CE's files is incomplete on its own: the launcher names the missing files and **Add the Disc's Folder...** completes it with a folder copy of the original disc. The guest image is always made from the retail `tpassp6.exe`; Patch 1.1, CE and other modified executables are never used. See [LAUNCHER](docs/LAUNCHER.md#import-existing-installation). No demo or total conversion is supported as a game version; community levels are played from the [Custom Levels](#custom-levels) page. See [GAME_VERSIONS](docs/GAME_VERSIONS.md).
 
-The Windows and Linux executables in v0.1.6 carry the same three lifted builds: `lift116` serves English (1.0.116) and Russian Fargus (1.0.116), `lift_es117` serves Spanish (1.1.117), and `lift_ptbr117` serves Brazilian Portuguese (1.1.117). The installed version selects the active lift, and Linux also maps the lifted MSVCIRT module shared by all four releases.
+The Windows and Linux executables in v0.1.7 carry the same three lifted builds: `lift116` serves English (1.0.116) and Russian Fargus (1.0.116), `lift_es117` serves Spanish (1.1.117), and `lift_ptbr117` serves Brazilian Portuguese (1.1.117). The installed version selects the active lift, and Linux also maps the lifted MSVCIRT module shared by all four releases.
 
 All four versions pass the headless first-frame boot tests on Linux. Full gameplay, interface, audio and input on real Linux hardware still require manual validation. (The earlier published **v0.1.0** Linux AppImage predated this parity fix and ran English and Russian only.)
 
 ## Windows installation
 
-Windows 10 or 11, 64-bit. The published v0.1.6 package below is a 32-bit (x86) program. The current source builds a native 64-bit program instead (Windows 10 1903 or later), to be packaged as `windows-x64`; it has not been released or validated in gameplay yet. Releases of it also carry the same ZIP under a `windows-x86` name, so that the updater of the 32-bit releases can move an installation to the 64-bit program; `game`, `user_data`, `logs` and custom levels are kept. That upgrade has been tested on synthetic installations only. If it is interrupted while files are being replaced (power loss, the helper being killed) and the program no longer starts, extract the new ZIP and copy its files over your installation folder.
+Windows 10 (1903 or later) or Windows 11, 64-bit. From v0.1.7 the Windows program is native 64-bit (x64); the releases up to v0.1.6 were 32-bit (x86). Each release also carries the same ZIP under a `windows-x86` name, so that the updater of the 32-bit releases can move an installation to the 64-bit program; `game`, `user_data`, `logs` and custom levels are kept. That upgrade has been tested on synthetic installations with the same download, staging and install steps, not with the published v0.1.6 helper itself. If it is interrupted while files are being replaced (power loss, the helper being killed) and the program no longer starts, extract the new ZIP and copy its files over your installation folder.
 
-1. Download **JurassicParkTrespasserRecompiled-v0.1.6-windows-x86.zip** from the [latest release](https://github.com/saulob/jurassic-park-trespasser-recomp/releases/latest) and extract it into a writable folder.
+1. Download **JurassicParkTrespasserRecompiled-v0.1.7-windows-x64.zip** from the [latest release](https://github.com/saulob/jurassic-park-trespasser-recomp/releases/latest) and extract it into a writable folder.
 2. Run **trespasser_recomp.exe**, keeping `trg-updater.exe` beside it.
 3. On the **Play** page choose **Import Disc Image...** and select your own Trespasser `.iso` disc image, or **Import Existing Installation...** and select the folder of the game you already have (a copy of the disc, or an installation). Both are only read.
 4. When Play says the game is ready, press **PLAY**.
 
-**Updating.** The launcher offers newer releases and installs them in place. If a v0.1.5 launcher refuses to update with "Close the game before installing the update." while no game is running, close every Trespasser window and end any remaining `trespasser_recomp.exe` or `trg-updater.exe` in Task Manager, or extract the new ZIP and copy its files over the same files of your installation folder: `game`, `user_data` and `logs` are not in the package and are kept ([release notes](docs/RELEASE_NOTES_v0.1.6.md#updating-from-an-earlier-version)).
+**Updating.** The launcher offers newer releases and installs them in place, including the move from a 32-bit installation (v0.1.6 or earlier) to the 64-bit program. If it does not update, extract the new ZIP and copy its files over the same files of your installation folder: `game`, `user_data` and `logs` are not in the package and are kept ([release notes](docs/RELEASE_NOTES_v0.1.7.md#updating-from-earlier-versions)).
 
 The Windows executable is not code-signed, so SmartScreen may warn on the first start; choose **More info**, then **Run anyway** if you downloaded it from this repository's releases.
 
@@ -420,12 +421,12 @@ The Windows executable is not code-signed, so SmartScreen may warn on the first 
 
 **Steam Deck** support is experimental and uses the same AppImage: add it with **Games > Add a Non-Steam Game to My Library**. It has **not been validated on Steam Deck hardware**, and it is not Steam Deck Verified. See [docs/LINUX.md](docs/LINUX.md) and [docs/LINUX_PARITY.md](docs/LINUX_PARITY.md).
 
-Verified limits on Linux in v0.1.6:
+Verified limits on Linux in v0.1.7:
 
 - Linux support is still experimental, and the Steam Deck has not been validated on physical hardware.
-- The guest keeps its 4:3 presentation, scaled to the window; there is no native True Ultrawide on Linux.
+- The Linux build shares the 64-bit host, the GPU meshes and the stable terrain of the Windows program, but this release has not been played on Linux: those paths are covered by headless tests, and the Vulkan pixel tests were run on Windows only.
 - The HD video presentation of the Windows host is in the Linux build (Vulkan) but has not been validated in play; the Software renderer plays the original videos with subtitles.
-- Real Vulkan GPU validation is not available in WSL; Software rendering is validated in the headless environment, and real desktops, GPUs, audio devices and controllers still need manual validation.
+- Real Vulkan GPU validation is not available in WSL (the Vulkan suites report SKIPPED there, which is not a pass); Software rendering is validated in the headless environment, and real desktops, GPUs, audio devices and controllers still need manual validation.
 
 ## Known limitations
 
@@ -434,10 +435,10 @@ Verified limits on Linux in v0.1.6:
 - No dedicated ultrawide HUD, no HDR, no vibration, no mods other than custom levels, no custom waypoints.
 - **Custom levels:** not every community level is supported, Ready is a scanner result, not a play-through, and Limited Compatibility levels play without what the port lacks. Some Trespasser CE features are not implemented ([Custom Levels](#custom-levels)); encrypted, multi-volume and RAR 1.5 archives must be extracted and imported as a folder.
 - Windows Vulkan is selectable but D3D11 is recommended.
-- The 64-bit Windows program built from the current source has not been validated in gameplay and does not yet match every feature of the v0.1.6 32-bit package ([X64_MIGRATION](docs/X64_MIGRATION.md)).
+- The 64-bit Windows program was played by the maintainer during development with Direct3D 11 and Vulkan; the items still marked pending in [X64_MIGRATION](docs/X64_MIGRATION.md#5-remaining-work-in-priority-order-pending) (for example HD videos and the 1.0.116 GPU software polygons in play) are not confirmed.
 - The Windows executable and updater are unsigned.
 
-See the [v0.1.6 release notes](docs/RELEASE_NOTES_v0.1.6.md#known-limitations), the [v0.1.5 release notes](docs/RELEASE_NOTES_v0.1.5.md#known-limitations), the [v0.1.4 release notes](docs/RELEASE_NOTES_v0.1.4.md#known-limitations), the [v0.1.3 release notes](docs/RELEASE_NOTES_v0.1.3.md#known-limitations), the [v0.1.2 release notes](docs/RELEASE_NOTES_v0.1.2.md#known-limitations), the [v0.1.1 release notes](docs/RELEASE_NOTES_v0.1.1.md#known-limitations) and the [v0.1.0 release notes](docs/RELEASE_NOTES_v0.1.0.md#known-issues-and-limitations) for the full list.
+See the [v0.1.7 release notes](docs/RELEASE_NOTES_v0.1.7.md#known-limitations), the [v0.1.6 release notes](docs/RELEASE_NOTES_v0.1.6.md#known-limitations), the [v0.1.5 release notes](docs/RELEASE_NOTES_v0.1.5.md#known-limitations), the [v0.1.4 release notes](docs/RELEASE_NOTES_v0.1.4.md#known-limitations), the [v0.1.3 release notes](docs/RELEASE_NOTES_v0.1.3.md#known-limitations), the [v0.1.2 release notes](docs/RELEASE_NOTES_v0.1.2.md#known-limitations), the [v0.1.1 release notes](docs/RELEASE_NOTES_v0.1.1.md#known-limitations) and the [v0.1.0 release notes](docs/RELEASE_NOTES_v0.1.0.md#known-issues-and-limitations) for the full list.
 
 ## Bug reports
 
@@ -445,20 +446,24 @@ Use the launcher's **Bug Report** page: describe the problem, choose a log and p
 
 ## Downloads
 
-Get the published release files from the [latest release](https://github.com/saulob/jurassic-park-trespasser-recomp/releases/latest) page. The published v0.1.6 Windows package is x86; the Linux build is x86_64.
+Get the published release files from the [latest release](https://github.com/saulob/jurassic-park-trespasser-recomp/releases/latest) page. From v0.1.7 the Windows package is x64; the Linux build is x86_64.
 
-v0.1.6 release assets:
+v0.1.7 release assets:
 
 | Platform | File | Checksum |
 |---|---|---|
-| Windows 10 / 11 | `JurassicParkTrespasserRecompiled-v0.1.6-windows-x86.zip` | `JurassicParkTrespasserRecompiled-v0.1.6-windows-x86.zip.sha256` |
-| Linux x86_64 / Steam Deck (experimental) | `JurassicParkTrespasserRecompiled-v0.1.6-x86_64.AppImage` | `JurassicParkTrespasserRecompiled-v0.1.6-x86_64.AppImage.sha256` |
+| Windows 10 (1903+) / 11, 64-bit | `JurassicParkTrespasserRecompiled-v0.1.7-windows-x64.zip` | `JurassicParkTrespasserRecompiled-v0.1.7-windows-x64.zip.sha256` |
+| Linux x86_64 / Steam Deck (experimental) | `JurassicParkTrespasserRecompiled-v0.1.7-x86_64.AppImage` | `JurassicParkTrespasserRecompiled-v0.1.7-x86_64.AppImage.sha256` |
+
+The release also carries `JurassicParkTrespasserRecompiled-v0.1.7-windows-x86.zip`: the same 64-bit ZIP, byte for byte, under the name the updater of the 32-bit releases asks for. Download the `windows-x64` file for a new installation.
 
 No game files are in the downloads.
 
 ## Security
 
-SHA-256 checksums for v0.1.6 are published alongside the release artifacts; the per-file table is in the [v0.1.6 release notes](docs/RELEASE_NOTES_v0.1.6.md#checksums). The four final v0.1.6 files (the Windows ZIP, `trespasser_recomp.exe`, `trg-updater.exe` and the Linux AppImage) were checked on VirusTotal by the maintainer and passed: [ZIP](https://www.virustotal.com/gui/file/7bd0560e35e15d81d35813b4850732953405210cf9eb02d4fc3379a1b5f228d3), [EXE](https://www.virustotal.com/gui/file/defada189a0bf426e828db80eb75acb6f92c48d3c02988ed6dcefdbb3392b00b), [updater](https://www.virustotal.com/gui/file/65c2ad96070e8a7952bf6da4ddb79b7f7c43ccd3a87b6d287e6721c4a5ce2472), [AppImage](https://www.virustotal.com/gui/file/24fd35d726787e0b6630ed553b054a81a9d47a431b8b13ef5ff05a9a0d50d6e0). A clean scan is an additional verification step, not an absolute guarantee of safety: verify the SHA-256 values before running a file, and download only from this repository's Releases page. Earlier builds prepared for v0.1.6 were never published; see [RELEASE_SECURITY](docs/RELEASE_SECURITY.md#v016-antivirus-investigation).
+SHA-256 checksums for v0.1.7 are published alongside the release artifacts; the per-file table is in the [v0.1.7 release notes](docs/RELEASE_NOTES_v0.1.7.md#checksums), completed once the final files are built.
+
+For **v0.1.6**, the per-file table is in the [v0.1.6 release notes](docs/RELEASE_NOTES_v0.1.6.md#checksums). The four final v0.1.6 files (the Windows ZIP, `trespasser_recomp.exe`, `trg-updater.exe` and the Linux AppImage) were checked on VirusTotal by the maintainer and passed: [ZIP](https://www.virustotal.com/gui/file/7bd0560e35e15d81d35813b4850732953405210cf9eb02d4fc3379a1b5f228d3), [EXE](https://www.virustotal.com/gui/file/defada189a0bf426e828db80eb75acb6f92c48d3c02988ed6dcefdbb3392b00b), [updater](https://www.virustotal.com/gui/file/65c2ad96070e8a7952bf6da4ddb79b7f7c43ccd3a87b6d287e6721c4a5ce2472), [AppImage](https://www.virustotal.com/gui/file/24fd35d726787e0b6630ed553b054a81a9d47a431b8b13ef5ff05a9a0d50d6e0). A clean scan is an additional verification step, not an absolute guarantee of safety: verify the SHA-256 values before running a file, and download only from this repository's Releases page. Earlier builds prepared for v0.1.6 were never published; see [RELEASE_SECURITY](docs/RELEASE_SECURITY.md#v016-antivirus-investigation).
 
 For the published **v0.1.0** release, the four files (the Windows ZIP, `trespasser_recomp.exe`, `trg-updater.exe` and the Linux AppImage) were scanned on VirusTotal with no detections: [ZIP](https://www.virustotal.com/gui/file/4b677fb36519f63221ff25dffd5b5a50a250672db56658b07865810649bc1a36), [EXE](https://www.virustotal.com/gui/file/52b4dc10c9da024b1c10ef152615f1235d21301f9bcacf0d1d6f742f91c0d7fd), [updater](https://www.virustotal.com/gui/file/ba019e55a195d234c8f6b02e6f2bc2dc04aeb0df27ac3aa3570c29cb514c4be6), [AppImage](https://www.virustotal.com/gui/file/eb4e8d6308fa41407b503668e59536c387da654baf0ffa87bc88b2e4447856d9). A clean scan is an additional signal, not a guarantee of safety: verify the SHA-256 and download only from this repository. The full v0.1.0 table is in the [v0.1.0 release notes](docs/RELEASE_NOTES_v0.1.0.md#security-and-virustotal); See also [RELEASE_SECURITY](docs/RELEASE_SECURITY.md).
 
@@ -471,9 +476,9 @@ For the published **v0.1.0** release, the four files (the Windows ZIP, `trespass
   are project artifacts (`lifts\`); the original executables are development inputs only and are not required to
   install, build or play the recomp.
 - The host is one program, `trespasser_recomp.exe`, that carries every lift and runs the lifted C of the selected game
-  version in place of `.text`. Built from the current source it is 64-bit on Windows and Linux: the 32-bit game lives in
-  the host's own 4 GB window and its imports are served by the host. The published v0.1.6 Windows program is a 32-bit
-  host that maps the guest image at `0x00400000` and forwards its imports to the Windows DLLs.
+  version in place of `.text`. From v0.1.7 it is 64-bit on Windows and Linux: the 32-bit game lives in the host's own
+  4 GB window and its imports are served by the host. The Windows releases up to v0.1.6 were a 32-bit host that maps the
+  guest image at `0x00400000` and forwards its imports to the Windows DLLs; it remains buildable as a reference.
 - `SelfMod`, the self-patching rasteriser section, runs as lifted C in the 64-bit program and as the original machine
   code in the 32-bit one.
 

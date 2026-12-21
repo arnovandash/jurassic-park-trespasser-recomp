@@ -243,9 +243,32 @@ static void test_load_errors() {
     jpt_script_session_add_reference(s, "levels/X.SCN", "Door", "Door-00", 0);
     jpt_script_session_add_reference(s, "x.scn", "Ghost", "Box-00", 0);
     Begin(s, "x.scn", JPT_SCRIPT_BEGIN_NEW_GAME);
-    CHECK(!jpt_script_session_has_vm(s) && Contains("does not have: OnUse,Box-00 names the script class Ghost"));
+    CHECK(!jpt_script_session_has_vm(s) && Has("[script] level=x.scn vm=none result=refused error=its scripts need what the port does not have: OnUse"));
+    CHECK(Has("[script] level=x.scn warning: Box-00 names the script class Ghost, which no script of the package declares; the object goes without that script, as in Trespasser CE"));
     Begin(s, "y.scn", JPT_SCRIPT_BEGIN_NEW_GAME);
     CHECK(!Contains("level=y.scn"));
+    Close(s);
+
+    // As Trespasser CE: a name no class answers leaves that object without a script, and the level's other scripts run.
+    g_lines.clear();
+    s = Session({{"scripts/g.nut", "class Keeper extends GameScript { function OnLevelStart() { print(\"Keeper on\"); } }\n"}});
+    jpt_script_session_add_reference(s, "x.scn", "Gate-07", "Gate-07", 0);
+    jpt_script_session_add_reference(s, "x.scn", "Keeper", "Box-01", 0);
+    Begin(s, "x.scn", JPT_SCRIPT_BEGIN_NEW_GAME);
+    CHECK(jpt_script_session_has_vm(s) && !Contains("result=refused"));
+    CHECK(Has("[script] level=x.scn warning: Gate-07 names the script class Gate-07, which no script of the package declares; the object goes without that script, as in Trespasser CE"));
+    CHECK(Has("[script] level=x.scn warning: Box-01 names the script class Keeper, a game script, as its Script; the object goes without that script, as in Trespasser CE"));
+    jpt_script_level_ready(s, 1);
+    Steps(s, 1);
+    CHECK(Count(Print("Keeper on")) == 1);
+    Begin(s, "y.scn", JPT_SCRIPT_BEGIN_TRANSITION);
+    CHECK(!Contains("level=y.scn warning"));
+    Close(s);
+    g_lines.clear();
+    s = Session({{"scripts/g.nut", "class Keeper extends GameScript { function OnLevelStart() { print(\"Keeper on\"); } }\n"}, {"scripts/t.nut", "/* never closed\n"}});
+    jpt_script_session_add_reference(s, "x.scn", "Ghost", "Box-00", 0);
+    Begin(s, "x.scn", JPT_SCRIPT_BEGIN_NEW_GAME);
+    CHECK(jpt_script_session_has_vm(s) && Contains("Box-00 names the script class Ghost, which no script the port can read declares; scripts/t.nut") && !Contains("as in Trespasser CE"));
     Close(s);
 
     // A VM that cannot open within its memory limit is not there; the level goes on without it.

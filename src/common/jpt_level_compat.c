@@ -41,6 +41,8 @@ static const struct {
     { "README_NOT_FOLLOWED", JPT_ISSUE_UNCONFIRMED },
     { "TARGET_TAKEN", JPT_ISSUE_UNCONFIRMED },
     { "TEXTURE_UNUSABLE", JPT_ISSUE_UNCONFIRMED },
+    { "SCRIPT_UNRESOLVED", JPT_ISSUE_NOTE }, /* the package's own gap: the runtime does what Trespasser CE does with it */
+    { "SCRIPT_UNCONFIRMED", JPT_ISSUE_UNCONFIRMED },
 };
 
 static int listed(const char* name, const char* const* list, size_t count) {

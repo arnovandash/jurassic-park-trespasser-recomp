@@ -1,6 +1,7 @@
 # Native Windows AMD64 host
 
-Status: **the Windows product, not yet validated in gameplay and not yet at parity with the 32-bit releases.**
+Status: **the Windows product from v0.1.7 on.** The maintainer played it during development with Direct3D 11 and Vulkan
+on Windows; the items of section 5 that are still marked pending have not been confirmed in play.
 `tools\build.ps1` builds the native 64-bit `trespasser_recomp.exe` by default; it runs all three lifts with no WoW64, no
 native32 runtime and no x86 code. The 32-bit build (`-Arch x86`, native32), which the published releases up to v0.1.6
 ship, stays buildable as the reference until parity is reached and is then removed.
@@ -268,8 +269,9 @@ which answer the game got. The default budget stays at 96 MB.
 
 ## 5. Remaining work, in priority order **[pending]**
 
-1. **First manual gameplay test** of `build\cmake\clangcl-x64\bin\trespasser_recomp.exe`: launcher, menus, New Game,
-   a level, save and load, audio, input, Alt+Tab, exit, for each profile.
+1. **Manual gameplay coverage** **[partly done: the maintainer's development runs on Direct3D 11 and Vulkan]**: launcher,
+   menus, New Game, levels, input, Alt+Tab and exit. A play-through of each of the four profiles and of the Software
+   renderer is not recorded; all four profiles pass the headless boot tests.
 2. **Display parity**: native-resolution 2D and HUD as on x86 (see Display above), then manual checks of windowed,
    borderless, monitor choice, DPI scaling, mouse position, Alt+Tab and Alt+Enter.
 3. **Videos**: done for the build; manual playback check pending (intro, New Game, a custom level's video, Skip

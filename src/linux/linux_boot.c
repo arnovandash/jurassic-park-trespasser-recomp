@@ -20,6 +20,7 @@
 #include "jpt_lift_meta.h"
 #include "jpt_renderer.h"
 #include "jpt_vpath.h"
+#include "guest_features.h"
 #include "level_actions.h"
 #include "minimap_terrain.h"
 #include "stable_terrain.h"
@@ -66,6 +67,11 @@ static void world_loaded(const char* path, const jpt_groff_t* world, const uint8
     minimap_terrain_world_loaded(path, world, bytes, size);
     stable_terrain_world_loaded(path, world);
     level_actions_world_loaded(world);
+}
+
+static void level_ready(const char* scene, unsigned generation, int ok) {
+    minimap_terrain_level_ready(scene, generation, ok);
+    ce_particles_level_ready(ok);
 }
 
 static void log_frame_line(const char* line) { lx_log("perf", "%s", line); }
@@ -353,7 +359,7 @@ lx_boot_status_t lx_boot_headless(const lx_boot_options_t* o, lx_boot_result_t* 
     lx_spine_init(image->main, image->selfmod);
     minimap_terrain_set_cache_dir(cache_dir);
     jpt_level_world_set_loaded(world_loaded);
-    jpt_session_set_level_ready(minimap_terrain_level_ready);
+    jpt_session_set_level_ready(level_ready);
     if (o->use_features) lx_lift_register_overrides(image->lift);
     lx_features_lifted_kernels(o->lifted_kernels);
     lx_features_lift_calls(jpt_gsub_by_lift);

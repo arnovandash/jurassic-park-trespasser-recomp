@@ -122,19 +122,18 @@ SettingMeaning Limited(const Row& row, const IniEntry& entry) {
     return meaning;
 }
 
-// Optional AI activities: 13 is ActDie and 15 ActJump, the two the port has. Other bits keep the original warning.
+// EnableAiActivityEx: 13 is ActDie, 15 ActJump; the other bits Trespasser CE acts on are its extended activities.
 SettingMeaning AiActivities(const Row& row, SettingFile file, const std::string& path, const IniEntry& entry) {
-    constexpr unsigned long long kSupported = JPT_AI_ACT_DIE | JPT_AI_ACT_JUMP;
-    long long value = 0;
+    unsigned long long value = 0;
     const size_t slash = path.rfind('/');
-    if (!ParseIniInt(entry.value, value)) return {SettingUse::kInvalid, "", "", "not a bit mask"};
-    if (!value) return {SettingUse::kBuiltIn, "", "", "off, as in the original game"};
+    if (!ParseAiActivityMask(entry.value, value)) return {SettingUse::kInvalid, "", "", "not a bit mask"};
+    if (!(value & JPT_AI_ACT_CE)) return {SettingUse::kBuiltIn, "", "", "off, as in the original game"};
     if (file != SettingFile::kTrespasserIni || !SameText(entry.section, row.note))
         return {SettingUse::kIneffective, "", "", "Trespasser CE does not read it here"};
     if (!SameText(slash == std::string::npos ? path : path.substr(slash + 1), "trespasser.ini"))
         return {SettingUse::kRecommended, "", "", "in a settings file that the player may take over by hand"};
-    if ((static_cast<unsigned long long>(value) & ~kSupported) == 0) return {SettingUse::kBuiltIn, "", "", "ActJump and ActDie only"};
-    return {SettingUse::kRequired, row.setting, "", "the other AI activities are not in this port"};
+    if (!(value & JPT_AI_ACT_CE & ~(JPT_AI_ACT_DIE | JPT_AI_ACT_JUMP))) return {SettingUse::kBuiltIn, "", "", "ActJump and ActDie only"};
+    return {SettingUse::kRequired, row.setting, "", "Trespasser CE's extended AI activities"};
 }
 
 // Trespasser CE reads these in its own settings file alone, trespasser.ini beside the program.
@@ -190,6 +189,17 @@ const char* SettingUseName(SettingUse use) {
     case SettingUse::kUnknown: break;
     }
     return "unknown";
+}
+
+bool ParseAiActivityMask(const std::string& text, unsigned long long& mask) {
+    const std::string trimmed = TrimText(text);
+    char* end = nullptr;
+    if (trimmed.empty()) return false;
+    const int base = trimmed.size() > 1 && (trimmed[1] == 'x' || trimmed[1] == 'X') ? 16 : 10;
+    const long long value = std::strtoll(trimmed.c_str(), &end, base);
+    if (*end) return false;
+    mask = static_cast<unsigned long long>(value);
+    return true;
 }
 
 bool IsStructuralSetting(SettingFile file, const IniEntry& entry) {

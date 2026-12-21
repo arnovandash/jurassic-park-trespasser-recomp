@@ -376,15 +376,31 @@ void TestReadyRule() {
         return files + Files{{"scripts/door.nut", "class Door extends CInstance { function OnUse(b) { return true; } }\n"}};
     }(), "UNSUPPORTED_FEATURE CE_SCRIPT_API"));
     // A world that names a script class the package has no script for, or only outside a scripts folder, as CE would not load it.
-    CHECK(limited("Scriptless", [] {
+    // Trespasser CE leaves that object without the script, and so does the port: the level is READY and the launcher warns of it.
+    const auto named = [](const char* stem, const char* script) {
         WorldShape shape;
-        shape.terrain = "bare";
-        shape.meshes.push_back({"Crate-00", "Map\\bare\\crate.bmp"});
-        shape.scripted = {{"Door-00", "Door"}};
-        Files files = Level("bare");
+        shape.terrain = stem;
+        shape.meshes.push_back({"Crate-00", std::string("Map\\") + stem + "\\crate.bmp"});
+        shape.scripted = {{"Door-00", script}};
+        Files files = Level(stem);
         files[1].second = MakeWorld(shape);
-        return files + Files{{"door.nut", "class Door extends CInstance {}\n"}};
-    }(), "UNSUPPORTED_FEATURE CE_SCRIPTS"));
+        return files;
+    };
+    {
+        const ImportResult r = Import(user, "Scriptless", named("bare", "Door") + Files{{"door.nut", "class Door extends CInstance {}\n"}}, game);
+        CHECK(r.ok() && r.levels == 1 && r.limited == 0 && Logged(r.log, "info: SCRIPT_UNRESOLVED bare.scn") && Logged(r.log, "class: READY") && Logged(r.log, "compatibility: ready"));
+        bool silent = false;
+        for (const LevelPackage& package : ListLevelPackages(user, game))
+            for (const LevelScene& scene : package.scenes) {
+                if (package.id != r.package) continue;
+                const bool logged = std::any_of(scene.issues.begin(), scene.issues.end(), [](const LevelIssue& i) { return i.code == "SCRIPT_UNRESOLVED" && !i.blocks() && i.detail.find("Door-00 names the script class Door") != std::string::npos; });
+                silent = scene.playable() && ReasonsOf(scene).empty() && logged;
+            }
+        CHECK(silent);
+    }
+    // The same reference beside a script the port cannot read, or one that declares the class out of the scanner's sight, is no gap of the package.
+    CHECK(limited("Unread script", named("torn", "Door") + Files{{"scripts/open.nut", "/* never closed\nclass Door extends CInstance {}\n"}}, "SCRIPT_UNCONFIRMED torn.scn"));
+    CHECK(limited("Assigned class", named("late", "Door") + Files{{"scripts/late.nut", "Door <- class extends CInstance {}\n"}}, "UNSUPPORTED_FEATURE CE_SCRIPTS"));
     CHECK(limited("Action", [] {
         WorldShape shape;
         shape.terrain = "act";
@@ -427,7 +443,8 @@ void TestReadyRule() {
                                                        {"menu/end.ddf", "BACKGROUND 0 0 320 200 \"\"\n"},
                                                        {"scripts/end.nut", "class End extends GameScript { function OnLevelStart() { TP_Engine.SignalGameCompleted(); } }\n"}},
                 "config_end_game_ddf_missing"));
-    CHECK(limited("EngineFile", Level("set") + Files{{"trespasser.ini", "[Game]\nEnableAiActivityEx=-1\n"}}, "UNSUPPORTED_FEATURE CE_EXTENDED_AI"));
+    CHECK(all_ready("ExtendedAi", Level("set") + Files{{"trespasser.ini", "[Game]\nEnableAiActivityEx=-1\n"}}));
+    CHECK(limited("EngineFile", Level("set") + Files{{"trespasser.ini", "[Game]\nEnableAiActivityEx=-1\nMaxAiActivateOnRenderDist=40\n"}}, "UNSUPPORTED_FEATURE CE_AI_ACTIVATE_DISTANCE"));
     const Files atx = {{"readme.txt", "This level requires ATX."}};
     CHECK(!refused("AtxRequired", Level("atx") + atx, ImportStatus::kNotSupported, ""));
     CHECK(limited("AtxJumps", Level("atx") + atx + Files{{"MAPS/JMP/atx.ini", "[General]\nPush=65\n"}}, "UNSUPPORTED_FEATURE ATX_JUMPS"));

@@ -10,6 +10,7 @@
 #include "jpt_content_exclusion.h"
 #include "jpt_fs.h"
 #include "jpt_level_compat.h"
+#include "jpt_level_features.h"
 #include "jpt_l10n.h"
 #include "jpt_scene.h"
 #include "jpt_szdd.h"
@@ -125,7 +126,8 @@ static int s_end_count;
 static unsigned s_serial;
 static char s_ending_ddf[JPT_CUSTOM_LEVEL_PATH_MAX];
 static char s_endgame_name[64];
-static unsigned s_ai_activities;
+static unsigned long long s_ai_activities;
+static unsigned s_wood_sap;
 static jpt_level_rain_t s_rain;
 
 static unsigned bit(jpt_level_cap_t cap) { return 1u << cap; }
@@ -204,6 +206,7 @@ void jpt_custom_level_deactivate(void) {
     s_ending_ddf[0] = 0;
     s_endgame_name[0] = 0;
     s_ai_activities = 0;
+    s_wood_sap = 0;
     jpt_custom_level_rain_defaults(&s_rain);
     for (int i = 0; ended && i < s_end_count; i++) s_ends[i]();
     for (int i = 0; i < C.count; i++) free(C.files[i]);
@@ -503,7 +506,9 @@ static void map_line(const char* kind, char* rest) {
     } else if (!strcmp(kind, "endgame") && a && !strchr(a, '/') && !strchr(a, '\\') && strlen(a) < sizeof s_endgame_name) {
         snprintf(s_endgame_name, sizeof s_endgame_name, "%s", a);
     } else if (!strcmp(kind, "aiex") && a) {
-        s_ai_activities = (unsigned)strtoul(a, NULL, 10);
+        s_ai_activities = strtoull(a, NULL, 10) & JPT_AI_ACT_CE;
+    } else if (!strcmp(kind, "woodsap") && a) {
+        s_wood_sap = (unsigned)strtoul(a, NULL, 10) & JPT_WOOD_SAP_PARTICLES;
     } else if (!strcmp(kind, "set") && a && b && setting_cap(a) != JPT_LEVEL_CAPS && C.setting_count < SETTINGS_MAX) {
         C.map_caps |= bit(setting_cap(a));
         C.settings[C.setting_count][0] = a;
@@ -968,7 +973,8 @@ int jpt_custom_level_play_video(const char* data_relative) {
 
 const char* jpt_custom_level_end_game_name(void) { return s_endgame_name; }
 
-unsigned jpt_custom_level_ai_activities(void) { return s_ai_activities; }
+unsigned long long jpt_custom_level_ai_activities(void) { return s_ai_activities; }
+unsigned jpt_custom_level_wood_sap(void) { return C.active ? s_wood_sap : 0; }
 
 int jpt_custom_level_begin_ending(const char* name) {
     size_t n = name ? strlen(name) : 0;

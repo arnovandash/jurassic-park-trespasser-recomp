@@ -333,6 +333,34 @@
    "via": "hash",
    "where": "src/host/active_ai.c:59"
   },
+  "0041A720": {
+   "class": "identical",
+   "to": "0060EC40",
+   "function": "0041A720",
+   "via": "hash",
+   "where": "src/host/ai_activities.c:26"
+  },
+  "0041A760": {
+   "class": "identical",
+   "to": "0060EC80",
+   "function": "0041A760",
+   "via": "hash",
+   "where": "src/host/ai_activities.c:27"
+  },
+  "0041A890": {
+   "class": "identical",
+   "to": "0060EDB0",
+   "function": "0041A890",
+   "via": "hash",
+   "where": "src/host/ai_activities.c:28"
+  },
+  "0041A8D0": {
+   "class": "identical",
+   "to": "0060EDF0",
+   "function": "0041A8D0",
+   "via": "hash",
+   "where": "src/host/ai_activities.c:29"
+  },
   "0041AD50": {
    "class": "identical",
    "to": "004233A0",
@@ -387,14 +415,14 @@
    "to": "006129EB",
    "function": "00420750",
    "via": "hash",
-   "where": "src/host/ai_activities.c:375"
+   "where": "src/host/ai_activities.c:1025"
   },
   "00421000": {
    "class": "identical",
    "to": "00612BE0",
    "function": "00421000",
    "via": "hash",
-   "where": "src/host/ai_activities.c:14"
+   "where": "src/host/ai_activities.c:22"
   },
   "00421080": {
    "class": "identical",
@@ -431,12 +459,26 @@
    "via": "hash",
    "where": "src/host/active_ai.c:46"
   },
+  "00422610": {
+   "class": "identical",
+   "to": "00613D90",
+   "function": "00422610",
+   "via": "hash",
+   "where": "src/host/ai_activities.c:30"
+  },
   "00422650": {
    "class": "identical",
    "to": "00613DD0",
    "function": "00422650",
    "via": "hash",
    "where": "src/host/active_ai.c:58"
+  },
+  "004226E0": {
+   "class": "identical",
+   "to": "00613E60",
+   "function": "004226E0",
+   "via": "hash",
+   "where": "src/host/ai_activities.c:31"
   },
   "004233D0": {
    "class": "identical",
@@ -457,7 +499,70 @@
    "to": "006230B0",
    "function": "0042C460",
    "via": "hash",
-   "where": "src/host/ai_activities.c:15"
+   "where": "src/host/ai_activities.c:23"
+  },
+  "0042C550": {
+   "class": "identical",
+   "to": "006231A0",
+   "function": "0042C550",
+   "via": "hash",
+   "where": "src/host/ai_activities.c:32"
+  },
+  "0042CBB0": {
+   "class": "identical",
+   "to": "00619980",
+   "function": "0042CBB0",
+   "via": "hash",
+   "where": "src/host/ai_activities.c:24"
+  },
+  "0042D6E0": {
+   "class": "identical",
+   "to": "0061A4B0",
+   "function": "0042D6E0",
+   "via": "hash",
+   "where": "src/host/ai_activities.c:33"
+  },
+  "0042D7E0": {
+   "class": "identical",
+   "to": "0061A5B0",
+   "function": "0042D7E0",
+   "via": "hash",
+   "where": "src/host/ai_activities.c:34"
+  },
+  "0042D9F0": {
+   "class": "identical",
+   "to": "0061A7C0",
+   "function": "0042D9F0",
+   "via": "hash",
+   "where": "src/host/ai_activities.c:35"
+  },
+  "0042DB00": {
+   "class": "identical",
+   "to": "0061A8D0",
+   "function": "0042DB00",
+   "via": "hash",
+   "where": "src/host/ai_activities.c:36"
+  },
+  "0042DE30": {
+   "class": "identical",
+   "to": "0061AC00",
+   "function": "0042DE30",
+   "via": "call",
+   "where": "src/host/ai_activities.c:37"
+  },
+  "0042E100": {
+   "class": "identical",
+   "to": "0061AEB0",
+   "function": "0042E100",
+   "via": "hash",
+   "where": "src/host/ai_activities.c:38"
+  },
+  "0042E300": {
+   "class": "identical",
+   "to": "0061B0B0",
+   "function": "0042E300",
+   "via": "hash",
+   "where": "src/host/ai_activities.c:39"
   },
   "004329A0": {
    "class": "identical",
@@ -492,7 +597,7 @@
    "to": "00421AE0",
    "function": "0043DA80",
    "via": "hash",
-   "where": "src/host/level_actions.c:41"
+   "where": "src/host/ce_particles.c:9"
   },
   "00441D1D": {
    "class": "identical",
@@ -879,7 +984,7 @@
    "to": "0047B9A0",
    "function": "0049CE90",
    "via": "hash",
-   "where": "src/host/main.c:919"
+   "where": "src/host/main.c:924"
   },
   "0049E530": {
    "class": "identical",
@@ -1547,21 +1652,7 @@
    "to": "0054FAF0",
    "function": "00569A20",
    "via": "call",
-   "where": "src/host/gpu_polygons.c:33"
-  },
-  "005705D0": {
-   "class": "identical",
-   "to": "005566A0",
-   "function": "005705D0",
-   "via": "hash",
-   "where": "src/host/host_policy.c:478"
-  },
-  "00572560": {
-   "class": "identical",
-   "to": "00558630",
-   "function": "00572560",
-   "via": "hash",
-   "where": "src/host/host_policy.c:478"
+   "where": "src/host/gpu_polygons.c:32"
   },
   "0057B7B0": {
    "class": "identical",
@@ -1577,26 +1668,12 @@
    "via": "hash",
    "where": "src/host/cpu_polygons.c:37"
   },
-  "005C0DE0": {
+  "005F5CE0": {
    "class": "identical",
-   "to": "005A6EB0",
-   "function": "005C0DE0",
+   "to": "005DC9F0",
+   "function": "005F5CE0",
    "via": "hash",
-   "where": "src/host/host_policy.c:478"
-  },
-  "005C3E00": {
-   "class": "identical",
-   "to": "005A9ED0",
-   "function": "005C3E00",
-   "via": "hash",
-   "where": "src/host/host_policy.c:478"
-  },
-  "005C4930": {
-   "class": "identical",
-   "to": "005AAA00",
-   "function": "005C4930",
-   "via": "hash",
-   "where": "src/host/host_policy.c:478"
+   "where": "src/host/ai_activities.c:25"
   },
   "005F6100": {
    "class": "identical",
@@ -1738,12 +1815,33 @@
    "via": "hash",
    "where": "src/host/script_engine.c:24"
   },
+  "00622800": {
+   "class": "identical",
+   "to": "00608DD0",
+   "function": "00622800",
+   "via": "hash",
+   "where": "src/host/ce_particles.c:10"
+  },
+  "00622880": {
+   "class": "identical",
+   "to": "00608E50",
+   "function": "00622880",
+   "via": "hash",
+   "where": "src/host/ce_particles.c:11"
+  },
   "006230F0": {
    "class": "identical",
    "to": "006096C0",
    "function": "006230F0",
    "via": "hash",
    "where": "src/host/level_actions.c:42"
+  },
+  "00623830": {
+   "class": "identical",
+   "to": "00609E00",
+   "function": "00623830",
+   "via": "hash",
+   "where": "src/host/ce_particles.c:12"
   },
   "006264D0": {
    "class": "identical",
@@ -1806,7 +1904,7 @@
    "to": "0063F020",
    "function": "0063D020",
    "via": "hash",
-   "where": "src/host/gpu_polygons.c:28"
+   "where": "src/host/gpu_polygons.c:27"
   },
   "0063DA50": {
    "class": "identical",
@@ -1822,20 +1920,12 @@
    "via": "hash",
    "where": "src/host/bump_spans.h:11"
   },
-  "0063DE90": {
-   "class": "decided",
-   "category": "PROVED_CHANGED_EQUIVALENT",
-   "evidence": "polygon span: every instruction identical in the first 0x600 bytes; only the addresses of its globals and of its own patched slots differ",
-   "was": "candidate",
-   "to": "0063FE90",
-   "where": "src/host/host_policy.c:495"
-  },
   "0063E900": {
    "class": "identical",
    "to": "00640900",
    "function": "0063E900",
    "via": "hash",
-   "where": "src/host/gpu_polygons.c:32"
+   "where": "src/host/gpu_polygons.c:31"
   },
   "0063F360": {
    "class": "identical",
@@ -1856,7 +1946,7 @@
    "to": "006422F0",
    "function": "006402F0",
    "via": "hash",
-   "where": "src/host/gpu_polygons.c:29"
+   "where": "src/host/gpu_polygons.c:28"
   },
   "00640FE0": {
    "class": "identical",
@@ -1935,7 +2025,7 @@
    "class": "data",
    "to": "00647C34",
    "votes": 7519,
-   "where": "src/host/gpu_polygons.c:19"
+   "where": "src/host/gpu_polygons.c:18"
   },
   "00645C3C": {
    "class": "data",
@@ -2063,11 +2153,35 @@
    "votes": 1603,
    "where": "src/host/lift_regions.c:356"
   },
+  "00647684": {
+   "class": "data",
+   "to": "00651A50",
+   "votes": 35002,
+   "where": "src/host/ai_activities.c:20"
+  },
+  "006476B8": {
+   "class": "data",
+   "to": "00651A84",
+   "votes": 35007,
+   "where": "src/host/ai_activities.c:19"
+  },
+  "00647720": {
+   "class": "data",
+   "to": "00651AEC",
+   "votes": 35001,
+   "where": "src/host/ai_activities.c:21"
+  },
   "00647A30": {
    "class": "data",
    "to": "0064E428",
    "votes": 55,
    "where": "src/host/geometry_kernels.c:26"
+  },
+  "00647AAC": {
+   "class": "data",
+   "to": "00651CAC",
+   "votes": 35001,
+   "where": "src/host/ai_activities.c:17"
   },
   "00647B54": {
    "class": "data",
@@ -2085,7 +2199,13 @@
    "class": "data",
    "to": "00652110",
    "votes": 35001,
-   "where": "src/host/ai_activities.c:13"
+   "where": "src/host/ai_activities.c:16"
+  },
+  "00648090": {
+   "class": "data",
+   "to": "00652230",
+   "votes": 35001,
+   "where": "src/host/ai_activities.c:18"
   },
   "0064A274": {
    "class": "data",
@@ -2127,13 +2247,13 @@
    "class": "data",
    "to": "0064C490",
    "votes": 35006,
-   "where": "src/host/host_policy.h:495"
+   "where": "src/host/host_policy.h:499"
   },
   "0064B3C8": {
    "class": "data",
    "to": "0064C62C",
    "votes": 35002,
-   "where": "src/host/host_policy.h:492"
+   "where": "src/host/host_policy.h:496"
   },
   "0064B990": {
    "class": "data",
@@ -2169,19 +2289,19 @@
    "class": "data",
    "to": "0064DDA8",
    "votes": 35003,
-   "where": "src/host/host_policy.h:493"
+   "where": "src/host/host_policy.h:497"
   },
   "0064CC54": {
    "class": "data",
    "to": "0064DF10",
    "votes": 35002,
-   "where": "src/host/host_policy.h:494"
+   "where": "src/host/host_policy.h:498"
   },
   "0064CEA8": {
    "class": "data",
    "to": "0064E164",
    "votes": 35002,
-   "where": "src/host/host_policy.h:496"
+   "where": "src/host/host_policy.h:500"
   },
   "0064D644": {
    "class": "data",
@@ -2235,13 +2355,13 @@
    "class": "data",
    "to": "0064F9E8",
    "votes": 94,
-   "where": "src/host/gpu_polygons.c:44"
+   "where": "src/host/gpu_polygons.c:43"
   },
   "0064E708": {
    "class": "data",
    "to": "0064FA18",
    "votes": 150,
-   "where": "src/host/gpu_polygons.c:18"
+   "where": "src/host/lift_regions.c:387"
   },
   "0064E70C": {
    "class": "data",
@@ -2433,7 +2553,7 @@
    "class": "data",
    "to": "0066AC48",
    "votes": 2455,
-   "where": "src/host/gpu_polygons.c:50"
+   "where": "src/host/gpu_polygons.c:49"
   },
   "006699F8": {
    "class": "data",
@@ -2445,7 +2565,7 @@
    "class": "data",
    "to": "0066AC54",
    "votes": 2774,
-   "where": "src/host/gpu_polygons.c:45"
+   "where": "src/host/gpu_polygons.c:44"
   },
   "00669B90": {
    "class": "data",
@@ -2875,7 +2995,7 @@
    "class": "data",
    "to": "006D388A",
    "votes": 4,
-   "where": "src/host/stable_terrain.c:27"
+   "where": "src/host/stable_terrain.c:23"
   },
   "006D0F1C": {
    "class": "data",
@@ -2953,7 +3073,7 @@
    "class": "data",
    "to": "006D4A7C",
    "votes": 106,
-   "where": "src/host/stable_terrain.c:40"
+   "where": "src/host/stable_terrain.c:36"
   },
   "006D2224": {
    "class": "data",
@@ -3007,7 +3127,7 @@
    "class": "data",
    "to": "0073588C",
    "votes": 6,
-   "where": "src/host/host_policy.c:601"
+   "where": "src/host/host_policy.c:611"
   },
   "00732F2C": {
    "class": "data",
@@ -3031,7 +3151,7 @@
    "class": "data",
    "to": "007358BC",
    "votes": 3,
-   "where": "src/host/host_policy.c:599"
+   "where": "src/host/host_policy.c:609"
   },
   "00737190": {
    "class": "data",
@@ -3049,43 +3169,43 @@
    "class": "data",
    "to": "00739D48",
    "votes": 2736,
-   "where": "src/host/gpu_polygons.c:53"
+   "where": "src/host/gpu_polygons.c:52"
   },
   "007373E4": {
    "class": "data",
    "to": "00739D54",
    "votes": 2804,
-   "where": "src/host/gpu_polygons.c:54"
+   "where": "src/host/gpu_polygons.c:53"
   },
   "007373EC": {
    "class": "data",
    "to": "00739D5C",
    "votes": 2514,
-   "where": "src/host/gpu_polygons.c:35"
+   "where": "src/host/gpu_polygons.c:34"
   },
   "00737408": {
    "class": "data",
    "to": "00739D78",
    "votes": 666,
-   "where": "src/host/gpu_polygons.c:42"
+   "where": "src/host/gpu_polygons.c:41"
   },
   "00737410": {
    "class": "data",
    "to": "00739D80",
    "votes": 269,
-   "where": "src/host/gpu_polygons.c:38"
+   "where": "src/host/gpu_polygons.c:37"
   },
   "00737428": {
    "class": "data",
    "to": "00739D98",
    "votes": 2804,
-   "where": "src/host/gpu_polygons.c:55"
+   "where": "src/host/gpu_polygons.c:54"
   },
   "00737430": {
    "class": "data",
    "to": "00739DA0",
    "votes": 2736,
-   "where": "src/host/gpu_polygons.c:52"
+   "where": "src/host/gpu_polygons.c:51"
   },
   "00737438": {
    "class": "data",
@@ -3109,7 +3229,7 @@
    "class": "data",
    "to": "0073A7F8",
    "votes": 440,
-   "where": "src/host/gpu_polygons.c:39"
+   "where": "src/host/gpu_polygons.c:38"
   },
   "00737E90": {
    "class": "data",
@@ -3127,7 +3247,7 @@
    "class": "data",
    "to": "0073A808",
    "votes": 254,
-   "where": "src/host/gpu_polygons.c:37"
+   "where": "src/host/gpu_polygons.c:36"
   },
   "00737EA0": {
    "class": "data",
@@ -3157,13 +3277,13 @@
    "class": "data",
    "to": "0073A824",
    "votes": 2804,
-   "where": "src/host/gpu_polygons.c:56"
+   "where": "src/host/gpu_polygons.c:55"
   },
   "00737EBC": {
    "class": "data",
    "to": "0073A82C",
    "votes": 702,
-   "where": "src/host/gpu_polygons.c:43"
+   "where": "src/host/gpu_polygons.c:42"
   },
   "00737EC0": {
    "class": "data",
@@ -3181,7 +3301,7 @@
    "class": "data",
    "to": "0073A84C",
    "votes": 2736,
-   "where": "src/host/gpu_polygons.c:51"
+   "where": "src/host/gpu_polygons.c:50"
   },
   "00737EEC": {
    "class": "data",
@@ -3193,13 +3313,13 @@
    "class": "data",
    "to": "0073A870",
    "votes": 392,
-   "where": "src/host/gpu_polygons.c:40"
+   "where": "src/host/gpu_polygons.c:39"
   },
   "00737F04": {
    "class": "data",
    "to": "0073A874",
    "votes": 786,
-   "where": "src/host/gpu_polygons.c:34"
+   "where": "src/host/gpu_polygons.c:33"
   },
   "00737F34": {
    "class": "data",
@@ -3211,7 +3331,7 @@
    "class": "data",
    "to": "0073A8D4",
    "votes": 424,
-   "where": "src/host/gpu_polygons.c:41"
+   "where": "src/host/gpu_polygons.c:40"
   },
   "00737F68": {
    "class": "data",
@@ -3502,6 +3622,12 @@
    "to": "00743018",
    "votes": 22,
    "where": "src/host/texhw_guest.c:53"
+  },
+  "007408B0": {
+   "class": "data",
+   "to": "00743220",
+   "votes": 32,
+   "where": "src/host/ce_particles.c:13"
   },
   "007410F8": {
    "class": "data",

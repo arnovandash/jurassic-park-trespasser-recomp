@@ -484,16 +484,25 @@ LevelPlan PlanLevel(const std::vector<FileInfo>& files, const std::string& scene
         }
         if (!ref.object.empty()) it->second.push_back(ref.object);
     }
+    const auto unread = std::find_if(files.begin(), files.end(), [](const FileInfo& f) { return !f.problem.empty(); });
     for (const auto& [key, objects] : named) {
         const bool action = key[0] == '1';
         const std::string name = key.substr(1);
         const Kind kind = index.KindOf(name);
         const std::string who = objects.empty() ? std::string("an object") : objects.front();
-        if (!index.Find(name))
-            plan.problems.push_back((action ? "an action 99 of " : "") + who + " names the script class " + name + ", which no script of the package declares");
+        const std::string names = (action ? "an action 99 of " : "") + who + " names the script class " + name;
+        const auto declared = index.declares.find(name);
+        if (!index.Find(name) && declared != index.declares.end())
+            plan.problems.push_back(names + ", which " + files[declared->second].path + " declares in a way the port does not read");
+        else if (!index.Find(name) && unread != files.end())
+            plan.unconfirmed.push_back(names + ", which no script the port can read declares; " + unread->path + ": " + unread->problem);
+        else if (!index.Find(name))
+            plan.unresolved.push_back(names + ", which no script of the package declares");
+        else if (kind == Kind::kUnknown)
+            plan.problems.push_back(who + " names the script class " + name + ", a class of no CE kind, as its " + (action ? "ScriptAT" : "Script"));
         else if (kind != (action ? Kind::kAction : Kind::kInstance))
-            plan.problems.push_back(who + " names the script class " + name + ", " + (kind == Kind::kUnknown ? "a class of no CE kind" : (kind == Kind::kGame || kind == Kind::kLevel ? "a " : "an ") + std::string(KindName(kind)) + " script") +
-                                    ", as its " + (action ? "ScriptAT" : "Script"));
+            plan.unresolved.push_back(who + " names the script class " + name + ", " + (kind == Kind::kGame || kind == Kind::kLevel ? "a " : "an ") + KindName(kind) +
+                                      " script, as its " + (action ? "ScriptAT" : "Script"));
         else
             add(name, kind, objects);
     }

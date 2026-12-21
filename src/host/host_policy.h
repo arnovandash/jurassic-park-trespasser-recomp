@@ -284,6 +284,7 @@ const char* readback_reason_name(readback_reason_t reason);
  * the hardware. */
 #define LOCK_CALLER_BEGIN_FRAME GVA(0x0055F1D0)
 #define LOCK_CALLER_FLUSH_BATCH GVA(0x00555AB0)
+int lock_touches_no_pixel(uint32_t caller);
 
 /* The gameplay text overlay's draws (0x0050EAF0, one line 0x0050E830): GetDC, then aliased TextOutA only (the host
  * makes their font non-antialiased), so nothing under the text is read. */

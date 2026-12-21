@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.20)
-project(trespasser_recomp VERSION 0.1.6 LANGUAGES C CXX)
+project(trespasser_recomp VERSION 0.1.7 LANGUAGES C CXX)
 
 # The version of the executable's resources (src/trespasser_recomp.rc).
 if(NOT PROJECT_VERSION MATCHES "^([0-9]+)\\.([0-9]+)\\.([0-9]+)")
@@ -33,8 +33,8 @@ if(NOT MSVC)
   message(FATAL_ERROR "pcrecomp's native32 runtime is MSVC x86 inline assembly: build with cl (see tools/build.ps1)")
 endif()
 
-# x64 (tools/build.ps1 -Arch x64): the native Windows AMD64 host, the same 64-bit host as Linux (docs/X64_MIGRATION.md).
-# The Windows x86 host below (native32) stays the default.
+# x64 (tools/build.ps1 -Arch x64, the default and the shipped program): the native Windows AMD64 host, the same 64-bit
+# host as Linux (docs/X64_MIGRATION.md). The Windows x86 host below (native32, -Arch x86) is the unshipped reference build.
 if(CMAKE_SIZEOF_VOID_P EQUAL 8)
   include(cmake/JptLinux.cmake)
   return()
@@ -173,6 +173,7 @@ set(HOST_SOURCES
   src/host/geometry_guest.c
   src/host/endgame.c
   src/host/ai_activities.c
+  src/host/ce_particles.c
   src/host/host_code.c
   src/host/scene_options.c
   src/host/terrain_shadows.c
@@ -1259,8 +1260,20 @@ target_include_directories(ai_activities_tests PRIVATE src/common src/host ${PCR
 target_compile_definitions(ai_activities_tests PRIVATE _CRT_SECURE_NO_WARNINGS RECOMP_MEM_BASE=0x10000000u RECOMP_LOCAL_REGS ${TRESPASSER_X87_MODEL})
 target_compile_options(ai_activities_tests PRIVATE /W3)
 
+# EnableAiActivityEx's extended activities over a fake guest brain (headless): ninja -C <build dir> ai_extended_activities_tests
+add_executable(ai_extended_activities_tests EXCLUDE_FROM_ALL tests/ai_extended_activities_tests.c src/host/ai_activities.c src/host/guest_regs.c src/host/host_code.c)
+target_include_directories(ai_extended_activities_tests PRIVATE src/common src/host ${PCRECOMP}/runtime/native32 ${PCRECOMP}/runtime/recomp32)
+target_compile_definitions(ai_extended_activities_tests PRIVATE _CRT_SECURE_NO_WARNINGS RECOMP_MEM_BASE=0x10000000u RECOMP_LOCAL_REGS ${TRESPASSER_X87_MODEL})
+target_compile_options(ai_extended_activities_tests PRIVATE /W3)
+
+# EnableWoodSapParticles over a fake particle table (headless): ninja -C <build dir> ce_particles_tests
+add_executable(ce_particles_tests EXCLUDE_FROM_ALL tests/ce_particles_tests.c src/host/ce_particles.c src/host/guest_regs.c)
+target_include_directories(ce_particles_tests PRIVATE src/common src/host ${PCRECOMP}/runtime/native32 ${PCRECOMP}/runtime/recomp32)
+target_compile_definitions(ce_particles_tests PRIVATE _CRT_SECURE_NO_WARNINGS RECOMP_MEM_BASE=0x10000000u RECOMP_LOCAL_REGS ${TRESPASSER_X87_MODEL})
+target_compile_options(ce_particles_tests PRIVATE /W3)
+
 foreach(host_test level_actions_tests engine_heaps_tests host_tests platform_tests ce_tests fov_mouse_tests input_tests frontend_tests gamepad_tests debug_menu_tests
-        video_tests active_ai_tests patch117_tests water_tests com_tests ao_tests video_subtitle_tests endgame_tests ai_activities_tests)
+        video_tests active_ai_tests patch117_tests water_tests com_tests ao_tests video_subtitle_tests endgame_tests ai_activities_tests ai_extended_activities_tests ce_particles_tests)
   target_link_libraries(${host_test} PRIVATE jpt_profile)
   target_include_directories(${host_test} PRIVATE tests)
 endforeach()
