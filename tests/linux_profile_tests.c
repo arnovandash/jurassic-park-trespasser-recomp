@@ -48,6 +48,29 @@ static void test_tables(void) {
     CHECK(n == 0, "no entry without hits (%u)", n);
 }
 
+static void test_top_capacities(void) {
+    static const uint32_t hits[6] = { 3, 9, 0, 9, 1, 4 };
+    static const uint32_t order[5] = { 1, 3, 5, 0, 4 };
+    lx_profile_slot_t table[16], from_array[8], from_table[8];
+    memset(table, 0, sizeof table);
+    for (uint32_t i = 0; i < 6; i++)
+        if (hits[i]) lx_profile_add(table, 16, i, 0, hits[i]);
+    for (unsigned n = 0; n < 8; n++) {
+        unsigned want = n < 5u ? n : 5u, got_array, got_table;
+        memset(from_array, 0xEE, sizeof from_array);
+        memset(from_table, 0xEE, sizeof from_table);
+        got_array = lx_profile_top_array(hits, 6, from_array, n);
+        got_table = lx_profile_top_slots(table, 16, from_table, n);
+        CHECK(got_array == want && got_table == want, "capacity %u: %u and %u entries, expected %u", n, got_array, got_table, want);
+        for (unsigned i = 0; i < want; i++)
+            CHECK(from_array[i].a == order[i] && from_array[i].hits == hits[order[i]] && from_table[i].a == order[i] &&
+                      from_table[i].hits == hits[order[i]],
+                  "capacity %u, entry %u: %u and %u, expected %u", n, i, from_array[i].a, from_table[i].a, order[i]);
+        CHECK(from_array[want].hits == 0xEEEEEEEEu && from_table[want].hits == 0xEEEEEEEEu,
+              "capacity %u: nothing past the entries is written", n);
+    }
+}
+
 static void test_groups(void) {
     static const struct {
         uint32_t va;
@@ -215,6 +238,7 @@ int main(void) {
     lx_table_t table;
     lx_thread_t* t;
     test_tables();
+    test_top_capacities();
     test_groups();
     test_modes();
     test_pace();

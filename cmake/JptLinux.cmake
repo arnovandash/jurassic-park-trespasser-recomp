@@ -469,6 +469,13 @@ jpt_linux_test(linux_level_abort_tests SOURCES tests/linux_level_abort_tests.c L
 jpt_linux_test(linux_guest_ptr_tests SOURCES tests/linux_guest_ptr_tests.c LIBS jpt_linux_core INCLUDES tests)
 jpt_linux_test(linux_call_spine_tests SOURCES tests/linux_call_spine_tests.c tests/linux_fake_guest.c LIBS jpt_linux_core)
 jpt_linux_test(linux_profile_tests SOURCES tests/linux_profile_tests.c tests/linux_profile_guest.c LIBS jpt_linux_core INCLUDES tests)
+if(NOT MSVC)
+  # The gate builds at -O2; some warnings only appear at Release's -O3.
+  add_library(jpt_profile_release_warnings OBJECT EXCLUDE_FROM_ALL src/linux/linux_guest_profile.c)
+  target_compile_options(jpt_profile_release_warnings PRIVATE ${JPT_LINUX_WARNINGS} ${JPT_LINUX_COMPAT} -O3)
+  target_link_libraries(jpt_profile_release_warnings PRIVATE jpt_linux_core)
+  add_dependencies(linux_profile_tests jpt_profile_release_warnings)
+endif()
 jpt_linux_test(linux_memory_tests SOURCES tests/linux_memory_tests.c LIBS jpt_linux_core)
 jpt_linux_test(linux_telemetry_tests SOURCES tests/linux_telemetry_tests.c LIBS jpt_linux_core)
 jpt_linux_test(linux_user32_tests SOURCES tests/linux_user32_tests.c tests/linux_fake_guest.c LIBS jpt_linux_core INCLUDES tests)

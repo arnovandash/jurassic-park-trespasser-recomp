@@ -625,7 +625,7 @@ static int add_textbox(reader_t* r, uint32_t c, int32_t id, fe_rect_t rect) {
         const char* label = l10n_label(text);
         if (label) snprintf(text, sizeof text, "%s", label);
     }
-    if (!r->package && (!text[0] || !strcmp(text, "Show Subtitles")) && is_subtitles_label(r, rect))
+    if (!r->package && (!text[0] || !strcmp(text, jpt_tr_english(k_subtitles_label))) && is_subtitles_label(r, rect))
         snprintf(text, sizeof text, "%s", jpt_tr_cp(k_subtitles_label));
     read8(c + TEXT_POINTS, &points);
     read8(c + TEXT_TRANSPARENT, &transparent);

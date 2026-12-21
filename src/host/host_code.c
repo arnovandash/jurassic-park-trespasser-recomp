@@ -10,7 +10,10 @@ static unsigned s_count;
 
 uint32_t guest_host_code_register(recomp_func_t fn) {
     uint32_t va;
-    if (!fn || s_count == JPT_HOST_CODE_MAX) return 0;
+    if (!fn) return 0;
+    for (unsigned i = 0; i < s_count; i++)
+        if (s_code[i].fn == fn) return s_code[i].va;
+    if (s_count == JPT_HOST_CODE_MAX) return 0;
     va = JPT_HOST_CODE_BASE + s_count * 16u;
     s_code[s_count].va = va;
     s_code[s_count++].fn = fn;

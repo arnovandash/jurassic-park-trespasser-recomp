@@ -79,6 +79,14 @@ PART_WORKERS = 4
 PART_ENV = {"GALLIVM_PERF": "nopt", "LP_NUM_THREADS": "2"}
 
 
+FAILURE_LINE = re.compile(r"^\s*((FAIL|FAILED|ERROR|TIMEOUT)\b|\w+Error: |\S+\.(c|cpp|h):\d+: )|runtime error: |==ERROR: ")
+
+
+def failure_output(text):
+    lines = text.splitlines()
+    return [line for line in lines[:-25] if FAILURE_LINE.search(line)][:40] + lines[-25:]
+
+
 def result_row(name, code, text, seconds):
     counts = [int(m.group(1)) for m in CHECKS.finditer(text)]
     passed = [int(m.group(1)) for m in re.finditer(r"(\d+) passed, 0 failed", text)]
@@ -87,7 +95,7 @@ def result_row(name, code, text, seconds):
     notes = notes_of(text)
     unavailable = "DATA UNAVAILABLE" in text and checks <= 2
     status = exe_status(code, text, summary)
-    output = [] if status != "FAIL" else text.splitlines()[-25:]
+    output = [] if status != "FAIL" else failure_output(text)
     return Row(name, status, checks, seconds, summary[:110], unavailable, notes, output)
 
 
@@ -132,7 +140,7 @@ def python_row(name, env):
     ok = code == 0 and re.search(r"^OK", text, re.M) is not None
     skipped = re.search(r"skipped=(\d+)", text)
     notes = ["skipped %s" % skipped.group(1)] if skipped else []
-    return Row(windows_name("tests/" + name), "PASS" if ok else "FAIL", checks, seconds, "%d tests" % checks, False, notes, [] if ok else text.splitlines()[-25:])
+    return Row(windows_name("tests/" + name), "PASS" if ok else "FAIL", checks, seconds, "%d tests" % checks, False, notes, [] if ok else failure_output(text))
 
 
 def tool_row(spec, env):
@@ -140,7 +148,7 @@ def tool_row(spec, env):
     command = [sys.executable, "-B", "-X", "utf8"] + [str(REPO / parts[0])] + parts[1:]
     code, text, seconds = run(command, REPO, env, 900)
     last = next((line.strip() for line in reversed(text.splitlines()) if line.strip()), "")
-    return Row(windows_name(spec), "PASS" if code == 0 else "FAIL", 1, seconds, last[:110], False, [], [] if code == 0 else text.splitlines()[-25:])
+    return Row(windows_name(spec), "PASS" if code == 0 else "FAIL", 1, seconds, last[:110], False, [], [] if code == 0 else failure_output(text))
 
 
 def elf_rows(build_dir, baseline):

@@ -191,9 +191,10 @@ static int ahead(const lx_profile_slot_t* x, const lx_profile_slot_t* y) {
 
 static unsigned insert_top(lx_profile_slot_t* top, unsigned have, unsigned n, const lx_profile_slot_t* s) {
     unsigned k;
-    if (!s->hits || !n || (have == n && !ahead(s, &top[n - 1]))) return have;
-    if (have < n) have++;
-    for (k = have - 1; k > 0 && ahead(s, &top[k - 1]); k--) top[k] = top[k - 1];
+    if (!s->hits || !n || (have >= n && !ahead(s, &top[n - 1]))) return have;
+    /* k < n must be provable: GCC -O3 rejects the loop otherwise (-Warray-bounds with n == 1). */
+    k = have < n ? have++ : n - 1;
+    for (; k > 0 && ahead(s, &top[k - 1]); k--) top[k] = top[k - 1];
     top[k] = *s;
     return have;
 }

@@ -27,5 +27,7 @@ int lx_quick_pending(void);
 void lx_quick_pump(const lx_quick_ops_t* ops);
 /* The operations over the real guest; NULL while the guest memory is not up. */
 const lx_quick_ops_t* lx_quick_guest_ops(void);
+/* Its scratch pages end with the boot's guest memory. */
+void lx_quick_guest_reset(void);
 
 #endif

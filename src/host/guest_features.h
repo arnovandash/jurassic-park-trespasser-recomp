@@ -36,6 +36,8 @@ void active_ai_summary(void);
 void ai_vocals_install(void);
 /* ai_activities.c: the activities of Trespasser CE's EnableAiActivityEx (ActJump, ActDie and the twelve extended classes). */
 void ai_activities_summary(void);
+/* The vtables it keeps in guest memory end with the boot. */
+void ai_activities_reset(void);
 /* ce_particles.c: Trespasser CE's EnableWoodSapParticles, put back into the game's particle table after each level load. */
 void ce_particles_install(void);
 void ce_particles_level_ready(int ok);

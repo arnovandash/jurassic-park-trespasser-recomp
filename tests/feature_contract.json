@@ -1736,19 +1736,18 @@
    "id": "ffmpeg",
    "name": "FFmpeg Smacker backend: versions, licences, demuxer and decoders, refusal of undecodable files; available to the build",
    "owner": "video",
-   "scope": "linux",
+   "scope": "global",
    "requirement": "none",
    "shared": [],
    "windows": {
-    "status": "PLATFORM_ONLY",
+    "status": "PASS",
     "evidence": [
      {
-      "suite": "smacker_ffmpeg_tests",
+      "suite": "win64:smacker_ffmpeg_tests",
       "file": "tests/smacker_ffmpeg_tests.c",
       "pattern": "Smacker video decoder"
      }
-    ],
-    "reason": "Windows keeps the original SMACKW32.DLL"
+    ]
    },
    "linux": {
     "status": "PASS",
@@ -1766,9 +1765,9 @@
   },
   {
    "id": "video-hd",
-   "name": "HD video presentation (D3D11 passes) and focus",
+   "name": "HD video presentation on the graphics card (Direct3D 11 and Vulkan) and focus",
    "owner": "video",
-   "scope": "windows",
+   "scope": "global",
    "requirement": "none",
    "shared": [],
    "windows": {
@@ -1792,9 +1791,19 @@
     ]
    },
    "linux": {
-    "status": "PLATFORM_ONLY",
-    "evidence": [],
-    "reason": "the HD pass is a Direct3D 11 effect; Linux presents the decoded frames through the software path"
+    "status": "PASS",
+    "evidence": [
+     {
+      "suite": "linux_present_tests",
+      "file": "tests/linux_present_tests.c",
+      "pattern": "test_video_session"
+     },
+     {
+      "suite": "vulkan_render_tests",
+      "file": "tests/vulkan_render_tests.c",
+      "pattern": "video layer 64x"
+     }
+    ]
    }
   },
   {
@@ -2257,7 +2266,7 @@
    },
    "linux": {
     "status": "PLATFORM_ONLY",
-    "reason": "Linux has no D3D11 host backend; its native SDL3/Vulkan dispatch is covered by vulkan-renderer and linux_sdl_window_tests",
+    "reason": "the renderer factory of the 32-bit reference host; the 64-bit host of both platforms follows the shared renderer policy (vulkan-renderer)",
     "evidence": []
    }
   },
@@ -3037,6 +3046,11 @@
       "suite": "win64:d3d11_seam_tests",
       "file": "tests/d3d11_seam_tests.c",
       "pattern": "test_water"
+     },
+     {
+      "suite": "win64:water_tests",
+      "file": "tests/water_tests.c",
+      "pattern": "water_rows"
      }
     ]
    },
@@ -3056,7 +3070,7 @@
   },
   {
    "id": "native-kernels",
-   "name": "Host kernels in place of lifted functions, byte for byte against them: water rows and wave step, occlusion, polygon submission, the SelfMod span walkers (plain, keyed, lit, bump) and the render bounds",
+   "name": "Host kernels in place of lifted functions, byte for byte against them: water rows and wave step, occlusion, polygon submission, the SelfMod span walkers (plain, keyed, lit, bump), the render bounds, the mesh point and terrain vertex transforms and the partition walk",
    "owner": "platform",
    "scope": "global",
    "requirement": "none",
@@ -3070,9 +3084,29 @@
       "pattern": "water_rows"
      },
      {
-      "suite": "water_tests",
+      "suite": "win64:water_tests",
       "file": "tests/water_tests.c",
       "pattern": "span kept globals"
+     },
+     {
+      "suite": "win64:water_tests",
+      "file": "tests/water_tests.c",
+      "pattern": "water_rows"
+     },
+     {
+      "suite": "win64:water_tests",
+      "file": "tests/geometry_cases.h",
+      "pattern": "geometry cases: mesh points"
+     },
+     {
+      "suite": "win64:water_tests",
+      "file": "tests/geometry_cases.h",
+      "pattern": "terrain vertex cases"
+     },
+     {
+      "suite": "win64:water_tests",
+      "file": "tests/scene_walk_cases.h",
+      "pattern": "scene walk cases"
      }
     ]
    },
@@ -3088,6 +3122,21 @@
       "suite": "water_tests",
       "file": "tests/water_tests.c",
       "pattern": "span kept globals"
+     },
+     {
+      "suite": "water_tests",
+      "file": "tests/geometry_cases.h",
+      "pattern": "geometry cases: mesh points"
+     },
+     {
+      "suite": "water_tests",
+      "file": "tests/geometry_cases.h",
+      "pattern": "terrain vertex cases"
+     },
+     {
+      "suite": "water_tests",
+      "file": "tests/scene_walk_cases.h",
+      "pattern": "scene walk cases"
      }
     ]
    }
@@ -3103,7 +3152,7 @@
     "status": "PASS",
     "evidence": [
      {
-      "suite": "water_tests",
+      "suite": "win64:water_tests",
       "file": "tests/water_tests.c",
       "pattern": "lifted %s vs the same lifted C at %s"
      }
@@ -3131,7 +3180,7 @@
     "status": "PASS",
     "evidence": [
      {
-      "suite": "water_tests",
+      "suite": "win64:water_tests",
       "file": "tests/water_tests.c",
       "pattern": "region cases polygon_area"
      }
@@ -3159,7 +3208,7 @@
     "status": "PASS",
     "evidence": [
      {
-      "suite": "water_tests",
+      "suite": "win64:water_tests",
       "file": "tests/water_tests.c",
       "pattern": "plain memory wait loop %s"
      }
@@ -3287,7 +3336,7 @@
    "id": "texture-filtering",
    "name": "Texture filtering Original, Nearest (Unfiltered), Bilinear and Anisotropic 4x to 16x",
    "owner": "render",
-   "scope": "windows",
+   "scope": "global",
    "requirement": "none",
    "shared": [],
    "windows": {
@@ -3317,20 +3366,45 @@
       "suite": "win64:d3d11_seam_tests",
       "file": "tests/d3d11_seam_tests.c",
       "pattern": "test_texture_filtering"
+     },
+     {
+      "suite": "win64:texture_simd_tests",
+      "file": "tests/texture_simd_tests.c",
+      "pattern": "test_key_fringe"
      }
     ]
    },
    "linux": {
-    "status": "PLATFORM_ONLY",
-    "evidence": [],
-    "reason": "a Direct3D 11 / DXGI effect: Windows only"
+    "status": "PASS",
+    "evidence": [
+     {
+      "suite": "vulkan_policy_tests",
+      "file": "tests/vulkan_policy_tests.c",
+      "pattern": "test_world_samplers"
+     },
+     {
+      "suite": "vulkan_policy_tests",
+      "file": "tests/vulkan_policy_tests.c",
+      "pattern": "jpt_vk_clamp_anisotropy"
+     },
+     {
+      "suite": "tests\\test_setting_parity.py",
+      "file": "tests/test_setting_parity.py",
+      "pattern": "texture_filter"
+     },
+     {
+      "suite": "texture_simd_tests",
+      "file": "tests/texture_simd_tests.c",
+      "pattern": "test_key_fringe"
+     }
+    ]
    }
   },
   {
    "id": "anti-aliasing",
    "name": "MSAA choices",
    "owner": "render",
-   "scope": "windows",
+   "scope": "global",
    "requirement": "none",
    "shared": [],
    "windows": {
@@ -3354,9 +3428,24 @@
     ]
    },
    "linux": {
-    "status": "PLATFORM_ONLY",
-    "evidence": [],
-    "reason": "a Direct3D 11 / DXGI effect: Windows only"
+    "status": "PASS",
+    "evidence": [
+     {
+      "suite": "vulkan_policy_tests",
+      "file": "tests/vulkan_policy_tests.c",
+      "pattern": "jpt_vk_clamp_msaa"
+     },
+     {
+      "suite": "vulkan_render_tests",
+      "file": "tests/vulkan_render_tests.c",
+      "pattern": "k_msaa"
+     },
+     {
+      "suite": "tests\\test_setting_parity.py",
+      "file": "tests/test_setting_parity.py",
+      "pattern": "msaa"
+     }
+    ]
    }
   },
   {
@@ -3379,7 +3468,7 @@
    "linux": {
     "status": "PLATFORM_ONLY",
     "evidence": [],
-    "reason": "a Direct3D 11 / DXGI effect: Windows only"
+    "reason": "Windows lists the graphics cards through DXGI; Linux has no DXGI and lists its Vulkan devices (vulkan-gpu-list)"
    }
   },
   {
@@ -3479,6 +3568,11 @@
      "suite": "vulkan_render_tests",
      "file": "tests/vulkan_render_tests.c",
      "pattern": "tf_terrain_activation"
+    },
+    {
+     "suite": "tests\\test_terrain_retail.py",
+     "file": "tests/test_terrain_retail.py",
+     "pattern": "test_texture_decisions"
     }
    ],
    "windows": {
@@ -3531,6 +3625,16 @@
       "suite": "frontend_tests",
       "file": "tests/loading_tests.c",
       "pattern": "(?i)loading"
+     },
+     {
+      "suite": "win64:linux_frontend_tests",
+      "file": "tests/linux_frontend_tests.c",
+      "pattern": "test_loading"
+     },
+     {
+      "suite": "win64:linux_frontend_tests",
+      "file": "tests/linux_frontend_tests.c",
+      "pattern": "the loading layer replaces the guest's picture 1:1"
      }
     ]
    },
@@ -3572,6 +3676,31 @@
       "suite": "win64:linux_save_files_tests",
       "file": "tests/linux_save_files_tests.c",
       "pattern": "test_save_pictures"
+     },
+     {
+      "suite": "win64:linux_frontend_tests",
+      "file": "tests/linux_frontend_tests.c",
+      "pattern": "test_scene_reading"
+     },
+     {
+      "suite": "win64:linux_frontend_tests",
+      "file": "tests/linux_frontend_tests.c",
+      "pattern": "test_painter"
+     },
+     {
+      "suite": "win64:linux_frontend_tests",
+      "file": "tests/linux_frontend_tests.c",
+      "pattern": "test_compose_geometry"
+     },
+     {
+      "suite": "win64:linux_frontend_tests",
+      "file": "tests/linux_frontend_tests.c",
+      "pattern": "test_pointer_and_mapping"
+     },
+     {
+      "suite": "win64:linux_frontend_tests",
+      "file": "tests/linux_frontend_tests.c",
+      "pattern": "test_session"
      }
     ]
    },
@@ -3688,6 +3817,21 @@
       "suite": "platform_tests",
       "file": "tests/platform_tests.c",
       "pattern": "recapture"
+     },
+     {
+      "suite": "win64:linux_mouse_tests",
+      "file": "tests/linux_mouse_tests.c",
+      "pattern": "a 640x480 menu hit uses the button event"
+     },
+     {
+      "suite": "win64:linux_mouse_tests",
+      "file": "tests/linux_mouse_tests.c",
+      "pattern": "test_button_polling"
+     },
+     {
+      "suite": "win64:linux_hand_input_tests",
+      "file": "tests/linux_hand_input_tests.c",
+      "pattern": "a click shorter than a frame is one frame of Move Hand"
      }
     ]
    },
@@ -3697,12 +3841,22 @@
      {
       "suite": "linux_mouse_tests",
       "file": "tests/linux_mouse_tests.c",
-      "pattern": "a click lands where the pointer moved to"
+      "pattern": "a 640x480 menu hit uses the button event"
      },
      {
       "suite": "linux_hand_input_tests",
       "file": "tests/linux_hand_input_tests.c",
       "pattern": "the motion comes with Move Hand"
+     },
+     {
+      "suite": "linux_mouse_tests",
+      "file": "tests/linux_mouse_tests.c",
+      "pattern": "test_button_polling"
+     },
+     {
+      "suite": "linux_hand_input_tests",
+      "file": "tests/linux_hand_input_tests.c",
+      "pattern": "a click shorter than a frame is one frame of Move Hand"
      }
     ],
     "runtime": [
@@ -3730,6 +3884,11 @@
       "suite": "host_tests",
       "file": "tests/host_tests.c",
       "pattern": "(?i)input"
+     },
+     {
+      "suite": "win64:linux_mouse_tests",
+      "file": "tests/linux_mouse_tests.c",
+      "pattern": "test_level_and_pause"
      }
     ]
    },
@@ -3782,6 +3941,11 @@
       "suite": "win64:linux_sdl_window_tests",
       "file": "tests/linux_sdl_window_tests.c",
       "pattern": "set_relative_mouse"
+     },
+     {
+      "suite": "win64:linux_mouse_tests",
+      "file": "tests/linux_mouse_tests.c",
+      "pattern": "test_focus"
      }
     ]
    },
@@ -3823,6 +3987,11 @@
       "suite": "win64:linux_user32_tests",
       "file": "tests/linux_user32_tests.c",
       "pattern": "test_cursor_and_clip"
+     },
+     {
+      "suite": "win64:linux_mouse_tests",
+      "file": "tests/linux_mouse_tests.c",
+      "pattern": "its hidden cursor hides the host pointer"
      }
     ]
    },
@@ -3862,6 +4031,11 @@
       "suite": "fov_mouse_tests",
       "file": "tests/fov_mouse_tests.c",
       "pattern": "jpt_mouse_sensitivity_clamp"
+     },
+     {
+      "suite": "win64:linux_mouse_tests",
+      "file": "tests/linux_mouse_tests.c",
+      "pattern": "sensitivity"
      }
     ]
    },
@@ -4143,6 +4317,11 @@
       "suite": "win64:linux_gamepad_tests",
       "file": "tests/linux_gamepad_tests.c",
       "pattern": "an arrow key focuses a control"
+     },
+     {
+      "suite": "win64:menu_nav_tests",
+      "file": "tests/menu_nav_tests.c",
+      "pattern": "test_repeated_and_changed_direction"
      }
     ]
    },
@@ -4189,6 +4368,11 @@
       "suite": "win64:linux_prompts_tests",
       "file": "tests/linux_prompts_tests.c",
       "pattern": "the card is drawn in Russian"
+     },
+     {
+      "suite": "win64:linux_frontend_tests",
+      "file": "tests/linux_frontend_tests.c",
+      "pattern": "the code page decides the glyphs"
      }
     ]
    },
@@ -4354,6 +4538,16 @@
      "suite": "frame_metrics_tests",
      "file": "tests/frame_metrics_tests.c",
      "pattern": "the time the thread was not running"
+    },
+    {
+     "suite": "tests\\test_perf_counters.py",
+     "file": "tests/test_perf_counters.py",
+     "pattern": "test_sampled_sections_have_x64_sites"
+    },
+    {
+     "suite": "tests\\test_perf_counters.py",
+     "file": "tests/test_perf_counters.py",
+     "pattern": "test_draw_polygon_is_timed_once_per_call"
     }
    ],
    "windows": {
@@ -4532,7 +4726,13 @@
    "owner": "platform",
    "scope": "global",
    "requirement": "none",
-   "shared": [],
+   "shared": [
+    {
+     "suite": "geometry_bridge_tests",
+     "file": "tests/geometry_bridge_tests.c",
+     "pattern": "test_mesh_address"
+    }
+   ],
    "windows": {
     "status": "PASS",
     "evidence": [
@@ -4638,6 +4838,11 @@
       "suite": "ao_fog_tests",
       "file": "tests/ao_fog_tests.c",
       "pattern": "no texture job reached the worker pool"
+     },
+     {
+      "suite": "win64:texture_simd_tests",
+      "file": "tests/texture_simd_tests.c",
+      "pattern": "test_split_mips"
      }
     ]
    },
@@ -4648,6 +4853,11 @@
       "suite": "resource_tests",
       "file": "tests/resource_tests.c",
       "pattern": "resource workers start"
+     },
+     {
+      "suite": "texture_simd_tests",
+      "file": "tests/texture_simd_tests.c",
+      "pattern": "test_split_mips"
      }
     ]
    }
@@ -4957,7 +5167,7 @@
    "id": "physics-telemetry",
    "name": "Player telemetry (F9 snapshot)",
    "owner": "overlay",
-   "scope": "windows",
+   "scope": "global",
    "requirement": "none",
    "shared": [],
    "windows": {
@@ -4971,9 +5181,14 @@
     ]
    },
    "linux": {
-    "status": "PLATFORM_ONLY",
-    "evidence": [],
-    "reason": "Windows-only diagnostic, to be removed"
+    "status": "PASS",
+    "evidence": [
+     {
+      "suite": "hotkey_tests",
+      "file": "tests/hotkey_tests.c",
+      "pattern": "F9 the physics snapshot"
+     }
+    ]
    }
   },
   {
@@ -6176,7 +6391,7 @@
    },
    "linux": {
     "status": "PLATFORM_ONLY",
-    "reason": "the Windows host's Direct3D 6 objects; Linux has its own (linux-direct3d-bridge)",
+    "reason": "the Direct3D 6 objects of the 32-bit reference host; the 64-bit host of both platforms is covered by linux-direct3d-bridge",
     "evidence": []
    }
   },
@@ -6199,21 +6414,51 @@
    },
    "linux": {
     "status": "PLATFORM_ONLY",
-    "reason": "the Windows renderer's target; the Linux one is in linux-direct3d-bridge",
+    "reason": "the render target of the 32-bit reference host; the 64-bit host of both platforms is covered by linux-direct3d-bridge",
     "evidence": []
    }
   },
   {
    "id": "linux-direct3d-bridge",
-   "name": "Direct3D 6 of the guest on Linux: d3d.h vtables, HRESULTs, device life, states, textures and the hybrid CPU/GPU target over Vulkan",
+   "name": "Direct3D 6 of the guest on the 64-bit host (Windows and Linux): d3d.h vtables, HRESULTs, device life, states, textures and the hybrid CPU/GPU target over Direct3D 11 or Vulkan",
    "owner": "render",
-   "scope": "linux",
+   "scope": "global",
    "requirement": "none",
    "shared": [],
    "windows": {
-    "status": "PLATFORM_ONLY",
-    "reason": "Windows uses the host's own COM objects (d3d_objects.c, com_tests)",
-    "evidence": []
+    "status": "PASS",
+    "evidence": [
+     {
+      "suite": "win64:linux_d3d_tests",
+      "file": "tests/linux_d3d_tests.c",
+      "pattern": "test_vtables"
+     },
+     {
+      "suite": "win64:linux_d3d_tests",
+      "file": "tests/linux_d3d_tests.c",
+      "pattern": "test_essential_slots"
+     },
+     {
+      "suite": "win64:linux_d3d_tests",
+      "file": "tests/linux_d3d_tests.c",
+      "pattern": "test_scene_and_draws"
+     },
+     {
+      "suite": "win64:linux_d3d_tests",
+      "file": "tests/linux_d3d_tests.c",
+      "pattern": "test_textures"
+     },
+     {
+      "suite": "win64:linux_d3d_tests",
+      "file": "tests/linux_d3d_tests.c",
+      "pattern": "test_hybrid"
+     },
+     {
+      "suite": "win64:linux_d3d_tests",
+      "file": "tests/linux_d3d_tests.c",
+      "pattern": "test_begin_frame_lock"
+     }
+    ]
    },
    "linux": {
     "status": "PASS",
@@ -6242,6 +6487,11 @@
       "suite": "linux_d3d_tests",
       "file": "tests/linux_d3d_tests.c",
       "pattern": "test_hybrid"
+     },
+     {
+      "suite": "linux_d3d_tests",
+      "file": "tests/linux_d3d_tests.c",
+      "pattern": "test_begin_frame_lock"
      }
     ],
     "runtime": [
@@ -6273,7 +6523,7 @@
    },
    "linux": {
     "status": "PLATFORM_ONLY",
-    "reason": "the HD video path of the Windows host",
+    "reason": "the video path of the 32-bit reference host; the 64-bit host of both platforms is covered by video-hd",
     "evidence": []
    }
   },
@@ -6517,7 +6767,7 @@
    },
    "linux": {
     "status": "PLATFORM_ONLY",
-    "reason": "the DirectDraw front buffer and the game's pause capture of the Windows layer; Linux draws its pause background in linux_ddraw",
+    "reason": "the pause capture of the 32-bit reference host's DirectDraw layer; the 64-bit host of both platforms presents its own chain in linux_ddraw.c",
     "evidence": []
    }
   },
@@ -6550,7 +6800,7 @@
    },
    "linux": {
     "status": "PLATFORM_ONLY",
-    "reason": "the Windows HD video presenters (video_hd.c); Linux presents videos through its own layer",
+    "reason": "the video presenters of the 32-bit reference host (video_hd.c); the 64-bit host of both platforms presents videos in linux_video_hd.c",
     "evidence": []
    }
   },
@@ -6573,7 +6823,7 @@
    },
    "linux": {
     "status": "PLATFORM_ONLY",
-    "reason": "the hybrid CPU/GPU target of the Windows Direct3D layer",
+    "reason": "the hybrid CPU/GPU target of the 32-bit reference host; the 64-bit host of both platforms is covered by linux-direct3d-bridge",
     "evidence": []
    }
   },
@@ -6611,7 +6861,7 @@
    },
    "linux": {
     "status": "PLATFORM_ONLY",
-    "reason": "the Direct3D 6 translation layer of the Windows backend",
+    "reason": "the frame accounting of the 32-bit reference host; the 64-bit host of both platforms reports through performance-summary",
     "evidence": []
    }
   },
@@ -6634,7 +6884,7 @@
    },
    "linux": {
     "status": "PLATFORM_ONLY",
-    "reason": "the chain is built by the Windows Direct3D translation bridge; Linux's own DirectDraw layer uploads level 0",
+    "reason": "the texture bridge of the 32-bit reference host; the 64-bit host of both platforms builds the same chains in linux_d3d_target.c",
     "evidence": []
    }
   },
@@ -6662,7 +6912,7 @@
    },
    "linux": {
     "status": "PLATFORM_ONLY",
-    "reason": "the target synchronisation of the Windows Direct3D translation bridge; Linux's own DirectDraw layer keeps its picture on the CPU",
+    "reason": "the render target of the 32-bit reference host; the 64-bit host of both platforms synchronises its own in linux_d3d_target.c",
     "evidence": []
    }
   },
@@ -6690,7 +6940,7 @@
    },
    "linux": {
     "status": "PLATFORM_ONLY",
-    "reason": "the Windows host overlay panel feeds it; Linux draws its overlays through its own layer",
+    "reason": "the overlay panel of the 32-bit reference host; the 64-bit host of both platforms hands its draw lists to the renderer (linux_present_tests)",
     "evidence": []
    }
   },
@@ -6723,7 +6973,7 @@
    },
    "linux": {
     "status": "PLATFORM_ONLY",
-    "reason": "the Windows Vulkan video passes compared with the Direct3D 11 passes (video_tests); Linux's Vulkan video presentation has its own layer",
+    "reason": "a pixel comparison of the Vulkan passes with the Direct3D 11 passes, which exist on Windows only; Linux draws videos with the same Vulkan passes",
     "evidence": []
    }
   },
@@ -6756,7 +7006,7 @@
    },
    "linux": {
     "status": "PLATFORM_ONLY",
-    "reason": "the Windows Vulkan video passes compared with the Direct3D 11 passes (video_tests); Linux's Vulkan video presentation has its own layer",
+    "reason": "a pixel comparison of the Vulkan passes with the Direct3D 11 passes, which exist on Windows only; Linux draws videos with the same Vulkan passes",
     "evidence": []
    }
   },
@@ -6784,7 +7034,7 @@
    },
    "linux": {
     "status": "PLATFORM_ONLY",
-    "reason": "the Windows Vulkan video passes compared with the Direct3D 11 passes (video_tests); Linux's Vulkan video presentation has its own layer",
+    "reason": "a pixel comparison of the Vulkan passes with the Direct3D 11 passes, which exist on Windows only; Linux draws videos with the same Vulkan passes",
     "evidence": []
    }
   },
@@ -6822,7 +7072,7 @@
    },
    "linux": {
     "status": "PLATFORM_ONLY",
-    "reason": "the Windows Vulkan video passes compared with the Direct3D 11 passes (video_tests); Linux's Vulkan video presentation has its own layer",
+    "reason": "a pixel comparison of the Vulkan passes with the Direct3D 11 passes, which exist on Windows only; Linux draws videos with the same Vulkan passes",
     "evidence": []
    }
   },
@@ -6860,7 +7110,7 @@
    },
    "linux": {
     "status": "PLATFORM_ONLY",
-    "reason": "the Windows Vulkan video passes compared with the Direct3D 11 passes (video_tests); Linux's Vulkan video presentation has its own layer",
+    "reason": "the benchmark compares the two renderers of the 32-bit reference host; Linux has no Direct3D 11 to compare Vulkan with",
     "evidence": []
    }
   },
@@ -6883,7 +7133,7 @@
    },
    "linux": {
     "status": "PLATFORM_ONLY",
-    "reason": "the hybrid CPU/GPU target of the Windows Direct3D layer",
+    "reason": "the hybrid CPU/GPU target of the 32-bit reference host; the 64-bit host of both platforms is covered by linux-direct3d-bridge",
     "evidence": []
    }
   },
@@ -7157,15 +7407,20 @@
   },
   {
    "id": "graphics-failure-notice",
-   "name": "When Vulkan cannot start the player is told on screen (no external tool), the log is named, the saved renderer setting is not changed",
+   "name": "When the renderer cannot start the player is told on screen (no external tool), the log is named, the saved renderer setting is not changed",
    "owner": "render",
-   "scope": "linux",
+   "scope": "global",
    "requirement": "none",
    "shared": [],
    "windows": {
-    "status": "PLATFORM_ONLY",
-    "evidence": [],
-    "reason": "the Windows host has its own graphics start-up path (Direct3D 11 or its Vulkan window); this notice is the Linux SDL window's"
+    "status": "PASS",
+    "evidence": [
+     {
+      "suite": "tests\\test_linux_parity.py",
+      "file": "tests/test_linux_parity.py",
+      "pattern": "test_graphics_notice_is_shown_without_an_external_tool"
+     }
+    ]
    },
    "linux": {
     "status": "PASS",
@@ -7537,6 +7792,11 @@
       "suite": "win64:linux_overrides_tests",
       "file": "tests/linux_overrides_tests.c",
       "pattern": "is the game's own console: it reaches the game"
+     },
+     {
+      "suite": "win64:menu_nav_tests",
+      "file": "tests/menu_nav_tests.c",
+      "pattern": "test_original_level_select_chord"
      }
     ]
    },
@@ -7755,7 +8015,7 @@
    "linux": {
     "status": "PLATFORM_ONLY",
     "evidence": [],
-    "reason": "the Linux release is the AppImage, packaged by its own branch"
+    "reason": "the Linux release is the AppImage (appimage-packaging-files)"
    }
   },
   {
@@ -8294,6 +8554,21 @@
       "suite": "win64:linux_level_abort_tests",
       "file": "tests/linux_level_abort_tests.c",
       "pattern": "test_regions"
+     },
+     {
+      "suite": "win64:custom_level_session_tests",
+      "file": "tests/custom_level_session_tests.cpp",
+      "pattern": "TestMapPictures"
+     },
+     {
+      "suite": "win64:custom_level_session_tests",
+      "file": "tests/custom_level_session_tests.cpp",
+      "pattern": "TestRestartLifecycle"
+     },
+     {
+      "suite": "win64:custom_level_session_tests",
+      "file": "tests/custom_level_session_tests.cpp",
+      "pattern": "TestModStartup"
      }
     ]
    },
@@ -8562,6 +8837,16 @@
       "suite": "script_instance_tests",
       "file": "tests/script_instance_tests.cpp",
       "pattern": "CheckInputReadKeepsRegisters"
+     },
+     {
+      "suite": "win64:custom_level_session_tests",
+      "file": "tests/custom_level_session_tests.cpp",
+      "pattern": "TestLevelsApart"
+     },
+     {
+      "suite": "win64:custom_level_session_tests",
+      "file": "tests/custom_level_session_tests.cpp",
+      "pattern": "TestScriptsForRenamedScene"
      }
     ]
    },
@@ -8615,11 +8900,23 @@
    ],
    "windows": {
     "status": "PASS",
-    "evidence": []
+    "evidence": [
+     {
+      "suite": "win64:linux_overrides_tests",
+      "file": "tests/linux_overrides_tests.c",
+      "pattern": "test_level_transition_names"
+     }
+    ]
    },
    "linux": {
     "status": "PASS",
-    "evidence": []
+    "evidence": [
+     {
+      "suite": "linux_overrides_tests",
+      "file": "tests/linux_overrides_tests.c",
+      "pattern": "test_level_transition_names"
+     }
+    ]
    }
   },
   {
@@ -9014,6 +9311,11 @@
       "suite": "level_actions_tests",
       "file": "tests/level_actions_tests.c",
       "pattern": "test_restart"
+     },
+     {
+      "suite": "win64:custom_level_session_tests",
+      "file": "tests/custom_level_session_tests.cpp",
+      "pattern": "CheckRestart"
      }
     ]
    },
@@ -9037,7 +9339,13 @@
    ],
    "windows": {
     "status": "PASS",
-    "evidence": []
+    "evidence": [
+     {
+      "suite": "win64:custom_level_session_tests",
+      "file": "tests/custom_level_session_tests.cpp",
+      "pattern": "TestLevelGuides"
+     }
+    ]
    },
    "linux": {
     "status": "PASS",
@@ -9079,6 +9387,10 @@
   {
    "suite": "tests\\link_recovery_tests.ps1",
    "reason": "the build script's recovery from a corrupt PDB link: build tooling, no player feature"
+  },
+  {
+   "suite": "smacker_ffmpeg_tests",
+   "reason": "the unshipped 32-bit reference build has no FFmpeg and plays its videos with the game's SMACKW32.DLL; the ffmpeg feature is proven by the 64-bit suites"
   }
  ]
 }

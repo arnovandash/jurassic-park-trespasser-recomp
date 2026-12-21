@@ -322,8 +322,12 @@ static int join_path(char* out, size_t cap, const char* base, const char* leaf) 
 }
 
 static int link_fixture(const char* src, const char* dst) {
+    int error;
     if (symlink(src, dst) == 0) return 1;
-    CHECK(0, "cannot symlink fixture %s -> %s (errno %d)", dst, src, errno);
+    error = errno;
+    /* Windows without symlink privilege cannot link a file across volumes; a copy leaves the install untouched. */
+    if (!jpt_fs_is_dir(src) && jpt_fs_copy_new(src, dst)) return 1;
+    CHECK(0, "cannot link or copy fixture %s -> %s (errno %d)", dst, src, error);
     return 0;
 }
 

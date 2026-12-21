@@ -283,7 +283,7 @@ Add-Exes $s @(
 $s = 'Windows AMD64 host'
 foreach ($row in @(
         , @('linux_call_spine_tests', 'the call spine: guest calls, imports, SelfMod dispatch, machine lock', 20)
-        , @('linux_profile_tests', 'the sampling profile of the guest thread: bounded hit tables, Build 116 work groups, sampled runs of lifted code, an import and a blocking wait in the light and detailed modes, native inclusive samples, the hold pace and buckets, slow frames, the off mode', 62)
+        , @('linux_profile_tests', 'the sampling profile of the guest thread: bounded hit tables and top lists of every capacity (A7D4F2), Build 116 work groups, sampled runs of lifted code, an import and a blocking wait in the light and detailed modes, native inclusive samples, the hold pace and buckets, slow frames, the off mode', 62)
         , @('linux_memory_tests', 'memory telemetry: the host cache budget by RAM size, the low-memory hysteresis, this process, the guest heap and a stand-in renderer video memory, once-a-second sampling', 29)
         , @('linux_telemetry_tests', 'the normal log''s performance summary: the machine line, what limits the frame rate (processor, graphics card, VSync or FPS limit) and the gameplay result line', 16)
         , @('linux_guest_ptr_tests', 'guest pointers and strings at the window''s edges', 15)
@@ -304,7 +304,7 @@ foreach ($row in @(
         , @('texture_simd_tests', 'vectorised mip downsample (opaque, binary and graded alpha), transparent-key fringe fill and coverage count against the per-texel reference; mip chains in row bands on the resource workers against one thread, with upload preparation timings', 60)
         , @('win64_timing_tests', 'Windows AMD64 sleep of the machine lock hand-over: a high-resolution wait, not the scheduler tick', 1)
         , @('geometry_bridge_tests', 'CONTINUOUS-3D-R6E9C4, CONTINUOUS-3D-B8F4D7, STABLE-WORLD-E7B4C9, STABLE-TERRAIN-TEXTURES-F9C2B7, TERRAIN-VISUAL-FIX-A8D3C6, TERRAIN-FIXED-ATLAS-E8C4B2, TERRAIN-ATLAS-QUALITY-C7F2A9, TERRAIN-NATIVE-MATERIALS-D8F3A6, static geometry selection, cache lifetime, LOD and submission across retail profiles, regular transparent polygons drawn before the depth sort, whole-mesh decode, GPU mesh review and cache, captured lighting, host mesh drawing (eye, back faces, off-screen polygons, projection, software-polygon overlap, GPU store corners and instance rows)', 120)
-        , @('linux_overrides_tests', 'CONTINUOUS-3D-R6E9C4, CONTINUOUS-3D-B8F4D7, the shared overrides and kernels over stub lifts: install sets, call forms, threads; polygon submission through the override with the lift''s GSUB callees bound and a thunk Direct3D device', 130)
+        , @('linux_overrides_tests', 'CONTINUOUS-3D-R6E9C4, CONTINUOUS-3D-B8F4D7, D9F3B7, E6A2C8, the shared overrides and kernels over stub lifts and the level transitions of a scripted custom level: install sets, with no guest memory mapped, a second boot with its own guest heap, call forms, threads; polygon submission through the override with the lift''s GSUB callees bound and a thunk Direct3D device', 130)
         , @('linux_gamepad_tests', 'CONTINUOUS-3D-R6E9C4, SDL3 gamepad layer over a fake backend: mapping, gameplay, menus, video skip through PeekMessageA (A, B, Start; held, unfocused, held into the next menu), hotplug, rumble', 70)
         , @('linux_hotkey_tests', 'host hotkeys and settings', 37)
         , @('linux_sdl_window_tests', 'SDL3 window backend on the dummy video driver: created hidden, fitted to the usable area, then shown; fullscreen and F11 restore the windowed rectangle', 37)
@@ -316,6 +316,7 @@ foreach ($row in @(
         , @('linux_hand_input_tests', 'LINUX-MOUSE-ARM-ISSUE11-D8F3A7, SDL mouse buttons through user32 into the game''s own CInput read: the hand held, moved, tapped, released, pause, focus loss, gamepad and menus', 45)
         , @('linux_mouse_tests', 'CONTINUOUS-3D-R6E9C4, mouse polling, capture, focus and menu hit testing with virtual windows', 40)
         , @('linux_save_files_tests', 'saves and their pictures, x86 .jpg pictures included', 39)
+        , @('smacker_ffmpeg_tests', 'the FFmpeg Smacker backend the AMD64 host plays its videos with: versions, licences, decoders, refused files (DATA UNAVAILABLE without FFmpeg)', 1)
         , @('update_tests', 'auto update of the AMD64 build: the 32-bit release upgrades to it, an x86 package is never installed over it', 250)
         , @('vulkan_policy_tests', 'renderer selection: the setting asked for and the renderer that draws, both in the session log', 400))) {
     Add-Suite $s 'exe' "win64:$($row[0])" $row[1] @{ MinChecks = $row[2]; Arch = 'x64'; Exe = $row[0] }
@@ -368,7 +369,7 @@ Add-Exes $s @(
     , @('active_ai_tests', 'Active AI Original 3 and Enhanced 6, pool protection', 80)
     , @('patch117_tests', 'official Patch 1.1: policy, level fingerprints, terrain tolerances, bAddChild, jump, hand, box-box, LZ interception', 800)
     , @('endgame_tests', 'EndGameDDF: the fm.ini name, the menu path and the window file the game reads', 25)
-    , @('ai_activities_tests', 'ActJump and ActDie: the brain objects, their vtables and fields, activation, rating, the jump request and the dying vocal; a game function called from inside another leaves the caller''s registers and flags as they were', 40)
+    , @('ai_activities_tests', 'D9F3B7, ActJump and ActDie: the brain objects, their vtables and fields, activation, rating, the jump request and the dying vocal; a game function called from inside another leaves the caller''s registers and flags as they were; a second boot builds its own vtables', 40)
     , @('ai_extended_activities_tests', 'the twelve extended activities of EnableAiActivityEx over a fake brain: place, vtable, resources and bit of each, their ratings and commands, vocals, target changes, the shoulder charge and its head point, single bits, bit 35, no bits, no session and saves', 100)
     , @('ce_particles_tests', 'EnableWoodSapParticles: the Wood and Sap definitions of Trespasser CE added to the game''s particle table once per world load, only when the level asks; off, failed loads and the campaign add nothing', 17)
 )
@@ -1334,11 +1335,13 @@ function Write-FailedOutput([string]$Label, [string[]]$Lines, [string]$Suffix = 
     $folder = Join-Path $root 'build\test-history\failures'
     $file = Join-Path $folder ((($Label + $Suffix) -replace '[^A-Za-z0-9._-]+', '_').Trim('_') + '.log')
     $kept = $false
-    try {
-        New-Item -ItemType Directory -Force -Path $folder | Out-Null
-        [IO.File]::WriteAllLines($file, [string[]]@($Lines), (New-Object Text.UTF8Encoding($false)))
-        $kept = $true
-    } catch { }
+    if (-not $nestedGate) {
+        try {
+            New-Item -ItemType Directory -Force -Path $folder | Out-Null
+            [IO.File]::WriteAllLines($file, [string[]]@($Lines), (New-Object Text.UTF8Encoding($false)))
+            $kept = $true
+        } catch { }
+    }
     Write-Host "  ----- output of $Label$Suffix -----" -ForegroundColor Red
     if ($Detail -or -not $kept -or $script:ValidationSuiteDir) {
         $Lines | ForEach-Object { Write-Host "        $_" }
@@ -1379,6 +1382,7 @@ function Get-Counts([object[]]$Lines) {
     $checks = 0
     foreach ($line in $Lines) {
         if ($line -match '(\d+) checks') { $checks = [int]$Matches[1] }
+        elseif ($line -match '(\d+) passed, 0 failed') { $checks = [int]$Matches[1] }
         elseif ($line -match '^Ran (\d+) tests?') { $checks = [int]$Matches[1] }
     }
     return $checks

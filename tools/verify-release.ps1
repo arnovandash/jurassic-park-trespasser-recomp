@@ -56,6 +56,9 @@ $LocalPaths = @($LocalPaths) + $DevelopmentSources + @($DevelopmentSources | For
 # trg-updater.exe runs alone from a temporary folder: it may load nothing but Windows itself.
 $HelperSystemDlls = @('kernel32.dll', 'shell32.dll', 'user32.dll', 'advapi32.dll', 'ntdll.dll', 'shlwapi.dll',
     'ole32.dll', 'bcrypt.dll')
+# trespasser_recomp.exe: Windows' own libraries. The C++ runtime ships beside it; FFmpeg and SDL3 are linked in.
+$ProgramSystemDlls = $HelperSystemDlls + @('gdi32.dll', 'imm32.dll', 'oleaut32.dll', 'setupapi.dll', 'version.dll', 'winhttp.dll',
+    'winmm.dll', 'd3d11.dll', 'd3dcompiler_47.dll', 'dxgi.dll')
 
 # The PE header facts a release depends on: the subsystem, the architecture of the two programs together, the DLLs the
 # helper imports and a debug entry that would name a PDB. $null for a file that is not a PE image.
@@ -198,6 +201,12 @@ function Test-ReleaseFolder([string]$Dir) {
             $problems.Add("$($Release.program) lacks the x64 PE mitigations (Dynamic base, NX, High Entropy VA)")
         }
         if ($programFacts.Pdb) { $problems.Add("$($Release.program) names a PDB: $($programFacts.Pdb)") }
+        foreach ($dll in $programFacts.Imports) {
+            $library = $dll.ToLowerInvariant()
+            if ($ProgramSystemDlls -notcontains $library -and $RuntimeDlls -notcontains $library -and $library -notmatch '^api-ms-win-') {
+                $problems.Add("$($Release.program) imports $dll, which neither ships beside it nor comes with Windows")
+            }
+        }
         foreach ($section in $programFacts.Sections) {
             if ($section -match '^\.z?debug_' -or $section -eq '.gnu_debugdata') { $problems.Add("$($Release.program) holds debug sections: $section") }
         }

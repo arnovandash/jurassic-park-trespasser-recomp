@@ -83,6 +83,16 @@ class Fingerprint(unittest.TestCase):
             write(root / "launcher" / "launcher.cpp", "int b;\n")
             self.assertNotEqual(before, source_fingerprint.fingerprint(root))
 
+    def test_every_third_party_source_compiled_into_the_program_takes_part(self):
+        for source in ("third_party/assao/ASSAO.hlsl", "external/squirrel/squirrel/sqvm.cpp"):
+            with self.subTest(source=source), tempfile.TemporaryDirectory() as folder:
+                root = Path(folder)
+                make_tree(root)
+                write(root / source, "a\n")
+                before = source_fingerprint.fingerprint(root)
+                write(root / source, "b\n")
+                self.assertNotEqual(before, source_fingerprint.fingerprint(root))
+
     def test_windows_package_refuses_a_program_built_from_other_sources(self):
         package = (ROOT / "tools" / "package.ps1").read_text(encoding="utf-8")
         self.assertIn("source_fingerprint.py", package)

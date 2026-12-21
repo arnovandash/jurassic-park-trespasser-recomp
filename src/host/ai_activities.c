@@ -1024,6 +1024,8 @@ void ai_activities_brain_hook(void) {
 
 void GHOOK(0x00420E0B)(void) { ai_activities_brain_hook(); }
 
+void ai_activities_reset(void) { memset(&A, 0, sizeof A); }
+
 void ai_activities_summary(void) {
     if (A.made) host_log("ai", "EnableAiActivityEx: %u activity objects installed", A.made);
 }

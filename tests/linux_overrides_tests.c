@@ -19,9 +19,11 @@
 #include "guest_thunks.h"
 #include "guest_va.h"
 #include "host_policy.h"
+#include "jpt_custom_level.h"
 #include "jpt_fs.h"
 #include "jpt_game_version.h"
 #include "jpt_geometry_bridge.h"
+#include "jpt_level_scripts.h"
 #include "jpt_sync.h"
 #include "jpt_user_data.h"
 #include "jpt_vpath.h"
@@ -1302,8 +1304,191 @@ static void test_guest_call_preserves_ecx_edx(void) {
     lx_spine_init((lx_table_t){ NULL, 0 }, (lx_table_t){ NULL, 0 });
 }
 
+/* What --self-check does: the features over no guest memory at all. */
+static void test_without_guest_memory(void) {
+    jpt_config_t cfg;
+    install_config(&cfg);
+    CHECK(!gm_base(), "no guest window is mapped");
+    CHECK(lx_features_start(&cfg, "", "en-116", NULL, NULL), "features start with no game image mapped");
+    CHECK(lx_overrides_counts().installed > 0 && lx_overrides_counts().required_refused == 0, "the overrides are installed all the same");
+    lx_features_stop();
+}
+
+/* A second boot in the process has its own guest memory: nothing the features took from the first one's heap may be kept. */
+static void test_each_boot_allocates_its_own(void) {
+    static lx_gpu_ops_t ops;
+    uint64_t bytes[2] = { 0, 0 };
+    unsigned blocks[2] = { 0, 0 };
+    jpt_config_t cfg;
+    install_config(&cfg);
+    memset(&ops, 0, sizeof ops);
+    ops.name = "test", ops.available = gpu_yes, ops.generation = gpu_generation;
+    lx_d3d_set_gpu(&ops);
+    for (int boot = 0; boot < 2; boot++) {
+        gm_usage_t before, after;
+        lx_thread_t* thread;
+        CHECK(gm_init(0, 0) && ht_init(), "boot %d reserves a guest window", boot);
+        hle_init(NULL, 0x00400000u, "C:\\trespass.exe");
+        lx_spine_init((lx_table_t){ NULL, 0 }, (lx_table_t){ NULL, 0 });
+        CHECK(gm_alloc_pages(0x00640000u, 0x00220000u, "fake guest statics"), "boot %d has its statics", boot);
+        thread = lx_thread_new(2 * 1024 * 1024);
+        lx_thread_attach(thread);
+        gm_usage(&before);
+        CHECK(lx_features_start(&cfg, "game", "en-116", NULL, NULL), "features start in boot %d", boot);
+        gm_usage(&after);
+        bytes[boot] = after.heap_bytes - before.heap_bytes, blocks[boot] = after.heap_blocks - before.heap_blocks;
+        lx_features_stop();
+        lx_thread_detach();
+        lx_thread_free(thread);
+        hle_shutdown();
+        gm_shutdown();
+    }
+    lx_d3d_set_gpu(NULL);
+    CHECK(blocks[0] >= 2 && blocks[1] == blocks[0] && bytes[1] == bytes[0],
+          "each boot takes the mesh vertices and the light scratch from its own heap (%u blocks, %llu bytes; then %u, %llu)", blocks[0],
+          (unsigned long long)bytes[0], blocks[1], (unsigned long long)bytes[1]);
+}
+
+/* ---- level transitions of a scripted custom level ------------------------------------------------------------------- */
+
+#define ROUTE_ROOT "build/linux_overrides_tests_user"
+#define ROUTE_PACKAGE ROUTE_ROOT "/custom_levels/Route"
+#define ROUTE_WORLD 0x00A00000u
+#define ROUTE_NAME 0x00A00100u
+
+static struct {
+    unsigned loads;
+    uint32_t at, world;
+    char name[64];
+} s_load;
+static uint32_t s_request;
+static int s_balanced;
+
+/* CWorld::DeferredLoad(name): thiscall, ret 4. */
+static void lifted_deferred_load(uint32_t va) {
+    if (va != 0x00607E90u) return;
+    s_load.loads++;
+    s_load.at = MEM32(g_esp + 4);
+    s_load.world = g_ecx;
+    guest_read_string(s_load.at, s_load.name, sizeof s_load.name);
+    g_esp += 8u;
+}
+
+static void body_level_trigger(void) {
+    const uint32_t esp = g_esp;
+    push_args(1, &s_request);
+    g_ecx = ROUTE_WORLD;
+    lift116_sub_00607E90();
+    s_balanced = g_esp == esp;
+    g_esp = esp;
+}
+
+static void body_queued_transition(void) {
+    const uint32_t esp = g_esp;
+    jpt_level_scripts_transition_step();
+    s_balanced = g_esp == esp;
+}
+
+static void trigger_level(const char* scene) {
+    memset(&s_load, 0, sizeof s_load);
+    s_request = put_text(ROUTE_NAME, scene);
+    run_on_guest(body_level_trigger);
+}
+
+static void queue_level(const char* scene) {
+    memset(&s_load, 0, sizeof s_load);
+    CHECK(jpt_level_scripts_set_next_level(scene), "%s is queued", scene);
+    run_on_guest(body_queued_transition);
+}
+
+static int write_file(const char* path, const char* text) {
+    FILE* f = fopen(path, "wb");
+    int ok;
+    if (!f) return 0;
+    ok = fputs(text, f) >= 0;
+    return fclose(f) == 0 && ok;
+}
+
+static int activate_route_package(void) {
+    static const char* const script = "class Router extends LevelScript {\n"
+                                      "  static SCN = \"alpha.scn\";\n"
+                                      "  function OnLevelTransitionRequested(next) {\n"
+                                      "    if (next == \"cancel.scn\") TP_Engine.SetNextLevel(null);\n"
+                                      "    else if (next == \"old.scn\") TP_Engine.SetNextLevel(\"other.scn\");\n"
+                                      "  }\n"
+                                      "}\n";
+    jpt_custom_level_request_t request;
+    char error[256] = "";
+    jpt_make_dirs(ROUTE_PACKAGE);
+    if (!write_file(ROUTE_PACKAGE "/alpha.scn", "scene") || !write_file(ROUTE_PACKAGE "/router.nut", script) ||
+        !write_file(ROUTE_PACKAGE "/runtime.map", "trespasser-runtime 1\nnut router.nut\nuses alpha.scn|router.nut\n"))
+        return 0;
+    memset(&request, 0, sizeof request);
+    snprintf(request.package, sizeof request.package, "Route");
+    snprintf(request.scene, sizeof request.scene, "alpha.scn");
+    if (jpt_custom_level_activate(ROUTE_ROOT, &request, error, sizeof error)) return 1;
+    printf("not active: %s\n", error);
+    return 0;
+}
+
+/* Two boots: each has its own guest memory for the name the host hands the game. */
+static void test_level_transition_names(void) {
+    static const lx_entry_t entries[] = { { 0x00607E90u, lift116_sub_00607E90 } };
+    jpt_config_t cfg;
+    install_config(&cfg);
+    for (int boot = 0; boot < 2; boot++) {
+        lx_thread_t* thread;
+        char kept[64] = "";
+        CHECK(gm_init(0, 0) && ht_init(), "boot %d reserves a guest window", boot);
+        hle_init(NULL, 0x00400000u, "C:\\trespass.exe");
+        lx_spine_init((lx_table_t){ entries, 1 }, (lx_table_t){ NULL, 0 });
+        CHECK(gm_alloc_pages(0x00640000u, 0x00220000u, "fake guest statics") && gm_alloc_pages(ROUTE_WORLD, 0x1000u, "fake world"),
+              "boot %d has its statics and world", boot);
+        thread = lx_thread_new(2 * 1024 * 1024);
+        lx_thread_attach(thread);
+        CHECK(activate_route_package(), "boot %d activates the scripted package", boot);
+        CHECK(lx_features_start(&cfg, "game", "en-116", NULL, NULL) && installed(0x00607E90u), "boot %d hooks CWorld::DeferredLoad", boot);
+        write32(0x0073F444u, ROUTE_WORLD);
+        jpt_level_scripts_start(JPT_SESSION_CUSTOM, NULL);
+        jpt_level_scripts_begin(JPT_REASON_INITIAL, "alpha.scn", NULL);
+        jpt_level_scripts_ready(1);
+        reset_calls();
+        g_body = lifted_deferred_load;
+
+        trigger_level("next.scn");
+        CHECK(s_load.loads == 1 && s_load.at == s_request && s_load.world == ROUTE_WORLD && s_balanced,
+              "boot %d: an unchanged transition keeps the game's own name (%s)", boot, s_load.name);
+        trigger_level("levels\\next.scn");
+        CHECK(s_load.loads == 1 && s_load.at == s_request, "boot %d: a folder the script left alone is kept (%s)", boot, s_load.name);
+        trigger_level("old.scn");
+        CHECK(s_load.loads == 1 && !strcmp(s_load.name, "other.scn") && s_load.world == ROUTE_WORLD && s_balanced,
+              "boot %d: the game loads the name the script chose (%s)", boot, s_load.name);
+        CHECK(guest_read_string(s_request, kept, sizeof kept) && !strcmp(kept, "old.scn"), "boot %d: the trigger's name is untouched", boot);
+        trigger_level("cancel.scn");
+        CHECK(!s_load.loads && s_balanced, "boot %d: a cancelled transition loads nothing and returns as ret 4 does", boot);
+        queue_level("queued.scn");
+        CHECK(s_load.loads == 1 && !strcmp(s_load.name, "queued.scn") && s_load.world == ROUTE_WORLD && s_balanced,
+              "boot %d: a queued transition starts (%s)", boot, s_load.name);
+        queue_level("old.scn");
+        CHECK(s_load.loads == 1 && !strcmp(s_load.name, "other.scn") && s_balanced, "boot %d: a queued name is changed once (%s)", boot,
+              s_load.name);
+
+        reset_calls();
+        jpt_custom_level_deactivate();
+        lx_features_stop();
+        lx_thread_detach();
+        lx_thread_free(thread);
+        hle_shutdown();
+        gm_shutdown();
+    }
+    lx_spine_init((lx_table_t){ NULL, 0 }, (lx_table_t){ NULL, 0 });
+}
+
 int main(void) {
     setvbuf(stdout, NULL, _IONBF, 0);
+    lx_lift116_register_overrides();
+    lx_features_lift_calls(jpt_gsub_by_lift);
+    test_without_guest_memory();
     if (!gm_init(0, 0) || !ht_init()) {
         printf("cannot reserve the guest window\n");
         return 2;
@@ -1320,8 +1505,6 @@ int main(void) {
     }
     s_thread = lx_thread_new(2 * 1024 * 1024);
     lx_thread_attach(s_thread);
-    lx_lift116_register_overrides();
-    lx_features_lift_calls(jpt_gsub_by_lift);
     test_tables();
     test_install();
     test_direct3d_hooks();
@@ -1348,6 +1531,8 @@ int main(void) {
     lx_thread_free(s_thread);
     hle_shutdown();
     gm_shutdown();
+    test_each_boot_allocates_its_own();
+    test_level_transition_names();
     printf("linux_overrides_tests: %d checks, %d failures\n", g_checks, g_failures);
     return g_failures ? 1 : 0;
 }

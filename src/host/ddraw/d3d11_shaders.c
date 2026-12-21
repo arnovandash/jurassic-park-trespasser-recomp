@@ -556,7 +556,7 @@ const char d3d11_shader_source[] =
     "  return float4(gamma_lut.Load(int3(k.r, 0, 0)).r, gamma_lut.Load(int3(k.g, 0, 0)).g,\n"
     "                gamma_lut.Load(int3(k.b, 0, 0)).b, c.a);\n"
     "}\n"
-    /* The terrain's original materials (TERRAIN-NATIVE-MATERIALS, terrain_native.c): the fixed grid of material
+    /* The terrain's original materials (terrain_native.c): the fixed grid of material
      * triangle ids over the level's square, each triangle's affine map to its own texture, the materials' original
      * pixels and mip chains, and the game's light apart from them. */
     "Texture2D<uint> terrain_map : register(t25);\n"

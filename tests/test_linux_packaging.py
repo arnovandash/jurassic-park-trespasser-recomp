@@ -568,6 +568,12 @@ class GpuSkipClassification(unittest.TestCase):
         self.assertEqual(sorted(self.gate.EXE_PARTS["vulkan_render_tests"]), list(range(1, count + 1)))
         self.assertLessEqual(self.gate.PART_WORKERS, 4)
 
+    def test_a_failing_part_keeps_its_assertion_above_the_tail(self):
+        assertions = ["./tests/terrain_activation.c:1894: st_read(...)", "FAIL ./tests/vulkan_render_tests.c:3168: ok"]
+        text = "\n".join(assertions + ["log %d" % i for i in range(40)] + ["v: 90 checks, 1 failures"])
+        merged = self.gate.merge_parts("v", [(1, self.gate.result_row("v", 1, text, 3.0))], 3.0)
+        self.assertEqual(merged.output[1:], assertions + text.splitlines()[-25:])
+
     def test_a_split_suite_passes_only_when_every_part_does(self):
         row = lambda code, text: self.gate.result_row("v", code, text, 3.0)
         good, other = row(0, "v: 90 checks, 0 failures"), row(0, "v: 10 checks, 0 failures")

@@ -1948,6 +1948,12 @@ static void load_ground(int beach, jpt_level_reason_t reason) {
     }
 }
 
+/* Any one file counts as installed, so a partial install still fails. */
+static int retail_ground_present(void) {
+    return jpt_fs_exists(TF_IJ_DATA "be.GRF") || jpt_fs_exists(TF_IJ_DATA "be.wtd") ||
+           jpt_fs_exists(TF_IJ_DATA "ij.GRF") || jpt_fs_exists(TF_IJ_DATA "ij.wtd");
+}
+
 int tf_terrain_activation(tf_readback_fn readback, void* context, unsigned red_channel, int point_filter,
                           tf_recreate_fn recreate) {
     char error[256];
@@ -1979,11 +1985,13 @@ int tf_terrain_activation(tf_readback_fn readback, void* context, unsigned red_c
     jpt_session_begin(&session);
     jpt_custom_level_set_game(tf_game_file);
     jpt_level_world_set_loaded(world_loaded);
-    if (!failures) load_ground(1, JPT_REASON_NEW_GAME);
-    if (!failures) load_ground(0, JPT_REASON_TRANSITION);
-    if (!failures) load_ground(1, JPT_REASON_TRANSITION);
+    const int retail = retail_ground_present();
+    if (!retail) printf("DATA UNAVAILABLE: IJ terrain activation\n");
+    if (retail && !failures) load_ground(1, JPT_REASON_NEW_GAME);
+    if (retail && !failures) load_ground(0, JPT_REASON_TRANSITION);
+    if (retail && !failures) load_ground(1, JPT_REASON_TRANSITION);
     CHECK(jpt_session_reason(1, 0) == JPT_REASON_LOAD_SAVE);
-    if (!failures) load_ground(1, JPT_REASON_LOAD_SAVE);
+    if (retail && !failures) load_ground(1, JPT_REASON_LOAD_SAVE);
     jpt_level_world_set_loaded(NULL);
     jpt_custom_level_set_game(NULL);
     stable_terrain_world_loaded(NULL, NULL);
@@ -1993,5 +2001,5 @@ int tf_terrain_activation(tf_readback_fn readback, void* context, unsigned red_c
     free(st_arena);
     st_arena = NULL;
     g_mem_base = 0;
-    return !failures && loads == 4;
+    return !failures && loads == (retail ? 4u : 0u);
 }

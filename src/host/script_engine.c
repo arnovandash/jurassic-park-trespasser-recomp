@@ -293,14 +293,30 @@ static int game_completed(void* user) {
     return endgame_signal_completed();
 }
 
+#define SCENE_NAME_MAX 64u
+#define SCENE_SLOT 3u
+
+/* CWorld::DeferredLoad copies the name before it returns. */
+static uint32_t scene_argument(const char* scene) {
+    const uint32_t at = guest_scratch(SCENE_SLOT, SCENE_NAME_MAX);
+    if (at) snprintf((char*)ADDR(at), SCENE_NAME_MAX, "%s", scene);
+    return at;
+}
+
+static const char* file_name(const char* path) {
+    const char* slash = strrchr(path, '/');
+    const char* back = strrchr(path, '\\');
+    if (back && (!slash || back > slash)) slash = back;
+    return slash ? slash + 1 : path;
+}
+
 static int start_transition(void* user, const char* scene) {
     uint32_t world = 0, at, result = 0;
     int called;
     (void)user;
     if (!scene || !*scene || !guest_read32(WORLD, &world) || !world) return 0;
-    at = guest_scratch(3, 64);
+    at = scene_argument(scene);
     if (!at) return 0;
-    snprintf((char*)ADDR(at), 64, "%s", scene);
     S.bypass_transition = 1;
     called = guest_call(WORLD_DEFERRED_LOAD, world, &at, 1, 0, &result);
     S.bypass_transition = 0;
@@ -310,7 +326,7 @@ static int start_transition(void* user, const char* scene) {
 /* CWorld::DeferredLoad, the request of ActionType 16: the scripts see it before the world does, and may change or cancel it. */
 static void deferred_load(void) {
     const uint32_t self = g_ecx, at = g_alias_entry ? 0 : GUEST_ARG(0);
-    char scene[64], chosen[64];
+    char scene[SCENE_NAME_MAX], chosen[SCENE_NAME_MAX];
     if (g_alias_entry || S.bypass_transition || !jpt_custom_level_active() || !at) {
         S.deferred_load();
         return;
@@ -322,24 +338,23 @@ static void deferred_load(void) {
     if (!jpt_level_scripts_transition_requested(scene, chosen, sizeof chosen)) {
         host_log("script", "level transition to %s cancelled by OnLevelTransitionRequested", scene);
         g_eax = 0;
-        g_esp += 4;
+        GUEST_RETURN_STDCALL(1);
         return;
     }
     if (!chosen[0]) {
         host_log("script", "level transition to %s has no scene file name: the game stays in the current level", scene);
         g_eax = 0;
-        g_esp += 4;
+        GUEST_RETURN_STDCALL(1);
         return;
     }
-    if (strcmp(scene, chosen)) {
-        const uint32_t scratch = guest_scratch(4, 64);
-        if (!scratch) {
-            S.deferred_load();
-            return;
+    if (strcmp(file_name(scene), chosen)) {
+        const uint32_t renamed = scene_argument(chosen);
+        if (renamed) {
+            GUEST_ARG(0) = renamed;
+            host_log("script", "level transition to %s changed to %s", scene, chosen);
+        } else {
+            host_log("script", "level transition to %s could not be changed to %s: no guest memory", scene, chosen);
         }
-        snprintf((char*)ADDR(scratch), 64, "%s", chosen);
-        MEM32(g_esp + 4) = scratch;
-        host_log("script", "level transition to %s changed to %s", scene, chosen);
     }
     g_ecx = self;
     S.deferred_load();

@@ -3,9 +3,12 @@
 Linux feature parity with the Windows build (launcher, portable folders, application identity, AppImage contract, settings) is the chapter
 "Linux feature parity (JPT-LNX4K)" below and the inventory [LINUX_PARITY.md](LINUX_PARITY.md); the rest of this file is the bring-up record.
 
-Status: **bring-up. The lifted guest runs on Linux x86_64, headless, through the CRT and C++ start-up, the window, DirectDraw and into
-the game's own loop: against a virtual window it draws the original main menu (measured: 4 161 distinct colours at frame 400 against 1
-at frame 5).** The SDL3 window backend (`--run`) opened the window and the main menu on WSLg/X11 in a first manual run; New Game then stopped at
+Status: **experimental.** The 64-bit host described here is also the Windows program from v0.1.7 on; on Linux this release is covered by
+headless suites and has not been played, and the Steam Deck has not been validated on hardware.
+
+First bring-up: the lifted guest ran headless through the CRT and C++ start-up, the window, DirectDraw and into
+the game's own loop: against a virtual window it drew the original main menu (measured: 4 161 distinct colours at frame 400 against 1
+at frame 5). The SDL3 window backend (`--run`) opened the window and the main menu on WSLg/X11 in a first manual run; New Game then stopped at
 `DrawTextExA`. After the text, file, audio and `GetDC` work below, the headless scripted New Game (click NEW GAME, 700 frames) loads
 Beach and renders it, with the DirectSound layer on SDL's dummy driver. With FFmpeg in the build the game's own Smacker videos play
 (headless: `newgame.smk` and the intro decoded and drawn by the guest); without it `NoVideo` is answered 1 and the game skips them.
@@ -150,7 +153,7 @@ From Windows one command prepares the complete release (Windows ZIP and Linux Ap
 `-SkipBuild` packages the existing builds of both platforms; `-Clean` rebuilds both; `-WslDistro` names another existing WSL distribution (default `UbuntuBuild`). Nothing
 else is typed: no `ci-deps.sh`, no WSL path, no copying and no hashing. `package-release.ps1`
 
-* removes stale artifacts of the asset prefix from `dist\`, runs `tools\package.ps1` (Release x86 build, ZIP, `.zip.sha256`) and checks the ZIP;
+* removes stale artifacts of the asset prefix from `dist\`, runs `tools\package.ps1` (Release x64 build, the `windows-x64` ZIP, its `windows-x86` copy and their `.zip.sha256` files) and checks the ZIP;
 * requires the WSL2 distribution **`UbuntuBuild`** (Ubuntu 20.04, glibc 2.31) and stops with a clear message when it is missing: it is provisioned
   once for all projects (`ubuntu-build/docs/MIGRATION.md`; `ub-doctor` checks it). The script never imports, creates or changes a distribution and
   installs nothing in it (`tools\release-inputs.ps1`). The former per-project distribution `JptFocalBuild` is retired;
@@ -698,8 +701,9 @@ is below; nothing is copied.
   1024x576, 16:10 960x600, 21:9 1280x540, 32:9 2048x576) and the 3D target follows the Resolution setting at that shape.
 * **Menus at the render resolution.** The x86 menu canvas (`ui_canvas.c`) and gameplay text scaling (`game_text.c`) are
   shared with the Windows x86 host.
-* **Not done.** The gameplay 2D picture and HUD are not drawn at the render resolution as on Windows x86: the host's
-  overlays are composed at the gameplay screen and scaled into the picture, and the HD videos are not part of this host.
+* **HD videos.** The 64-bit host presents them on the graphics card (`linux_video_hd.c`): Direct3D 11 or Vulkan on Windows, Vulkan on
+  Linux. Not validated in play.
+* **Not done.** The gameplay 2D picture is drawn at the gameplay screen's size and scaled, not at the render resolution as on Windows x86.
 
 Suites: `linux_frontend_tests` (scene reading, painter, text, compositor geometry, pointer, resize, session, performance,
 loading), `linux_prompts_tests` (the controls card, its hint and inline key glyphs), `linux_gamepad_tests` (menu

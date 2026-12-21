@@ -612,7 +612,7 @@ is not part of this work.
   depends on it. The log's `[settings]` line names the requested and effective state of each part, and a part the
   hardware cannot use says why.
 - **Frame rate in title** and **Render resolution in title** (Gameplay, as in the other ports; keys `show_fps`, On by
-  default, and `show_resolution_title`, Off by default): the title is always `Jurassic Park: Trespasser Recompiled | x86 |
+  default, and `show_resolution_title`, Off by default): the title is always `Jurassic Park: Trespasser Recompiled | x64 |
   D3D11` (the renderer's name), then ` | 2560x1920` and ` | FPS: 60.0` when they are on and known, in that order, never
   with a separator left over. The resolution is the render size with D3D11 (the Render resolution box), the gameplay
   mode with Software or Original, not the window or the desktop; menus and videos do not change it, and nothing is shown

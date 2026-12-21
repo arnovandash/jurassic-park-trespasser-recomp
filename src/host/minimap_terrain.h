@@ -85,7 +85,7 @@ int terrain_materials_render(const terrain_materials_t* materials, float x, floa
                              unsigned side, uint32_t* pixels);
 
 /* The level's ground materials as the game composes them, for the GPU's native-material terrain
- * (TERRAIN-NATIVE-MATERIALS): every texture's original pixels and every triangle in composition order, the
+ * (terrain_native.h): every texture's original pixels and every triangle in composition order, the
  * highest layer first, with its world position and its texture coordinates. Only the pixels are borrowed. */
 typedef struct {
     const uint8_t* pixels; /* RGBA, row 0 at the texture's top */

@@ -10,6 +10,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from collections import Counter
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -60,9 +61,9 @@ class LiftArtifacts(unittest.TestCase):
                            if name.endswith(".c"))
             vas = re.findall(r"^GUEST_OVERRIDE\(([0-9A-F]{8}),", (ROOT / listed[lift]).read_text(encoding="utf-8"), re.M)
             self.assertTrue(vas, lift)
+            bodies = Counter(re.findall(rf"^void {lift}_((?:lifted_)?sub_[0-9A-F]{{8}})\(void\) \{{", text, re.M))
             for va in vas:
-                lifted = len(re.findall(rf"^void {lift}_lifted_sub_{va}\(void\) \{{", text, re.M))
-                plain = len(re.findall(rf"^void {lift}_sub_{va}\(void\) \{{", text, re.M))
+                lifted, plain = bodies[f"lifted_sub_{va}"], bodies[f"sub_{va}"]
                 self.assertEqual((lifted, plain), (1, 0), f"{lift} sub_{va}: {lifted} lifted, {plain} plain definitions")
 
     def test_a_tampered_archive_is_refused(self):

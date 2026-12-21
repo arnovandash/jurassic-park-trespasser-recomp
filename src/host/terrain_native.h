@@ -1,4 +1,4 @@
-/* The level's ground as original materials over the terrain's own square (TERRAIN-NATIVE-MATERIALS): a fixed grid of
+/* The level's ground as original materials over the terrain's own square: a fixed grid of
  * material triangle ids, the triangles' affine texture maps, the materials' original pixels with their mip chains, and
  * the game's light apart from the pixels. */
 #ifndef JPT_TERRAIN_NATIVE_H

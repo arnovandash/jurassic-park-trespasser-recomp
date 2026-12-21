@@ -84,6 +84,9 @@ try {
     $tokens = $null
     [void][System.Management.Automation.Language.Parser]::ParseInput($text, [ref]$tokens, [ref]$errors)
     Check (@($errors).Count -eq 0) 'tools\test.ps1 parses'
+    $counter = [System.Management.Automation.Language.Parser]::ParseInput($text, [ref]$null, [ref]$null).Find({ param($node) $node -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -eq 'Get-Counts' }, $true)
+    . ([scriptblock]::Create($counter.Extent.Text))
+    Check ((Get-Counts @('357 passed, 0 failed, 0 skipped')) -eq 357 -and (Get-Counts @('x_tests: 38 checks, 0 failures')) -eq 38 -and (Get-Counts @('Ran 4 tests in 0.1s')) -eq 4 -and (Get-Counts @('3 passed, 1 failed')) -eq 0) 'a suite that reports "N passed, 0 failed" is counted as one that reports checks'
     Check ($text -notmatch '(?m)^[^#\r\n]*\b[A-Za-z]:\\\\?[A-Za-z]') 'no drive-letter path in the gate'
     Check ($text -match '\$PSScriptRoot' -and $text -notmatch '(?i)\b(Set-Location|Push-Location|Pop-Location)\b|^\s*cd\s') 'paths come from the script folder; the caller''s folder is never used or changed'
     Check ($text -notmatch '(?i)Start-Process|build\.ps1\s+-Run|Start-Proc\s+[^\r\n]*(trespasser_recomp|jpt_launcher)') 'the gate starts neither the game nor the launcher'

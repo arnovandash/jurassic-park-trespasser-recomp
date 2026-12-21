@@ -145,7 +145,7 @@ typedef struct {
     const uint32_t* bgra;
 } jpt_terrain_page_t;
 
-/* A level's ground as original materials in the GPU's own memory (TERRAIN-NATIVE-MATERIALS): a grid of material
+/* A level's ground as original materials in the GPU's own memory: a grid of material
  * triangle ids over the terrain's own square, the triangles' affine texture maps, each material's original pixels
  * with its mip chain, the base texture, and the game's light apart from the pixels. Built once a level. */
 #define JPT_TERRAIN_TRIANGLES_MAX 0xFFFFu

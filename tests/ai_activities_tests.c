@@ -400,6 +400,20 @@ int main(void) {
     ai_activities_summary();
     CHECK(strstr(g_log, "2 activity objects") != NULL);
 
+    /* A second boot: the vtables are built again in its own guest memory, over the same host code. */
+    {
+        uint32_t again, act = MEM32(die_vtable + 8u);
+        ai_activities_reset();
+        MEM32(die_vtable + 8u) = 0;
+        g_session = 1;
+        g_esi = BRAIN + ACTIVITIES + 0x2E * 4u;
+        g_edi = 0;
+        ai_activities_brain_hook();
+        again = MEM32(MEM32(BRAIN + ACTIVITIES + EAT_DIE * 4u));
+        CHECK(again != die_vtable && MEM32(again + 8u) == act && host_range(act));
+        g_session = 0;
+    }
+
     /* What a game function called from inside another leaves in the registers stays with it (src/host/guest_regs.c). */
     {
         uint32_t r = 0;

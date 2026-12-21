@@ -1426,7 +1426,8 @@ void mesh_draw_install(int on) {
     SW.count = 0;
     store_reset();
     s_restore_pending = s_restored = 0;
-    if (on && !s_buffer) s_buffer = guest_persist(BATCH_VERTICES * TL_BYTES);
+    /* On Linux and x64 it belongs to one boot's guest heap. */
+    s_buffer = on ? guest_persist(BATCH_VERTICES * TL_BYTES) : 0;
     s_on = on && s_buffer;
     if (on) host_log("renderer", "static and movable meshes drawn by the host once the game has lit them: %s", s_on ? "on" : "off (no memory)");
 }

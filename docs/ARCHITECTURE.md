@@ -1095,8 +1095,8 @@ unresolved targets keep their reports and codes.
 
 ## Audio (SDL3) and Smacker
 
-The audio and the Smacker video layers are written to build for Windows x86 (the playable host) and for Linux x86_64
-(not yet playable: `tests/linux` builds and tests them natively, headless). Nothing under `src/host/audio` (except
+The audio and the Smacker video layers are written to build for the 32-bit Windows host and for the 64-bit host of
+Windows and Linux (`tools/linux_audio_probe.sh` builds and tests them natively on Linux, headless). Nothing under `src/host/audio` (except
 `platform/`), `src/host/abi` and `src/host/video/smacker_*` includes a Windows header, uses a Windows type, lock or atomic,
 loads a DLL or squeezes a pointer into 32 bits; `tests/test_audio_portability.py` fails the gate if that changes.
 

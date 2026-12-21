@@ -98,6 +98,14 @@ static void queue_mouse(lx_event_kind_t kind, int down) {
     lx_virtual_queue_event(&ev);
 }
 
+static unsigned s_pairs;
+
+static void count_pairs(void) {
+    physics_counts_t pc;
+    physics_counts_take(&pc);
+    s_pairs += pc.pairs;
+}
+
 static char* read_log(void) {
     FILE* f = fopen(LOG_FILE, "rb");
     char* text;
@@ -122,7 +130,6 @@ typedef struct {
     unsigned shared_installed, shared_total;
     uint32_t world, player, player_flags, detail;
     int cheats_open, cheats_hits, cheats_rows, cheats_has_invulnerable, objectives_open, objectives_goals;
-    unsigned pairs;
     unsigned long long terrain_calls, human_idof;
     int evaluated;
     jpt_geometry_stats_t geometry;
@@ -382,6 +389,7 @@ static void click_new_game(unsigned frame, unsigned first);
 
 static void commands_hook(unsigned frame, void* user) {
     commands_state_t* s = (commands_state_t*)user;
+    if (frame == s->frames) count_pairs();
     click_new_game(frame, MENU_FRAMES);
     if (frame == CMD_FIRST - 40u) ctrl_f11(0xA3);
     if (frame == CMD_FIRST - 2u) {
@@ -509,11 +517,7 @@ static void hook(unsigned frame, void* user) {
         s->shared_total++;
         s->shared_installed += lx_overrides_state(k_shared[i]) == OVERRIDE_INSTALLED;
     }
-    {
-        physics_counts_t pc;
-        physics_counts_take(&pc);
-        s->pairs = pc.pairs;
-    }
+    count_pairs();
     s->terrain_calls = perf_section_calls(PS_TERRAIN_UPDATE);
     s->human_idof = perf_section_calls(PS_PHYSICS_HUMAN_IDOF);
     active_ai_summary();
@@ -606,6 +610,7 @@ static void software_hook(unsigned frame, void* user) {
     if (frame == MENU_FRAMES + 4) queue_mouse(LX_EV_MOUSE_BUTTON, 0);
     console_steps(frame, (state_t*)user);
     bones_steps(frame, (state_t*)user);
+    if (frame == ((state_t*)user)->frames) count_pairs();
 }
 
 #define SYNTH_USER "build/linux_features_tests_user"
@@ -741,7 +746,7 @@ int main(int argc, char** argv) {
            s.geometry.rejected[1], s.geometry.rejected[2], s.geometry.rejected[3], s.geometry.rejected[4], s.geometry_triangles);
     CHECK(r.status == LX_BOOT_FRAME_PRESENTED && s.evaluated, "the guest plays New Game into the first level with the features on: %s (%s)",
           lx_boot_status_name(r.status), r.detail);
-    CHECK(r.overrides_listed == 95 && r.lift_hooks == 46, "lift116 carries 95 override sites and 46 lift hook sites (%u, %u)", r.overrides_listed, r.lift_hooks);
+    CHECK(r.overrides_listed == 98 && r.lift_hooks == 46, "lift116 carries 98 override sites and 46 lift hook sites (%u, %u)", r.overrides_listed, r.lift_hooks);
     CHECK(s.shared_installed == s.shared_total && s.shared_total == sizeof k_shared / sizeof k_shared[0],
           "every shared override is installed on the lifted game (%u of %u)", s.shared_installed, s.shared_total);
     CHECK(r.overrides_installed >= s.shared_installed, "the boot reports the installed count (%u)", r.overrides_installed);
@@ -776,7 +781,6 @@ int main(int argc, char** argv) {
           "Enter ran the game's own parser: WOO flipped g_bUnlimitedAmmo from the saved On (%d, then %d)", s.console_ammo_before, s.console_ammo_after);
     CHECK(s.console_closed && s.console_input_closed == 1,
           "a second Ctrl+F11 closed the console and gave the game its input back (closed %d, input %d)", s.console_closed, s.console_input_closed);
-    CHECK(s.pairs > 0, "the broad-phase lift hook of the official Patch 1.1 ran inside the lifted physics (%u pairs)", s.pairs);
     log = read_log();
     CHECK(log != NULL, "the host log was written");
     if (log) {
@@ -831,6 +835,8 @@ int main(int argc, char** argv) {
         lx_boot_headless(&o, &r);
         CHECK(r.status == LX_BOOT_FRAME_PRESENTED, "the guest runs the console commands: %s (%s)", lx_boot_status_name(r.status), r.detail);
         check_commands(&c);
+        /* Boxes only meet once the game's clock, which follows real time, has run long enough: all three level runs count. */
+        CHECK(s_pairs > 0, "the broad-phase lift hook of the official Patch 1.1 ran inside the lifted physics (%u pairs)", s_pairs);
         log = read_log();
         CHECK(log && strlen(log) >= log_end && strstr(log + log_end, "[console] ExecuteCheat 0x0040B6A0 (switch to 11, 1.0): 7 host entries") != NULL,
               "the host's entries are installed in 1.0's switch");

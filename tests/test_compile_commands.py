@@ -27,8 +27,13 @@ FAMILIES = {
 }
 SUPPRESSION = re.compile(r"^[/-](w|wd\d+|W0)$")
 OVERRIDE = re.compile(r"^[/-]w$")
-GENERATED = re.compile(r"(water_lifted|water_lifted_alt|water_callees|input_lifted|heaps_lifted|heaps_users)\.c$", re.I)
-JUSTIFIED = {("launcher/page_icons.cpp", "/wd4702"): "vendored nanosvg: C4702 is reported at code generation, past its include's warning pragma"}
+GENERATED = re.compile(r"(water_lifted|water_lifted_alt|water_callees|input_lifted|heaps_lifted|heaps_users)\.c$|^build/cmake/[^/]+/generated/", re.I)
+JUSTIFIED = {("launcher/page_icons.cpp", "/wd4702"): "vendored nanosvg: C4702 is reported at code generation, past its include's warning pragma",
+             ("launcher/page_icons.cpp", "/w"): "vendored nanosvg",
+             ("src/linux/linux_stb_truetype.c", "/w"): "vendored stb_truetype",
+             ("tests/linux_fake_guest.c", "/w"): "lifted code fixture",
+             ("tests/linux_profile_guest.c", "/w"): "lifted code fixture",
+             ("tests/plain_memory_fixture.c", "/w"): "lifted code fixture"}
 OUTSIDE = ("src/recomp/", "external/", "third_party/", "launcher/third_party/", "launcher/updater/third_party/")
 
 
@@ -46,8 +51,9 @@ def compile_commands(lines):
         if not parts or not re.search(r"cl\.exe$", parts[0], re.I):
             continue
         for flag in ("-c", "/c"):
-            if flag in parts and parts.index(flag) + 1 < len(parts):
-                yield parts, parts[parts.index(flag) + 1]
+            named = [t for t in parts[parts.index(flag) + 1:] if t != "--"] if flag in parts else []
+            if named:
+                yield parts, named[0]
                 break
 
 
@@ -64,7 +70,9 @@ def analyze(lines):
     for parts, source in compile_commands(lines):
         total += 1
         name = relative(source)
-        for family, pattern in FAMILIES.items():
+        # clang-cl takes the last flag of a family and has no D9025: only cl's overrides are reported.
+        clang = parts[0].lower().endswith("clang-cl.exe")
+        for family, pattern in FAMILIES.items() if not clang else ():
             values = sorted({t.lower() if family == "warning level" else t[1:] for t in parts[1:] if pattern.match(t)})
             if len(values) > 1:
                 problems.append(f"{name}: {family} flags contradict each other: {', '.join('/' + v for v in values)}")
@@ -72,7 +80,7 @@ def analyze(lines):
         if any(GAME_LIBRARIES.search(t) for t in objects) and not any(OPTIMISED.match(t) for t in parts[1:]):
             problems.append(f"{name}: a library linked into the game compiles without optimisation")
         levels = [t for t in parts[1:] if FAMILIES["warning level"].match(t)]
-        if levels and any(OVERRIDE.match(t) for t in parts[1:]) and not GENERATED.search(name):
+        if not clang and levels and any(OVERRIDE.match(t) for t in parts[1:]) and not GENERATED.search(name):
             problems.append(f"{name}: /w overrides {' '.join(levels)} (cl D9025)")
         outside = name.startswith(OUTSIDE) or "/external/" in name or bool(GENERATED.search(name))
         if outside:
@@ -130,6 +138,11 @@ class CompileCommands(unittest.TestCase):
         vulkan = r"C:\vs\cl.exe /W3 %s /FoCMakeFiles\jpt_vulkan.dir\src\vulkan\vk_renderer.c.obj /c " + str(ROOT / "src" / "vulkan" / "vk_renderer.c")
         self.assertTrue(analyze([vulkan % ""])[0])
         self.assertFalse(analyze([vulkan % "/O2 /Ob1"])[0])
+        clang = r"C:\llvm\clang-cl.exe /nologo %s -c -- " + str(ROOT / "tests" / "x.c")
+        self.assertEqual([relative(s) for _, s in compile_commands([clang % "/W4"])], ["tests/x.c"])
+        self.assertFalse(analyze([clang % "/O2 /Ob2 /W4 /Ob1"])[0])
+        self.assertTrue(analyze([clang % "/W4 /w"])[0])
+        self.assertTrue(analyze([clang % "/O2"])[0])
 
     def test_no_test_target_has_contradicting_or_muted_flags(self):
         problems, project, total = analyze(load_lines())

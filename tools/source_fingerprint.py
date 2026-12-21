@@ -19,11 +19,13 @@ ROOTS = (
     "cmake",
     "src",
     "launcher",
+    "third_party/assao",
     "third_party/vulkan",
     "config",
     "assets",
     "external/pcrecomp/runtime",
     "external/imgui",
+    "external/squirrel",
     "tools/build-linux.sh",
     "tools/compile_vk_shaders.py",
     "tools/ffmpeg-bootstrap.sh",
@@ -36,7 +38,7 @@ EXCLUDED_FILES = {"config/local.json"}
 SIZE_ONLY_PREFIXES = ("src/recomp/gen",)
 TEXT_SUFFIXES = {
     ".c", ".h", ".cpp", ".hpp", ".cc", ".inc", ".cmake", ".txt", ".json", ".py", ".sh", ".md", ".in", ".ddf", ".ini",
-    ".vert", ".frag", ".comp", ".glsl",
+    ".vert", ".frag", ".comp", ".glsl", ".hlsl",
 }
 
 

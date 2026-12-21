@@ -139,11 +139,23 @@ static struct {
     int x, y;
 } s_click;
 
+/* The script names guest pixels; the window keeps its own size when the game changes its screen mode. */
+static void click_event(lx_event_kind_t kind, int down) {
+    const lx_virtual_state_t* v = lx_virtual_state();
+    int x = s_click.x, y = s_click.y;
+    if (v->last.width > 0 && v->last.height > 0) {
+        const lx_view_t view = lx_present_view(v->width, v->height, v->last.width, v->last.height, 0);
+        x = view.x + (2 * x + 1) * view.w / (2 * v->last.width);
+        y = view.y + (2 * y + 1) * view.h / (2 * v->last.height);
+    }
+    mouse(kind, x, y, down);
+}
+
 static void drive_click(unsigned frame) {
     if (!s_click.frame) return;
-    if (frame == s_click.frame) mouse(LX_EV_MOUSE_MOVE, s_click.x, s_click.y, 0);
-    if (frame == s_click.frame + 2) mouse(LX_EV_MOUSE_BUTTON, s_click.x, s_click.y, 1);
-    if (frame == s_click.frame + 4) mouse(LX_EV_MOUSE_BUTTON, s_click.x, s_click.y, 0), s_click.frame = 0;
+    if (frame == s_click.frame) click_event(LX_EV_MOUSE_MOVE, 0);
+    if (frame == s_click.frame + 2) click_event(LX_EV_MOUSE_BUTTON, 1);
+    if (frame == s_click.frame + 4) click_event(LX_EV_MOUSE_BUTTON, 0), s_click.frame = 0;
 }
 
 static float s_menu_peak;
@@ -287,6 +299,20 @@ static long file_size(const char* path) {
     return stat(path, &st) == 0 ? (long)st.st_size : -1;
 }
 
+/* The suite's own files of an earlier run would answer for a Save or a picture this one never made. */
+static void remove_earlier_run(void) {
+    char path[256];
+    for (int i = 0; i < 1000; i++) {
+        snprintf(path, sizeof path, USER_ROOT "/saves/SAVEGAME.%03d", i);
+        remove(path);
+    }
+    for (size_t i = 0; i < sizeof k_script / sizeof k_script[0]; i++)
+        if (k_script[i].kind == A_DUMP) {
+            snprintf(path, sizeof path, "%s/%s.ppm", FRAMES_DIR, k_script[i].text);
+            remove(path);
+        }
+}
+
 int main(int argc, char** argv) {
     const char* env = getenv("TRESPASSER_GAME_DIR");
     lx_boot_options_t o;
@@ -301,6 +327,7 @@ int main(int argc, char** argv) {
     o.frame_hook = hook;
     T.dump_prefix = getenv("JPT_LINUX_SESSION_DUMP");
     jpt_make_dirs(FRAMES_DIR);
+    remove_earlier_run();
     lx_boot_headless(&o, &r);
     if (r.status == LX_BOOT_DATA_UNAVAILABLE) {
         printf("linux_session_tests: skipped - DATA UNAVAILABLE (no guest image under %s)\n", o.game_dir);

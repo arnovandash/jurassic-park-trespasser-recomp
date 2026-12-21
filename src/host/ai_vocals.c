@@ -59,6 +59,7 @@ static void vocal_slot(void) {
 }
 
 void ai_vocals_install(void) {
+    s_spare = s_more = 0;
     if (!guest_override_install(VOCAL_SLOT_VA, vocal_slot, &s_lifted))
         host_log("host", "warning: the AI vocal table bounds could not be hooked");
 }

@@ -8,6 +8,8 @@
 #define WTD_VERSION 1001u
 #define WTD_ROOT_SIG_BITS 30u
 #define WTD_MAX_DEPTH 15u
+/* Children may share bits, so a file's size does not bound its tree; the retail levels stay under 100000 nodes. */
+#define WTD_MAX_NODES (1u << 21)
 
 typedef struct {
     const uint32_t* words;
@@ -175,6 +177,7 @@ static int32_t vert_get(jpt_wtd_t* t, int x, int y, int32_t a, int32_t b) {
 }
 
 static int32_t node_add(jpt_wtd_t* t) {
+    if (t->node_count >= WTD_MAX_NODES) return -1;
     if (t->node_count == t->node_cap) {
         const size_t cap = t->node_cap ? t->node_cap * 2u : 1024u;
         node_t* n = (node_t*)realloc(t->nodes, cap * sizeof *n);

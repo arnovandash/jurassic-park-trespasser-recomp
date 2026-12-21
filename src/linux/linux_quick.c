@@ -192,8 +192,11 @@ static int guest_file_exists(const char* guest_path) {
 
 static void guest_notice(const char* text) { lx_overlay_notice(text, jpt_time_ms()); }
 
+static lx_quick_ops_t s_guest_ops = { guest_read32, guest_call, guest_put_text, guest_get_text, guest_zero, guest_file_exists, 0, guest_notice };
+
 const lx_quick_ops_t* lx_quick_guest_ops(void) {
-    static lx_quick_ops_t ops = { guest_read32, guest_call, guest_put_text, guest_get_text, guest_zero, guest_file_exists, 0, guest_notice };
-    if (!ops.scratch) ops.scratch = gm_alloc_pages(0, LX_QUICK_SCRATCH, "quick save");
-    return ops.scratch ? &ops : NULL;
+    if (!s_guest_ops.scratch) s_guest_ops.scratch = gm_alloc_pages(0, LX_QUICK_SCRATCH, "quick save");
+    return s_guest_ops.scratch ? &s_guest_ops : NULL;
 }
+
+void lx_quick_guest_reset(void) { s_guest_ops.scratch = 0; }

@@ -226,6 +226,9 @@ try {
     Expect-Problem 'program without high entropy ASLR' 'lacks the x64 PE mitigations' { param($d)
         Remove-Item -LiteralPath (Join-Path $d 'trespasser_recomp.exe') -Force
         New-PeImage -Path (Join-Path $d 'trespasser_recomp.exe') -Machine 0x8664 }
+    Expect-Problem 'program importing a DLL that does not ship' 'imports avcodec-61.dll, which neither ships' { param($d)
+        Remove-Item -LiteralPath (Join-Path $d 'trespasser_recomp.exe') -Force
+        New-PeImage -Path (Join-Path $d 'trespasser_recomp.exe') -Machine 0x8664 -DllCharacteristics 0x160 -Dlls 'KERNEL32.dll', 'MSVCP140.dll', 'avcodec-61.dll' }
     Expect-Problem '32-bit runtime library' 'is not a 64-bit library' { param($d)
         Remove-Item -LiteralPath (Join-Path $d 'msvcp140.dll') -Force
         New-PeImage -Path (Join-Path $d 'msvcp140.dll') }

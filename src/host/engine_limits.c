@@ -168,6 +168,8 @@ static void sample_scene(void) {
 }
 
 static void apply_data(void) {
+    /* --self-check installs the features with no game image mapped. */
+    if (!guest_readable(CACHE_MIN_DISTANCE, 4) || !guest_readable(CULL_COMBINED, 4)) return;
     apply_group_objects();
     if (read_float(CACHE_MIN_DISTANCE) != ENGINE_CACHE_DISTANCE_ORIGINAL)
         write_float(CACHE_MIN_DISTANCE, ENGINE_CACHE_DISTANCE_ORIGINAL);

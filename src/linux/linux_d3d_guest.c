@@ -267,7 +267,7 @@ static uint32_t light_instance(uint32_t context, uint32_t shape, const jpt_mesh_
     uint32_t frame = 0, lit = 0;
     guest_read32(GVA(0x006648F4), &frame);
     if (frame != s_light_frame) s_light_frame = frame, s_light_spent = 0;
-    if (!context || !shape || s_light_spent >= LIGHTS_PER_FRAME || (!s_light_scratch && !(s_light_scratch = guest_persist(0x40u))))
+    if (!context || !shape || s_light_spent >= LIGHTS_PER_FRAME || !s_light_scratch)
         return 0;
     memset(&h, 0, sizeof h);
     h.mesh = mesh;
@@ -452,6 +452,8 @@ static void install_polygons(void) {
     s_gpu_polygons = 1;
     early_transparent_install(draw_early);
     mesh_draw_install(polygon_partition_lifted != NULL);
+    s_light_scratch = mesh_draw_enabled() ? guest_persist(0x40u) : 0;
+    s_light_frame = s_light_spent = 0;
     mesh_draw_set_gpu(mesh_draw_enabled() ? lx_d3d_draw_meshes : NULL);
     polygon_partition_meshes = mesh_draw_enabled() ? flush_meshes : NULL;
     polygon_partition_early = early_phase;
@@ -495,6 +497,7 @@ void lx_d3d_guest_remove(void) {
     mesh_draw_set_late(0);
     mesh_draw_set_gpu(NULL);
     mesh_draw_install(0);
+    s_light_scratch = 0;
     if (s_gpu_polygons) gpu_polygons_summary();
     gpu_polygons_set_depth(NULL);
     mesh_draw_set_depth_tested(NULL);

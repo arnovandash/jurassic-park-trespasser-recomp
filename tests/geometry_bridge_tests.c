@@ -840,6 +840,36 @@ static void test_retail_picker(const jpt_game_version_t* version, const char* le
     free(bytes);
 }
 
+static void put_bits(uint8_t* out, size_t* at, uint32_t value, unsigned count) {
+    while (count--) {
+        const unsigned bit = 31u - (unsigned)(*at & 31u);
+        if ((value >> count) & 1u) out[(*at >> 5) * 4u + bit / 8u] |= (uint8_t)(1u << (bit & 7u));
+        ++*at;
+    }
+}
+
+/* A 132-byte file whose nodes share their bits describes over a thousand million nodes. */
+static void test_terrain_node_limit(void) {
+    const int32_t quad[4] = { 0, 0, 1 << 20, 1 << 20 };
+    float mapping[19] = { 0 };
+    uint8_t file[132] = { 0 }, raw[sizeof mapping];
+    char problem[160] = { 0 };
+    size_t at = 0;
+    for (int i = 4; i < 19; i++) mapping[i] = 1.0f;
+    memcpy(raw, mapping, sizeof raw);
+    memcpy(raw, quad, sizeof quad);
+    put_bits(file, &at, 1001u, 16);
+    for (int i = 0; i < 3; i++) put_bits(file, &at, 1u, 32);
+    for (size_t i = 0; i < sizeof raw; i++) put_bits(file, &at, raw[i], 8);
+    put_bits(file, &at, 1u, 1);
+    put_bits(file, &at, 1u, 30);
+    put_bits(file, &at, 1u, 30);
+    put_bits(file, &at, 0u, 6);
+    while (at < sizeof file * 8u) put_bits(file, &at, 1u, 1);
+    CHECK(!jpt_wtd_open(file, sizeof file, problem, sizeof problem));
+    CHECK(strstr(problem, "malformed") != NULL);
+}
+
 static int edge_key_less(const void* a, const void* b) {
     const uint64_t x = *(const uint64_t*)a, y = *(const uint64_t*)b;
     return (x > y) - (x < y);
@@ -1717,6 +1747,7 @@ int main(void) {
         test_stable_terrain_hooks(&jpt_game_versions[i]);
     }
     CHECK(!jpt_geometry_layout(3));
+    test_terrain_node_limit();
     test_projection(640);
     test_projection(854);
     test_lifetime();

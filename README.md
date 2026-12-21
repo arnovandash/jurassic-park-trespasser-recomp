@@ -18,7 +18,7 @@
 
 ## Status
 
-**v0.1.7, the Native 64-bit, Graphics & Performance Update** (a native 64-bit Windows program, the game's meshes and terrain drawn by the graphics card with Direct3D 11 and Vulkan, a stable ground without terrain pop-in, fixes for the rasteriser crash of issues #9 and #10, custom-level menus and loading screens, CE dinosaur jump and death activities, and cheats in the launcher; see the [v0.1.7 release notes](docs/RELEASE_NOTES_v0.1.7.md)). It follows v0.1.6, the Original Features and Stability Update ([v0.1.6 release notes](docs/RELEASE_NOTES_v0.1.6.md)), and v0.1.5, the Compatibility and Performance Update ([v0.1.5 release notes](docs/RELEASE_NOTES_v0.1.5.md)). Windows is the primary platform; the native Linux x86_64 build (AppImage), which also targets the Steam Deck, is experimental. The game installs from your disc image or an existing installation, starts, and runs its menus and levels with the Direct3D 11, Vulkan or software renderer.
+**v0.1.7, the Native 64-bit and Graphics Update** (a native 64-bit Windows program, the game's meshes and terrain drawn by the graphics card with Direct3D 11 and Vulkan, a stable ground without terrain pop-in, fixes for the rasteriser crash of issues #9 and #10, custom-level menus and loading screens, CE dinosaur jump and death activities, and cheats in the launcher; see the [v0.1.7 release notes](docs/RELEASE_NOTES_v0.1.7.md)). It follows v0.1.6, the Original Features and Stability Update ([v0.1.6 release notes](docs/RELEASE_NOTES_v0.1.6.md)), and v0.1.5, the Compatibility and Performance Update ([v0.1.5 release notes](docs/RELEASE_NOTES_v0.1.5.md)). Windows is the primary platform; the native Linux x86_64 build (AppImage), which also targets the Steam Deck, is experimental. The game installs from your disc image or an existing installation, starts, and runs its menus and levels with the Direct3D 11, Vulkan or software renderer.
 
 | Milestone | State |
 |---|---|
@@ -42,8 +42,8 @@
 ## Features
 
 - **Native static recompilation**: the retail executable's code runs as C on the host CPU. No CPU emulator, no Wine, no Proton
-- **Modern graphics**: Direct3D 11 on Windows, a Vulkan 1.2 renderer on Windows and Linux, and the original software renderer as a fallback, with render resolutions up to 4K on Windows
-- **True Ultrawide on Windows**: 21:9 and 32:9 show more of the world at the sides instead of stretching the picture
+- **Modern graphics**: Direct3D 11 on Windows, a Vulkan 1.2 renderer on Windows and Linux, and the original software renderer as a fallback, with render resolutions up to 4K
+- **True Ultrawide**: 21:9 and 32:9 show more of the world at the sides instead of stretching the picture
 - **Minimap, compass and waypoints**: a circular minimap, a compass strip, creature and vehicle markers, 3D objective markers and a distance readout, none of which existed in 1998
 - **Gameplay improvements**: Quick Save and Quick Load, Dual Stow, Active AI, physics and collision fixes, and a reimplemented subset of the official 1.1 patch
 - **Cheats panel** (F10) with movement speed, jump height, invulnerability, infinite ammo, frozen dinosaurs, health, noclip, stealth, teleport, Level Select and a free camera, beside the game's own cheat console (Ctrl+F11) and level selection (Ctrl+Shift+Q+W)
@@ -96,7 +96,7 @@ See the [Custom Levels guide](docs/CUSTOM_LEVELS.md), [CE scripting reference](d
 ## Graphics
 
 - **Renderers**: Direct3D 11 is the Windows default; Vulkan 1.2 is a native backend on Windows and Linux (the Linux default); Software is the game's own renderer and the fallback. The renderer is chosen at start and stays for the run. On Windows, D3D11 is the recommended path.
-- **Native resolution** (Windows): 720p, 1080p, 1440p, 4K, Native and custom sizes; the 3D world, text and viewport use the render size, which does not depend on the window size. Menus and videos keep their 4:3 canvas, centred and scaled.
+- **Native resolution**: 720p, 1080p, 1440p, 4K, Native and custom sizes; the 3D world, text and viewport use the render size, which does not depend on the window size. Menus and videos keep their 4:3 canvas, centred and scaled.
 - **Field of view**: 60 to 110 degrees across the 4:3 view (75, the original, by default).
 - **Texture filtering and anti-aliasing**: anisotropic filtering up to 16x, MSAA up to 8x where the card supports it, and generated mipmaps (the game's files are never changed). **Nearest (Unfiltered)** keeps the 3D world's textures sharp and pixelated while every other graphics improvement stays on.
 - **World detail** (Standard, High, Maximum): how far objects are drawn and stay real 3D models, which sets how much pop-in you see. With Direct3D 11 or Vulkan, Standard draws objects 1.5 times as far as the level's culling, keeps them 3D out to 50-300 m before they become flat impostors (15 m in 1998) and keeps every mesh at its most detailed level, as CE's `ForceMaxObjectDetail`, so no object switches to a lower model. High draws 2.0 times as far with finer terrain; Maximum draws 3.0 times as far and keeps objects 3D the longest. On a Vulkan card without clip distances, where the processor still prepares the game's meshes, Standard draws 1.2 times as far, keeps objects 3D out to 25-150 m and uses the game's own levels of detail. Textures and impostors use 256 pixels instead of the 1998 limit of 128. Details in [LAUNCHER](docs/LAUNCHER.md).
@@ -106,10 +106,10 @@ See the [Custom Levels guide](docs/CUSTOM_LEVELS.md), [CE scripting reference](d
 - **Ambient occlusion** (Off to Ultra), **water refraction** and **enhanced sky**, as Direct3D 11 and Vulkan passes. Ambient occlusion respects the fog.
 - **Fog and Shadows**: the original distance fog and the shadows of objects and dinosaurs can each be turned off, in every renderer; terrain shadows keep their contrast at the default brightness, and Gamma 8 and 9 no longer remove them.
 - **Texture cache and streaming**: texture memory grows from 24 MB to 96 MB, and uploads are timed precisely so new scenery gets its textures sooner.
-- **HD front end, loading screens and videos** (video on Windows): rebuilt at the screen's resolution from the game's own art. **No HD texture pack is included**; the 3D world uses the original textures.
+- **HD front end, loading screens and videos**: rebuilt at the screen's resolution from the game's own art. **No HD texture pack is included**; the 3D world uses the original textures.
 - **Window and presentation**: Windowed (1920x1080 by default, sizes by aspect ratio) and Borderless Fullscreen (F11), monitor selection, Letterbox or Stretch, VSync on or off, FPS in the title and a frame counter (F6).
 
-The Linux Vulkan build has its own filtering, MSAA, ambient occlusion, water, sky and HD front end, but not the Windows native-resolution and widescreen path. See [Linux and Steam Deck](#linux-and-steam-deck-experimental).
+The Linux build shares these with Windows through Vulkan (render resolution, aspect ratio, filtering, MSAA, ambient occlusion, water, sky, HD front end and videos), checked by headless tests only. See [Linux and Steam Deck](#linux-and-steam-deck-experimental).
 
 What changed under the hood (64-bit host, renderers, graphics and the 3D work in progress) is summarised in [TECHNICAL_IMPROVEMENTS](docs/TECHNICAL_IMPROVEMENTS.md).
 
@@ -191,7 +191,7 @@ It also imports a disc image (ISO), checks for updates ([Updates](docs/LAUNCHER.
 
 Selected improvements were reimplemented natively in this port after studying Trespasser CE. The port does not include
 Trespasser CE, does not need it, and does not read its executable, DLLs or `tp_mod.ini`: everything below is the port's
-own code over the retail game (the graphics ones are Direct3D 11 passes; no DirectX 9 code). Every option has an Off
+own code over the retail game (the graphics ones are Direct3D 11 and Vulkan passes; no DirectX 9 code). Every option has an Off
 or Original choice that keeps the retail behaviour.
 
 - **Quick Save / Quick Load**, always available: F7 saves the level in progress to its own slot (`SAVEGAME.QCK`, a
@@ -202,9 +202,9 @@ or Original choice that keeps the retail behaviour.
 - **Active AI** (Gameplay > Trespasser CE): Enhanced lets 6 creatures be active at once instead of the retail 3, as
   CE's `MaxActiveAi`; Original keeps the retail limit. Saves stay retail saves.
 - **Water refraction** (Graphics): the scene behind water is distorted by the game's own wave heights, after CE's
-  refractive water, as a Direct3D 11 pass (a GPU copy or MSAA resolve of the scene and one shader; no CPU readback).
+  refractive water, as a Direct3D 11 or Vulkan pass (a GPU copy or MSAA resolve of the scene and one shader; no CPU readback).
 - **Enhanced sky** (Graphics): the sky fades into the level's fog colour towards the horizon by view direction with the
-  level's own sky fog band, as CE's enhanced sky, in Direct3D 11 over the retail sky plane and texture.
+  level's own sky fog band, as CE's enhanced sky, in Direct3D 11 or Vulkan over the retail sky plane and texture.
 - **World detail Maximum** (Graphics): every object keeps its most detailed model, as CE's `ForceMaxObjectDetail`.
 - **Mouse sensitivity** (launcher, Controls > Keyboard & Mouse): one value for both axes, as CE's
   `MouseSensX`/`MouseSensY`.
@@ -403,7 +403,7 @@ Windows 10 (1903 or later) or Windows 11, 64-bit. From v0.1.7 the Windows progra
 3. On the **Play** page choose **Import Disc Image...** and select your own Trespasser `.iso` disc image, or **Import Existing Installation...** and select the folder of the game you already have (a copy of the disc, or an installation). Both are only read.
 4. When Play says the game is ready, press **PLAY**.
 
-**Updating.** The launcher offers newer releases and installs them in place, including the move from a 32-bit installation (v0.1.6 or earlier) to the 64-bit program. If it does not update, extract the new ZIP and copy its files over the same files of your installation folder: `game`, `user_data` and `logs` are not in the package and are kept ([release notes](docs/RELEASE_NOTES_v0.1.7.md#updating-from-earlier-versions)).
+**Updating.** The launcher offers newer releases and installs them in place, including the move from a 32-bit installation (v0.1.6 or earlier) to the 64-bit program. If it does not update, extract the new ZIP and copy its files over the same files of your installation folder: `game`, `user_data` and `logs` are not in the package and are kept ([release notes](docs/RELEASE_NOTES_v0.1.7.md#native-windows-x64)).
 
 The Windows executable is not code-signed, so SmartScreen may warn on the first start; choose **More info**, then **Run anyway** if you downloaded it from this repository's releases.
 
@@ -438,7 +438,7 @@ Verified limits on Linux in v0.1.7:
 - The 64-bit Windows program was played by the maintainer during development with Direct3D 11 and Vulkan; the items still marked pending in [X64_MIGRATION](docs/X64_MIGRATION.md#5-remaining-work-in-priority-order-pending) (for example HD videos and the 1.0.116 GPU software polygons in play) are not confirmed.
 - The Windows executable and updater are unsigned.
 
-See the [v0.1.7 release notes](docs/RELEASE_NOTES_v0.1.7.md#known-limitations), the [v0.1.6 release notes](docs/RELEASE_NOTES_v0.1.6.md#known-limitations), the [v0.1.5 release notes](docs/RELEASE_NOTES_v0.1.5.md#known-limitations), the [v0.1.4 release notes](docs/RELEASE_NOTES_v0.1.4.md#known-limitations), the [v0.1.3 release notes](docs/RELEASE_NOTES_v0.1.3.md#known-limitations), the [v0.1.2 release notes](docs/RELEASE_NOTES_v0.1.2.md#known-limitations), the [v0.1.1 release notes](docs/RELEASE_NOTES_v0.1.1.md#known-limitations) and the [v0.1.0 release notes](docs/RELEASE_NOTES_v0.1.0.md#known-issues-and-limitations) for the full list.
+See the [v0.1.6 release notes](docs/RELEASE_NOTES_v0.1.6.md#known-limitations), the [v0.1.5 release notes](docs/RELEASE_NOTES_v0.1.5.md#known-limitations), the [v0.1.4 release notes](docs/RELEASE_NOTES_v0.1.4.md#known-limitations), the [v0.1.3 release notes](docs/RELEASE_NOTES_v0.1.3.md#known-limitations), the [v0.1.2 release notes](docs/RELEASE_NOTES_v0.1.2.md#known-limitations), the [v0.1.1 release notes](docs/RELEASE_NOTES_v0.1.1.md#known-limitations) and the [v0.1.0 release notes](docs/RELEASE_NOTES_v0.1.0.md#known-issues-and-limitations) for the full list.
 
 ## Bug reports
 
@@ -461,7 +461,7 @@ No game files are in the downloads.
 
 ## Security
 
-SHA-256 checksums for v0.1.7 are published alongside the release artifacts; the per-file table is in the [v0.1.7 release notes](docs/RELEASE_NOTES_v0.1.7.md#checksums), completed once the final files are built.
+SHA-256 checksums for v0.1.7 are published alongside the release artifacts.
 
 For **v0.1.6**, the per-file table is in the [v0.1.6 release notes](docs/RELEASE_NOTES_v0.1.6.md#checksums). The four final v0.1.6 files (the Windows ZIP, `trespasser_recomp.exe`, `trg-updater.exe` and the Linux AppImage) were checked on VirusTotal by the maintainer and passed: [ZIP](https://www.virustotal.com/gui/file/7bd0560e35e15d81d35813b4850732953405210cf9eb02d4fc3379a1b5f228d3), [EXE](https://www.virustotal.com/gui/file/defada189a0bf426e828db80eb75acb6f92c48d3c02988ed6dcefdbb3392b00b), [updater](https://www.virustotal.com/gui/file/65c2ad96070e8a7952bf6da4ddb79b7f7c43ccd3a87b6d287e6721c4a5ce2472), [AppImage](https://www.virustotal.com/gui/file/24fd35d726787e0b6630ed553b054a81a9d47a431b8b13ef5ff05a9a0d50d6e0). A clean scan is an additional verification step, not an absolute guarantee of safety: verify the SHA-256 values before running a file, and download only from this repository's Releases page. Earlier builds prepared for v0.1.6 were never published; see [RELEASE_SECURITY](docs/RELEASE_SECURITY.md#v016-antivirus-investigation).
 

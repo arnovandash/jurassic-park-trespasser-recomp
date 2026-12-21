@@ -1289,6 +1289,7 @@ target_sources(vulkan_render_tests PRIVATE src/host/minimap.c src/host/minimap_t
   tests/terrain_activation.c src/host/stable_terrain.c src/host/terrain_native.c)
 target_link_libraries(vulkan_render_tests PRIVATE jpt_vulkan jpt_profile)
 set_source_files_properties(tests/vulkan_render_tests.c PROPERTIES COMPILE_OPTIONS "/W4")
+set_source_files_properties(tests/terrain_activation.c PROPERTIES COMPILE_OPTIONS "/W3")
 target_compile_definitions(vulkan_render_tests PRIVATE _CRT_SECURE_NO_WARNINGS)
 
 add_executable(video_vulkan_tests EXCLUDE_FROM_ALL tests/video_vulkan_tests.c src/host/video_layout.c

@@ -46,6 +46,7 @@
 #include "linux_modules.h"
 #include "linux_mouse.h"
 #include "linux_replay.h"
+#include "linux_quick.h"
 #include "linux_screen.h"
 #include "linux_settings.h"
 #include "linux_smack.h"
@@ -472,6 +473,7 @@ lx_boot_status_t lx_boot_headless(const lx_boot_options_t* o, lx_boot_result_t* 
     lx_memory_log_summary();
     lx_user32_set_ui_loop(NULL);
     lx_features_stop();
+    lx_quick_guest_reset();
     lx_screen_window_close();
     lx_modules_reset();
     jpt_vpath_free(vp);

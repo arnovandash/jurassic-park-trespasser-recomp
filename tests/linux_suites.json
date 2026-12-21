@@ -16,7 +16,10 @@
     "CE-EXTENDED-AI-COMPLETE-F7B2D9": ["ai_activities_tests", "ai_extended_activities_tests", "custom_level_tests", "script_plan_tests", "script_session_tests"],
     "JPT-QDXC43": ["linux_hle_tests", "linux_mouse_tests", "linux_frontend_tests", "linux_user32_tests"],
     "LINUX-MOUSE-ARM-ISSUE11-D8F3A7": ["linux_hand_input_tests", "linux_mouse_tests", "linux_user32_tests", "linux_sdl_window_tests", "linux_gamepad_tests"],
-    "CUSTOM-UI-GUIDE-D8F4A7": ["custom_level_session_tests", "linux_frontend_tests", "menu_nav_tests"]
+    "CUSTOM-UI-GUIDE-D8F4A7": ["custom_level_session_tests", "linux_frontend_tests", "menu_nav_tests"],
+    "D9F3B7": ["ai_activities_tests", "ai_extended_activities_tests", "geometry_bridge_tests", "linux_overrides_tests", "linux_session_tests", "linux_features_tests"],
+    "E6A2C8": ["linux_overrides_tests", "script_session_tests"],
+    "A7D4F2": ["linux_profile_tests"]
   },
   "portable": [
     "x64_tests",
