@@ -581,7 +581,7 @@ static void test_button_polling(void) {
     pump(NULL, 0);
     lx_virtual_resize(1600, 960);
     send_button(1, 1, 100, 480);
-    CHECK(buttons_in(seen, pump(seen, 16)) == 0 && !U32(GetAsyncKeyState, 1, 1u),
+    CHECK(buttons_in(seen, pump(seen, 16)) == 0 && !(U32(GetAsyncKeyState, 1, 1u) & 0x8000u),
           "a press outside the picture does not hold a guest button");
     send_button(1, 0, 100, 480);
     CHECK(buttons_in(seen, pump(seen, 16)) == 0, "a rejected press has no guest release");

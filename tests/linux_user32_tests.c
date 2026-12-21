@@ -203,6 +203,48 @@ static void test_input(void) {
     lx_shutdown_reset();
 }
 
+static uint32_t async_state(uint32_t vk) { return U32(GetAsyncKeyState, 1, vk); }
+
+static void drain(uint32_t msg) {
+    for (int i = 0; i < 32 && U32(PeekMessageA, 5, msg, 0u, 0u, 0u, 1u); i++) {}
+}
+
+static void test_pressed_since_last_call(void) {
+    static const uint32_t buttons[] = { 1, 2, 4 };
+    const uint32_t msg = g_scratch + 0x800;
+    lx_event_t pad = { .kind = LX_EV_MOUSE_BUTTON, .vk = 1, .down = 1, .synthetic = 1 };
+    long x, y;
+    lx_user32_cursor_get(&x, &y);
+    for (unsigned vk = 0; vk < 256; vk++) async_state(vk);
+    for (unsigned i = 0; i < 3; i++) {
+        send_event(LX_EV_MOUSE_BUTTON, 320, 240, buttons[i], 1);
+        send_event(LX_EV_MOUSE_BUTTON, 320, 240, buttons[i], 0);
+        drain(msg);
+        CHECK(async_state(buttons[i]) == 1u && async_state(buttons[i]) == 0u, "a click of button %u between two calls is reported once by bit 0", buttons[i]);
+        send_event(LX_EV_MOUSE_BUTTON, 320, 240, buttons[i], 1);
+        drain(msg);
+        CHECK(lx_user32_key_held(buttons[i]) && (U32(GetKeyState, 1, buttons[i]) & 0x8000u), "the host and GetKeyState see button %u held", buttons[i]);
+        CHECK(async_state(buttons[i]) == 0x8001u && async_state(buttons[i]) == 0x8000u, "a held button %u reports its press once", buttons[i]);
+        send_event(LX_EV_MOUSE_BUTTON, 320, 240, buttons[i], 0);
+        drain(msg);
+        CHECK(!lx_user32_key_held(buttons[i]) && !async_state(buttons[i]), "button %u leaves nothing after its release", buttons[i]);
+    }
+    send_event(LX_EV_KEY, 0, 0, 'E', 1);
+    send_event(LX_EV_KEY, 0, 0, 'E', 0);
+    send_event(LX_EV_MOUSE_BUTTON, 320, 240, 1, 1);
+    send_event(LX_EV_FOCUS, 0, 0, 0, 0);
+    send_event(LX_EV_FOCUS, 0, 0, 0, 1);
+    drain(msg);
+    CHECK(!async_state('E') && !async_state(1), "a lost focus forgets presses the game has not read");
+    lx_user32_inject_event(&pad);
+    pad.down = 0;
+    lx_user32_inject_event(&pad);
+    drain(msg);
+    CHECK(!async_state(1), "a menu click made by the gamepad is not a press of the mouse button");
+    /* A move to where the cursor already is posts nothing: later tests need the position they started with. */
+    lx_user32_cursor_set((int)x, (int)y);
+}
+
 static void test_console_keys(void) {
     const uint32_t msg = g_scratch + 0x800;
     send_event(LX_EV_KEY, 0, 0, 0xA2, 1);
@@ -210,7 +252,7 @@ static void test_console_keys(void) {
     send_event(LX_EV_KEY, 0, 0, 0xA2, 0);
     CHECK(U32(PeekMessageA, 5, msg, 0u, 0u, 0u, 1u) && rd(msg + 8) == 0x11,
           "the guest receives the generic VK_CONTROL for either Ctrl key");
-    CHECK(U32(GetKeyState, 1, 0x11u) && U32(GetAsyncKeyState, 1, 0xA3u) && !U32(GetAsyncKeyState, 1, 0xA2u),
+    CHECK(U32(GetKeyState, 1, 0x11u) && U32(GetAsyncKeyState, 1, 0xA3u) && U32(GetAsyncKeyState, 1, 0xA2u) == 1u && !U32(GetAsyncKeyState, 1, 0xA2u),
           "right Ctrl remains held when left Ctrl is released");
 
     send_event(LX_EV_KEY, 0, 0, 'W', 1);
@@ -250,7 +292,7 @@ static void test_console_dispatch(void) {
             if (rd(msg + 4) == WM_KEYDOWN) {
                 const unsigned log = g_fake_wp_count;
                 ++downs;
-                CHECK(!U32(GetAsyncKeyState, 1, 0x11u), "Ctrl is physically up before the queued F11 is dispatched");
+                CHECK(!(U32(GetAsyncKeyState, 1, 0x11u) & 0x8000u), "Ctrl is physically up before the queued F11 is dispatched");
                 CHECK(U32(DispatchMessageA, 1, msg) == 0x8000u, "the retail handler sees the Ctrl state of the F11 key-down");
                 CHECK(log < FAKE_WNDPROC_LOG && !(g_fake_wp_lparam[log] & (1u << 25)), "the private modifier bit stays out of the guest lParam");
                 CHECK(!U32(GetAsyncKeyState, 1, 0x11u), "the dispatch-only Ctrl state ends with the window procedure");
@@ -260,7 +302,7 @@ static void test_console_dispatch(void) {
         }
         CHECK(downs == 1 && ups == 1 && lx_virtual_state()->fullscreen_toggles == fullscreen,
               "Ctrl+F11 delivers one down and one up for release order %u, with repeat dropped and no fullscreen toggle (%u, %u)", order, downs, ups);
-        CHECK(!U32(GetAsyncKeyState, 1, ctrl) && !U32(GetAsyncKeyState, 1, 0x7Au), "both keys are released after dispatch");
+        CHECK(!((U32(GetAsyncKeyState, 1, ctrl) | U32(GetAsyncKeyState, 1, 0x7Au)) & 0x8000u), "both keys are released after dispatch");
     }
     g_fake_wp_async_ctrl_thunk = 0;
 
@@ -383,6 +425,7 @@ int main(void) {
     test_classes_and_messages();
     test_window_creation();
     test_message_queue();
+    test_pressed_since_last_call();
     test_console_keys();
     test_console_dispatch();
     test_timers();

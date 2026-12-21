@@ -604,6 +604,20 @@ if(JPT_LINUX_LIFTED)
   endif()
   set_source_files_properties(${_water_alt} ${JPT_REGION_ALT} PROPERTIES COMPILE_OPTIONS "${_water_copy};${_water_alt_opt}")
 
+  # SDL's mouse buttons through user32 into the game's own CInput read and its input flush.
+  if(JPT_LINUX_SDL_VIDEO)
+    set(_hand_lifted "${CMAKE_BINARY_DIR}/generated/hand_input_lifted.c")
+    add_custom_command(OUTPUT ${_hand_lifted}
+      COMMAND ${CMAKE_COMMAND} "-DGEN_DIR=${CMAKE_SOURCE_DIR}/src/recomp/gen" "-DLIFT_PREFIX=lift116_" "-DFUNCS=sub_004131D0;sub_005F80B0"
+              "-DPREFIX=lifted_" "-DOUT=${_hand_lifted}" -P "${CMAKE_SOURCE_DIR}/tools/extract_lifted.cmake"
+      DEPENDS ${lift116_SOURCES} tools/extract_lifted.cmake
+      VERBATIM)
+    jpt_linux_test(linux_hand_input_tests SOURCES tests/linux_hand_input_tests.c tests/linux_fake_guest.c ${_hand_lifted}
+                   LIBS jpt_linux_core INCLUDES tests)
+    set_source_files_properties(${_hand_lifted} PROPERTIES COMPILE_OPTIONS "${_water_copy};${JPT_LINUX_GEN_OPT};${JPT_LIFTED_INLINE_FLAG}"
+                                COMPILE_DEFINITIONS "${JPT_RECOMP_LIFTED_DEFINES}")
+  endif()
+
   # The lifted guest with its Linux bindings and the bootstrap, one archive so the guest's references to the runtime
   # (jpt_linux_core) and the bindings' references to the lifted bodies resolve in either order.
   add_library(jpt_linux_guest STATIC $<TARGET_OBJECTS:jpt_lifted_objects> src/linux/linux_lift.c src/linux/linux_boot.c src/linux/linux_override_table.c

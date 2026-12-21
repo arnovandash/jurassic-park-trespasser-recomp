@@ -313,6 +313,7 @@ foreach ($row in @(
         , @('linux_frontend_tests', 'HD front end with virtual windows, package menu precedence', 40)
         , @('custom_level_session_tests', 'custom level resource lookup, restart, guide objectives and map projection', 250)
         , @('menu_nav_tests', 'keyboard and gamepad navigation over the game''s own controls', 60)
+        , @('linux_hand_input_tests', 'LINUX-MOUSE-ARM-ISSUE11-D8F3A7, SDL mouse buttons through user32 into the game''s own CInput read: the hand held, moved, tapped, released, pause, focus loss, gamepad and menus', 45)
         , @('linux_mouse_tests', 'CONTINUOUS-3D-R6E9C4, mouse polling, capture, focus and menu hit testing with virtual windows', 40)
         , @('linux_save_files_tests', 'saves and their pictures, x86 .jpg pictures included', 39)
         , @('update_tests', 'auto update of the AMD64 build: the 32-bit release upgrades to it, an x86 package is never installed over it', 250)

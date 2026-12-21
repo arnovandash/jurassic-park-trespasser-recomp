@@ -44,6 +44,15 @@ static void push_motion(float x, float y, uint64_t timestamp) {
     SDL_PushEvent(&e);
 }
 
+static void push_button(uint8_t button, int down) {
+    SDL_Event e;
+    memset(&e, 0, sizeof e);
+    e.type = down ? SDL_EVENT_MOUSE_BUTTON_DOWN : SDL_EVENT_MOUSE_BUTTON_UP;
+    e.button.windowID = SDL_GetWindowID(only_window());
+    e.button.button = button, e.button.down = down != 0, e.button.x = 120.0f, e.button.y = 80.0f;
+    SDL_PushEvent(&e);
+}
+
 static lx_event_t next_focus(lx_window_backend_t* b) {
     lx_event_t ev;
     for (int i = 0; i < 32; i++) {
@@ -153,6 +162,25 @@ static void test_ctrl_events(void) {
     b->destroy(b);
 }
 
+/* SDL numbers middle 2 and right 3; the user32 layer takes the Win32 virtual keys, middle 4 and right 2. */
+static void test_mouse_buttons(void) {
+    static const struct { uint8_t sdl; uint32_t vk; } map[] = { { SDL_BUTTON_LEFT, 1 }, { SDL_BUTTON_RIGHT, 2 }, { SDL_BUTTON_MIDDLE, 4 } };
+    lx_window_backend_t* b = open_window();
+    lx_event_t ev;
+    CHECK(b != NULL, "the mouse button fixture opens");
+    if (!b) return;
+    SDL_PumpEvents();
+    SDL_FlushEvents(SDL_EVENT_FIRST, SDL_EVENT_LAST);
+    push_button(SDL_BUTTON_X1, 1);
+    for (int i = 0; i < 6; i++) push_button(map[i / 2].sdl, !(i & 1));
+    for (int i = 0; i < 6; i++) {
+        ev = next(b);
+        CHECK(ev.kind == LX_EV_MOUSE_BUTTON && ev.vk == map[i / 2].vk && ev.down == !(i & 1) && ev.x == 120 && ev.y == 80,
+              "SDL button %d is virtual key %u, down %d (kind %d vk %u down %d)", map[i / 2].sdl, map[i / 2].vk, !(i & 1), ev.kind, ev.vk, ev.down);
+    }
+    b->destroy(b);
+}
+
 /* As dragons-crown-pro-pc: fitted while hidden, fullscreen returns to that size, and a size the user gives survives it. */
 static void test_window_policy(void) {
     lx_window_backend_t* b = lx_sdl_backend();
@@ -235,6 +263,7 @@ int main(void) {
     CHECK(!lx_sdl_fullscreen(), "and again returns to a window");
     b->destroy(b);
     test_ctrl_events();
+    test_mouse_buttons();
 
     b = open_window();
     CHECK(b != NULL, "a second window opens");

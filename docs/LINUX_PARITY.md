@@ -105,7 +105,7 @@ feature may have one.
 | `loading-screens` | global | PASS | PASS | `frontend_tests` | `linux_frontend_tests` | - |
 | `frontend-hd` | global | PASS | PASS | `frontend_tests`, `win64:linux_save_files_tests` | `linux_frontend_tests`, `linux_save_files_tests` | - |
 | `keyboard` | global | PASS | PASS | `platform_tests`, `win64:linux_user32_tests`, `win64:linux_sdl_window_tests` | `linux_sdl_window_tests`, `linux_user32_tests` | - |
-| `mouse` | global | PASS | PASS | `input_context_tests`, `input_tests`, `platform_tests` | `input_context_tests`, `linux_mouse_tests` | - |
+| `mouse` | global | PASS | PASS | `input_context_tests`, `input_tests`, `win64:linux_hand_input_tests`, `platform_tests` | `input_context_tests`, `linux_mouse_tests`, `linux_hand_input_tests` | - |
 | `input-context` | global | PASS | PASS | `input_context_tests`, `host_tests` | `input_context_tests`, `linux_mouse_tests` | - |
 | `relative-mouse` | global | PASS | PASS | `input_context_tests`, `platform_tests`, `input_tests`, `video_focus_tests`, `win64:linux_sdl_window_tests` | `input_context_tests`, `linux_mouse_tests`, `linux_sdl_window_tests` | - |
 | `cursor` | global | PASS | PASS | `platform_tests`, `win64:linux_user32_tests` | `linux_mouse_tests`, `linux_user32_tests` | - |

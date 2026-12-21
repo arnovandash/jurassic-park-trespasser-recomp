@@ -110,6 +110,7 @@ static uint32_t s_cursor;
 static uint32_t s_clip[4];
 static int s_clipped;
 static uint8_t s_keys[256];
+static uint8_t s_pressed[256]; /* pressed since the last GetAsyncKeyState of that key */
 static int s_console_ctrl;
 static int s_buttons;
 static unsigned s_idle_limit, s_empty_peeks;
@@ -127,6 +128,7 @@ void hle_user32_init(void) {
     memset(s_timer, 0, sizeof s_timer);
     memset(s_message_name, 0, sizeof s_message_name);
     memset(s_keys, 0, sizeof s_keys);
+    memset(s_pressed, 0, sizeof s_pressed);
     s_console_ctrl = 0;
     memset(s_clip, 0, sizeof s_clip);
     s_next_generation = 1;
@@ -360,6 +362,7 @@ static void translate_event(const lx_event_t* ev) {
             gamepad_menu_key_event(vk, ev->down, ev->repeat, (s_keys[0x10] & 0x80) != 0, ctrl, (uint32_t)jpt_time_ms()))
             break;
         if (ev->down && !side_ctrl) s_keys[vk] = 0x80;
+        if (ev->down && !was_down && !ev->synthetic) s_pressed[vk] = s_pressed[ev->vk & 0xFFu] = 1;
         if (ev->down && was_down) lp |= 1u << 30;
         if (!ev->down) lp |= (1u << 30) | (1u << 31);
         if (alt || vk == 0x12) lp |= 1u << 29;
@@ -419,6 +422,7 @@ static void translate_event(const lx_event_t* ev) {
             break;
         }
         s_buttons |= (int)ev->vk;
+        if (!ev->synthetic) s_pressed[ev->vk & 0xFFu] = 1;
         const uint32_t down_msg = mouse_button_down_message(ev->vk);
         uint32_t msg = down_msg;
         if (w && s_class[w->cls].style & CS_DBLCLKS) {
@@ -437,6 +441,7 @@ static void translate_event(const lx_event_t* ev) {
     case LX_EV_FOCUS:
         if (!ev->down) {
             memset(s_keys, 0, sizeof s_keys);
+            memset(s_pressed, 0, sizeof s_pressed);
             for (uint32_t vk = 1; vk <= 4; vk <<= 1)
                 if (s_buttons & vk) release_mouse_button(w ? target : 0, vk);
             s_last_click_message = 0;
@@ -1144,7 +1149,12 @@ static uint64_t u_KillTimer(const uint32_t* a, void* u) {
 
 /* ---- input state, cursor, metrics ---- */
 
-int lx_user32_key_held(unsigned vk) { return vk < 256 && (s_keys[vk] & 0x80) != 0; }
+static int key_down(uint32_t vk) {
+    if (vk == 1 || vk == 2 || vk == 4) return (s_buttons & vk) != 0;
+    return vk < 256 && (s_keys[vk] & 0x80) != 0;
+}
+
+int lx_user32_key_held(unsigned vk) { return key_down(vk); }
 
 static void (*s_ui_loop)(void);
 
@@ -1201,14 +1211,16 @@ static uint64_t u_GetForegroundWindow(const uint32_t* a, void* u) {
     return s_active;
 }
 
-static int key_down(uint32_t vk) {
-    if (vk == 1 || vk == 2 || vk == 4) return (s_buttons & vk) != 0;
-    return vk < 256 && (s_keys[vk] & 0x80) != 0;
-}
-
+/* Bit 0 as in Win32: the game's CInput takes a press that began and ended between two reads from it. */
 static uint64_t u_GetAsyncKeyState(const uint32_t* a, void* u) {
+    const uint32_t vk = a[0];
+    uint32_t state = (vk == VK_CONTROL_ && s_console_ctrl) || key_down(vk) ? 0x8000u : 0;
     (void)u;
-    return (a[0] == VK_CONTROL_ && s_console_ctrl) || key_down(a[0]) ? 0x8000u : 0;
+    if (vk < 256) {
+        state |= s_pressed[vk];
+        s_pressed[vk] = 0;
+    }
+    return state;
 }
 
 static uint64_t u_GetKeyState(const uint32_t* a, void* u) {

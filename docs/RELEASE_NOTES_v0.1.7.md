@@ -142,6 +142,7 @@ These defects come from the 1998 engine itself, not from the port, and this rele
 ## Stability and Crash Fixes
 
 - **Rasteriser crash** ([#9](https://github.com/saulob/jurassic-park-trespasser-recomp/issues/9), [#10](https://github.com/saulob/jurassic-park-trespasser-recomp/issues/10)). Both reports show a write one 16-bit pixel before the screen buffer, from the bump-mapped scanline routine of the game's self-modifying rasteriser, at 3416x1440. When the left edge of a polygon on the top row rounds to just below x = 0, that routine stores its first pixel at x = -1; on the original hardware that landed in neighbouring video memory. Every drawable surface now has 4 KB of its own memory before its first row and after its last, on the 32-bit and 64-bit hosts and with every renderer, so the store lands in the surface's margin and the picture is unchanged. Tests reproduce the store with the game's own routine and check the margins at 1920x1080, 2560x1440 and 3416x1440. The fix has not been confirmed on the reporters' machines yet.
+- **Mouse buttons and the hand on Linux** ([#11](https://github.com/saulob/jurassic-park-trespasser-recomp/issues/11)). In v0.1.6 for Linux the mouse buttons reached the menus but not the state the game reads to move the hand, so left click did nothing in a level. That state now follows the left, right and middle buttons, and a click shorter than one frame is no longer lost. The fix has not been confirmed by its reporter yet.
 - **Custom level loading** (JPT-QDXC43), as above.
 - **Vulkan exit on Windows**, as above.
 - **Crash after 264 seconds** ([#7](https://github.com/saulob/jurassic-park-trespasser-recomp/issues/7), v0.1.4, inside `IDirectDrawSurface::Flip`) is not claimed fixed: the fault was in a Windows or driver library and no change of this release is known to address it. It stays open until it is confirmed with v0.1.7.
@@ -193,7 +194,7 @@ On Linux, replace the AppImage file with the new one; `game`, `user_data` and `l
 - **Ambient occlusion** does not darken the ground under objects.
 - **Upgrade from v0.1.6** was tested on synthetic installations only; see [Updating from Earlier Versions](#updating-from-earlier-versions).
 - **Windows 10 before version 1903** is no longer supported.
-- **Issue #7** remains open; **issues #9 and #10** are fixed in the code and covered by tests but not yet confirmed by their reporters.
+- **Issue #7** remains open; **issues #9, #10 and #11** are fixed in the code and covered by tests but not yet confirmed by their reporters.
 - **Custom levels:** Ready is a scanner result, not a play-through; Limited Compatibility levels play without what the port lacks; some levels are not supported at their authors' request.
 - The Windows executable and updater are unsigned.
 - All other limitations in the [v0.1.6 notes](https://github.com/saulob/jurassic-park-trespasser-recomp/blob/main/docs/RELEASE_NOTES_v0.1.6.md#known-limitations) and earlier notes still apply, except those about the 32-bit Windows program.

@@ -3680,6 +3680,11 @@
       "pattern": "relative"
      },
      {
+      "suite": "win64:linux_hand_input_tests",
+      "file": "tests/linux_hand_input_tests.c",
+      "pattern": "the motion comes with Move Hand"
+     },
+     {
       "suite": "platform_tests",
       "file": "tests/platform_tests.c",
       "pattern": "recapture"
@@ -3693,6 +3698,11 @@
       "suite": "linux_mouse_tests",
       "file": "tests/linux_mouse_tests.c",
       "pattern": "a click lands where the pointer moved to"
+     },
+     {
+      "suite": "linux_hand_input_tests",
+      "file": "tests/linux_hand_input_tests.c",
+      "pattern": "the motion comes with Move Hand"
      }
     ],
     "runtime": [
