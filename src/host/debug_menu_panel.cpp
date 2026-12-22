@@ -437,7 +437,12 @@ void frame_counter(ImDrawList* dl, const dmp_frame_t* f) {
                 ImGui::ColorConvertFloat4ToU32(kWhite), f->counter);
 }
 
-ImTextureData g_sw_text_tex;
+// Pixels borrows the text layer's own buffer (only the software path clears it after a frame): never ImGui's to free,
+// which ~ImTextureData would do at exit (macOS aborts there: "pointer being freed was not allocated").
+struct BorrowedTexture : ImTextureData {
+    ~BorrowedTexture() { Pixels = nullptr; }
+};
+BorrowedTexture g_sw_text_tex;
 unsigned g_sw_text_version, g_sw_text_sent;
 
 // The game's own text, redrawn over the HUD.
@@ -447,7 +452,7 @@ void text_layer(ImDrawList* dl, const dmp_frame_t* f) {
     const float sx = f->view_w / (float)t->legacy_w, sy = f->view_h / (float)t->legacy_h;
     if (t->software_rgba) {
         g_sw_text_version = t->version;
-        g_sw_text_tex = ImTextureData();
+        static_cast<ImTextureData&>(g_sw_text_tex) = ImTextureData();
         g_sw_text_tex.Status = ImTextureStatus_OK;
         g_sw_text_tex.Format = ImTextureFormat_RGBA32;
         g_sw_text_tex.Width = t->right - t->left;
