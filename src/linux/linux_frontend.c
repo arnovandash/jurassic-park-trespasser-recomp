@@ -5,6 +5,9 @@
 #include <time.h>
 #include <unistd.h>
 #include <sys/stat.h>
+#ifdef __APPLE__
+#include <mach-o/dyld.h>
+#endif
 
 #include "ddraw/target_sync.h"
 #include "engine_mode.h"
@@ -168,6 +171,8 @@ int fe_host_file_stamp(const char* path, uint64_t* stamp, uint64_t* size) {
     if (stat(host, &st) != 0) return 0;
 #ifdef _WIN32
     *stamp = (uint64_t)st.st_mtime * 1000000000ull;
+#elif defined(__APPLE__)
+    *stamp = (uint64_t)st.st_mtimespec.tv_sec * 1000000000ull + (uint64_t)st.st_mtimespec.tv_nsec;
 #else
     *stamp = (uint64_t)st.st_mtim.tv_sec * 1000000000ull + (uint64_t)st.st_mtim.tv_nsec;
 #endif
@@ -179,10 +184,15 @@ const char* fe_host_user_folder(void) { return "D:\\"; }
 
 int fe_host_exe_dir(char* out, size_t cap) {
     char path[MAX_PATH];
-    ssize_t n = readlink("/proc/self/exe", path, sizeof path - 1);
     char* slash;
+#ifdef __APPLE__
+    uint32_t sz = sizeof path;
+    if (_NSGetExecutablePath(path, &sz) != 0) return 0;
+#else
+    ssize_t n = readlink("/proc/self/exe", path, sizeof path - 1);
     if (n <= 0) return 0;
     path[n] = 0;
+#endif
     slash = strrchr(path, '/');
     if (!slash) return 0;
     slash[1] = 0;
